@@ -1,0 +1,267 @@
+# Synthetic playbook written for the Sinter converter tests (v1.22.0 Phase 2-B):
+# copy src and validate, file touch/absent, lineinfile, blockinfile, ini_file
+# without a section, sysctl absent, hostname, timezone, modprobe,
+# kernel_blacklist, yum_repository, dnf @module:stream, cron and package names.
+- name: Phase 2-B mappings
+  hosts: all
+  become: true
+  tasks:
+    - name: Message of the day from files/
+      copy:
+        src: motd.txt
+        dest: /etc/motd
+        owner: root
+        group: root
+        mode: "0644"
+    - name: Plain file beside the playbook
+      ansible.builtin.copy:
+        src: 09-plain.conf
+        dest: /etc/plain.conf
+        mode: "0644"
+    - name: Explicit files/ prefix
+      copy:
+        src: files/motd.txt
+        dest: /etc/issue.d/motd.issue
+        mode: "0644"
+    - name: Sudoers drop-in checked by visudo
+      copy:
+        src: sudoers-ops
+        dest: /etc/sudoers.d/ops
+        owner: root
+        group: root
+        mode: "0440"
+        validate: /usr/sbin/visudo -cf %s
+    - name: Missing controller file
+      copy:
+        src: missing.conf
+        dest: /etc/missing.conf
+    - name: Directory contents
+      copy:
+        src: confdir/
+        dest: /etc/confdir
+    - name: Whole directory
+      copy:
+        src: confdir
+        dest: /etc/confdir2
+    - name: Vault encrypted file
+      copy:
+        src: vaulted.txt
+        dest: /etc/app/token
+        mode: "0600"
+    - name: Validator found through PATH
+      copy:
+        dest: /etc/sudoers.d/path
+        content: "%path ALL=(ALL) /usr/bin/true\n"
+        validate: visudo -cf %s
+    - name: Validator with quotes
+      copy:
+        dest: /etc/sudoers.d/quoted
+        content: "%quoted ALL=(ALL) /usr/bin/true\n"
+        validate: "/usr/sbin/visudo -c -f '%s'"
+    - name: Placeholder inside an argument
+      copy:
+        dest: /etc/app/app.conf
+        content: "port = 8080\n"
+        validate: /usr/bin/appcheck --config=%s
+    - name: Stamp file without timestamps
+      file:
+        path: /var/lib/app/stamp
+        state: touch
+        mode: "0644"
+        access_time: preserve
+        modification_time: preserve
+    - name: Touch a file
+      ansible.builtin.file:
+        path: /var/lib/app/touched
+        state: touch
+    - name: Remove an old file
+      file:
+        path: /etc/app/old.conf
+        state: absent
+    - name: Metadata of an existing file
+      file:
+        path: /etc/app/existing.conf
+        state: file
+        mode: "0600"
+    - name: Line in a file that may be created
+      lineinfile:
+        path: /etc/app/allow.list
+        line: "203.0.113.10"
+        create: yes
+        mode: "0644"
+    - name: Remove an exact line
+      ansible.builtin.lineinfile:
+        path: /etc/app/allow.list
+        line: "203.0.113.99"
+        state: absent
+    - name: SELinux mode
+      lineinfile:
+        path: /etc/selinux/config
+        regexp: '^SELINUX\s*='
+        line: SELINUX=enforcing
+    - name: No root login
+      lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^PermitRootLogin\s'
+        line: PermitRootLogin no
+        validate: /usr/sbin/sshd -t -f %s
+      notify: restart sshd
+    - name: Key with spaces around the separator
+      lineinfile:
+        dest: /etc/app/app.ini
+        regex: '^workers[ \t]*='
+        line: workers = 4
+        backup: yes
+    - name: Regexp without blanks before the separator
+      lineinfile:
+        path: /etc/app/plain.conf
+        regexp: '^mode='
+        line: mode=fast
+    - name: Insert after a comment
+      lineinfile:
+        path: /etc/app/listen.conf
+        regexp: '^Listen\s'
+        line: Listen 8080
+        insertafter: '^#Listen'
+    - name: Back references
+      lineinfile:
+        path: /etc/app/backref.conf
+        regexp: '^(level)=.*'
+        line: '\1=debug'
+        backrefs: yes
+    - name: Remove a key
+      lineinfile:
+        path: /etc/app/legacy.conf
+        regexp: '^legacy_mode\s*='
+        state: absent
+    - name: Hosts block
+      blockinfile:
+        path: /etc/hosts
+        block: |
+          192.0.2.10 app1.example.invalid
+          192.0.2.11 app2.example.invalid
+    - name: Block with Sinter's marker form
+      ansible.builtin.blockinfile:
+        path: /etc/app/blocks.conf
+        marker: "# {mark} SINTER MANAGED BLOCK app-tuning"
+        block: |
+          threads = 8
+        create: true
+        mode: "0644"
+    - name: Remove an Ansible block
+      blockinfile:
+        path: /etc/app/old-blocks.conf
+        state: absent
+    - name: Global option without a section
+      community.general.ini_file:
+        path: /etc/app/global.ini
+        option: verbose
+        value: "true"
+    - name: Global option with a null section
+      ini_file:
+        path: /etc/app/null.ini
+        section: null
+        option: retries
+        value: 3
+        no_extra_spaces: true
+    - name: Remove a sysctl key
+      sysctl:
+        name: net.ipv4.tcp_syncookies
+        state: absent
+    - name: Sysctl in its own file without reload
+      ansible.posix.sysctl:
+        name: vm.dirty_ratio
+        value: "15"
+        sysctl_file: /etc/sysctl.d/99-dirty.conf
+        reload: no
+    - name: Host name
+      hostname:
+        name: web01.example.invalid
+        use: systemd
+    - name: Time zone
+      community.general.timezone:
+        name: Asia/Tokyo
+    - name: Time zone and RTC
+      timezone:
+        name: UTC
+        hwclock: UTC
+    - name: Load a module now
+      community.general.modprobe:
+        name: dummy
+        state: present
+    - name: Load a module now and at boot
+      modprobe:
+        name: br_netfilter
+        persistent: present
+    - name: Unload a module
+      modprobe:
+        name: floppy
+        state: absent
+    - name: Module with parameters
+      modprobe:
+        name: loop
+        params: max_loop=8
+    - name: Blacklist a module
+      community.general.kernel_blacklist:
+        name: pcspkr
+    - name: Example repository
+      yum_repository:
+        name: example
+        description: Example packages
+        baseurl: https://repo.example.invalid/el$releasever/$basearch/
+        gpgcheck: yes
+        gpgkey: file:///etc/pki/rpm-gpg/RPM-GPG-KEY-example
+        enabled: no
+        priority: 10
+        exclude: [example-debug, example-test]
+    - name: Unsigned repository
+      ansible.builtin.yum_repository:
+        name: unsigned
+        description: Unsigned packages
+        baseurl: https://unsigned.example.invalid/
+        gpgcheck: no
+    - name: Remove a repository
+      yum_repository:
+        name: retired
+        file: retired-repos
+        state: absent
+    - name: Repository without a description
+      yum_repository:
+        name: nodesc
+        baseurl: https://nodesc.example.invalid/
+        gpgcheck: yes
+    - name: Node.js stream
+      dnf:
+        name: "@nodejs:20"
+        state: present
+    - name: Module profile
+      dnf:
+        name: "@postgresql:16/server"
+        state: present
+    - name: Package whose name has a digit after a dash
+      dnf:
+        name: java-17-openjdk-headless
+        state: present
+    - name: Cron job in cron.d
+      cron:
+        name: cleanup
+        minute: "15"
+        hour: "3"
+        user: root
+        job: /usr/local/bin/cleanup
+        cron_file: cleanup
+    - name: Same key again
+      lineinfile:
+        path: /etc/app/dup.conf
+        regexp: '^dup\s*='
+        line: dup=1
+    - name: Same key a second time
+      lineinfile:
+        path: /etc/app/dup.conf
+        regexp: '^dup\s*='
+        line: dup=2
+  handlers:
+    - name: restart sshd
+      service:
+        name: sshd
+        state: restarted

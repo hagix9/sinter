@@ -1,0 +1,347 @@
+{
+  "complete": false,
+  "items": [
+    {
+      "ids": [
+        "pkg-postgresql"
+      ],
+      "index": 1,
+      "kind": "task",
+      "line": 7,
+      "module": "apt",
+      "name": "Refresh the package lists and install",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "update_cache_not_converted",
+          "detail": "update_cache",
+          "effect": "partial"
+        },
+        {
+          "code": "update_cache_not_converted",
+          "detail": "cache_valid_time",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "sysctl-vm-swappiness"
+      ],
+      "index": 2,
+      "kind": "task",
+      "line": 13,
+      "module": "ansible.posix.sysctl",
+      "name": "Swappiness",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "sysctl_persistent_file_differs",
+          "detail": "/etc/sysctl.conf",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "sysctl-net-ipv4-ip-forward"
+      ],
+      "index": 3,
+      "kind": "task",
+      "line": 17,
+      "module": "sysctl",
+      "name": "Forwarding, file only",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "sysctl_persistent_file_differs",
+          "detail": "/etc/sysctl.conf",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "file-etc-db-tuning-conf"
+      ],
+      "index": 4,
+      "kind": "task",
+      "line": 22,
+      "module": "copy",
+      "name": "Configuration with a backup copy",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "backup_not_converted",
+          "detail": "Ansible keeps a timestamped copy beside the file when it changes; Sinter's recipe backup.paths copies into its own store before every apply, so it is not added",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "user-operator1"
+      ],
+      "index": 5,
+      "kind": "task",
+      "line": 28,
+      "module": "user",
+      "name": "Operator with exact groups",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "groups_exact_membership",
+          "detail": null,
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "user-report"
+      ],
+      "index": 6,
+      "kind": "task",
+      "line": 33,
+      "module": "user",
+      "name": "Account with home creation and a comment",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "home_created_for_existing_user",
+          "detail": null,
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "user-dbadmin"
+      ],
+      "index": 7,
+      "kind": "task",
+      "line": 37,
+      "module": "user",
+      "name": "Account with a password hash",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "password_not_embedded",
+          "detail": null,
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "user-tempuser"
+      ],
+      "index": 8,
+      "kind": "task",
+      "line": 42,
+      "module": "user",
+      "name": "Removed account with home",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "home_not_removed",
+          "detail": null,
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "svc-postgresql"
+      ],
+      "index": 9,
+      "kind": "task",
+      "line": 47,
+      "module": "ansible.builtin.service",
+      "name": "Registered result",
+      "notes": [
+        {
+          "code": "systemd_only",
+          "text": "Sinter manages systemd units only."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "register_not_converted",
+          "detail": null,
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "file-etc-db-extra-conf"
+      ],
+      "index": 10,
+      "kind": "task",
+      "line": 52,
+      "module": "copy",
+      "name": "Notify a handler that is not converted",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "notify_dropped",
+          "detail": null,
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "ini-etc-db-ini"
+      ],
+      "index": 11,
+      "kind": "task",
+      "line": 58,
+      "module": "ini_file",
+      "name": "INI backup",
+      "notes": [
+        {
+          "code": "ini_strict_reader",
+          "text": "Sinter refuses an INI file it cannot read with certainty (duplicate keys, valueless options, indented keys); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "backup_not_converted",
+          "detail": "Ansible keeps a timestamped copy beside the file when it changes; Sinter's recipe backup.paths copies into its own store before every apply, so it is not added",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [],
+      "index": 12,
+      "kind": "handler",
+      "line": 66,
+      "module": "ansible.builtin.command",
+      "name": "run migration",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "handler_module_unsupported",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "handlers",
+      "status": "unconverted"
+    }
+  ],
+  "next_steps": [
+    "sinter validate 02-partial.recipe.yaml",
+    "sinter plan <recipe> --host <test host> (add --sudo when the play used become); review every change",
+    "convert or rewrite every partial and unconverted item by hand before relying on the recipe",
+    "sinter apply, then sinter audit"
+  ],
+  "play_notes": [
+    {
+      "code": "hosts_not_converted",
+      "play": 1,
+      "text": "hosts was not converted to targets; run with --host or add targets for an inventory."
+    },
+    {
+      "code": "run_with_sudo",
+      "play": 1,
+      "text": "The play uses become: run sinter plan, apply and audit with --sudo."
+    }
+  ],
+  "recipe": "02-partial.recipe.yaml",
+  "recipe_sha256": "0348734e3b5d701268cf5cbf72516dac8b10442d449b03df98c02ec5a05797d1",
+  "schema": "sinter-ansible-convert-report/1",
+  "semantic_notes": [
+    {
+      "code": "candidate_only",
+      "text": "The recipe is a candidate. It was not applied and nothing was contacted. A converted task declares the same end state as the Ansible task; it is not proof that the playbook and the recipe behave the same on every host."
+    },
+    {
+      "code": "no_jinja2",
+      "text": "Jinja2 was never evaluated and no variable was resolved; any task that uses them is unconverted."
+    },
+    {
+      "code": "fail_fast",
+      "text": "Sinter stops at the first failed resource; Ansible's ignore_errors, rescue and per-host continuation are not reproduced."
+    },
+    {
+      "code": "no_variable_precedence",
+      "text": "Ansible's variable precedence, inventories, group_vars and host_vars were not read."
+    },
+    {
+      "code": "module_resolution",
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe and kernel_blacklist); a local library/ or collection override was not detected."
+    }
+  ],
+  "source": {
+    "file": "02-partial.yml",
+    "sha256": "2a16ec883bbd4dc7c0a7985e4a0f9751f5315923f50761ed4b7fb6c4b2af8255"
+  },
+  "summary": {
+    "converted": 0,
+    "items": 12,
+    "kinds": {
+      "block": 0,
+      "handler": 1,
+      "import_playbook": 0,
+      "include": 0,
+      "role": 0,
+      "task": 11
+    },
+    "partial": 11,
+    "unconverted": 1
+  },
+  "validation": "passed"
+}

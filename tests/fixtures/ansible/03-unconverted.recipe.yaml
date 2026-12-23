@@ -1,0 +1,56 @@
+# Candidate Sinter recipe converted from an Ansible playbook by `sinter convert ansible`.
+# NOT APPLIED and nothing was contacted. Review it, run `sinter validate`, then
+# `sinter plan` against a test host, before any apply.
+# Source: 03-unconverted.yml (sha256 bbdc76122e7fa24a9289ff046aea075cb4c99f6302404734227c759da0fc69da)
+# Report: 03-unconverted.report.json
+# Result: INCOMPLETE: 2 converted, 1 partial, 28 unconverted of 31 items. This recipe does NOT do everything the playbook does.
+# Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
+# Play 1: The play does not use become: Ansible ran the tasks as the connecting user. Run Sinter as that user without --sudo, or check the owner of files it creates.
+version: 1
+resources:
+  # [1] 03-unconverted.yml:6 task "Shell pipeline" (ansible.builtin.shell) UNCONVERTED: unsupported_module
+  # [2] 03-unconverted.yml:8 task "Command" (command) UNCONVERTED: unsupported_module
+  # [3] 03-unconverted.yml:10 task "Template" (template) UNCONVERTED: unsupported_module
+  # [4] 03-unconverted.yml:14 task "Line in file" (lineinfile) UNCONVERTED: lineinfile_regexp_unsupported (only ^KEY\s*= (or [ \t]*, : ) and ^KEY\s / ^KEY\s+ name exactly the lines of one key)
+  # [5] 03-unconverted.yml:19 task "Remove a path of unknown kind" (file) CONVERTED
+  - id: "file-tmp-old"
+    type: file
+    with:
+      path: "/tmp/old"
+      state: "absent"
+  # [6] 03-unconverted.yml:23 task "Touch a file" (file) PARTIAL: touch_timestamps_not_updated (access_time), touch_timestamps_not_updated (modification_time)
+  - id: "file-tmp-stamp"
+    type: file
+    with:
+      path: "/tmp/stamp"
+  # [7] 03-unconverted.yml:27 task "File without state" (file) UNCONVERTED: file_metadata_only (state omitted)
+  # [8] 03-unconverted.yml:31 task "Copy from the controller" (copy) UNCONVERTED: copy_src_not_found (no file at files/<src> or <src> beside the playbook)
+  # [9] 03-unconverted.yml:35 task "Create only if missing" (copy) UNCONVERTED: copy_force_no
+  # [10] 03-unconverted.yml:40 task "Validated copy" (copy) CONVERTED
+  - id: "file-etc-sudoers-d-app"
+    type: file
+    with:
+      path: "/etc/sudoers.d/app"
+      content: "app ALL=(ALL) NOPASSWD: /usr/bin/true\n"
+      validate: { program: "/usr/sbin/visudo", args: ["-cf"] }
+  # [11] 03-unconverted.yml:45 task "Copy into a directory" (copy) UNCONVERTED: dest_is_directory
+  # [12] 03-unconverted.yml:49 task "Restart in a task" (service) UNCONVERTED: state_not_declarative (state)
+  # [13] 03-unconverted.yml:53 task "Latest package" (package) UNCONVERTED: state_latest
+  # [14] 03-unconverted.yml:57 task "Version pinned package" (dnf) UNCONVERTED: package_name_spec (name)
+  # [15] 03-unconverted.yml:61 task "Group of packages" (dnf) UNCONVERTED: package_name_spec (a package group (@name))
+  # [16] 03-unconverted.yml:65 task "Package without state" (package) UNCONVERTED: missing_argument (state)
+  # [17] 03-unconverted.yml:68 task "Free-form arguments" (apt) UNCONVERTED: free_form_arguments
+  # [18] 03-unconverted.yml:70 task "Decimal mode" (file) UNCONVERTED: unsupported_value (mode)
+  # [19] 03-unconverted.yml:75 task "Symbolic mode" (copy) UNCONVERTED: unsupported_value (mode)
+  # [20] 03-unconverted.yml:80 task "Recursive ownership" (file) UNCONVERTED: recursive_not_supported
+  # [21] 03-unconverted.yml:86 task "Link with a mode" (file) UNCONVERTED: link_attributes (mode)
+  # [22] 03-unconverted.yml:92 task "Remove a sysctl key" (sysctl) UNCONVERTED: sysctl_absent_file_differs (/etc/sysctl.conf), duplicate_target (declared again by a later task)
+  # [23] 03-unconverted.yml:96 task "Sysctl in another file" (sysctl) UNCONVERTED: sysctl_persistent_file_differs (sysctl_file), duplicate_target (sysctl)
+  # [24] 03-unconverted.yml:101 task "Remove an INI section" (ini_file) UNCONVERTED: ini_section_removal
+  # [25] 03-unconverted.yml:106 task "Unknown argument" (service) UNCONVERTED: unsupported_argument (masked)
+  # [26] 03-unconverted.yml:111 task "Jinja2 in an argument" (apt) UNCONVERTED: jinja_template (arguments)
+  # [27] 03-unconverted.yml:115 task "Numeric owner" (file) UNCONVERTED: unsupported_value (owner)
+  # [28] 03-unconverted.yml:120 task "Service with nothing to declare" (systemd) UNCONVERTED: nothing_to_declare
+  # [29] 03-unconverted.yml:124 task "Group with a non-numeric gid" (group) UNCONVERTED: unsupported_value (gid)
+  # [30] 03-unconverted.yml:128 task "Unsupported user argument" (user) UNCONVERTED: unsupported_argument (generate_ssh_key), home_created_for_existing_user
+  # [31] 03-unconverted.yml:132 task "User name Sinter refuses" (user) UNCONVERTED: sinter_validation_failed (user-bad-name: user name "bad:name" is not a valid account name)

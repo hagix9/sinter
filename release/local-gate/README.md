@@ -197,6 +197,30 @@ fingerprints before the first step, and runs a selected subset when
 reused from an earlier gate run, and how the checker verifies that, is in
 `GATE-REUSE.md`.
 
+## Tests the gate does not run (v1.22.0)
+
+Seven tests are reported as "not run" by every gate: three Rust tests marked
+`#[ignore]` and four release-checker tests listed in `release/expected-skips.txt`.
+`release/gate_not_run_items.py` gives each of them what it needs and runs it;
+the result of each is PASS, FAIL or NOT-RUN with a reason, and the exit status
+is 0 only when all seven passed (1 a failure, 2 an item that could not be
+prepared). It reads no host configuration and needs no network.
+
+| test | why the gate does not run it | what the runner provides |
+| --- | --- | --- |
+| `collect_class::tests::mig_r1_negative_corpus` | needs `SINTER_TEST_KEY_CORPUS`, a list of real system files | a list of regular files from program and shared-data directories (`/usr/bin`, `/usr/share/man`, ...; never `/etc`, `/home`, `/root`, `/var`), at most 20000; matches are printed by name only |
+| `plugin::run_tests::demo_external_plugin_from_environment` | needs a plugin root prepared outside the build (`SINTER_PLUGIN_DEMO_ROOT`, `_RECIPE`, `_CATALOG_SHA256`) | a private plugin root with the checkout's first-party firewalld 0.1.0 catalog and plugin and the unit tests' trust record; the target is the fake firewalld |
+| `obsbatch_shell::ssh_conformance` | needs an SSH server (`SINTER_OBSBATCH_SSH_*`) | a loopback `sshd` as the invoking user with throw-away ed25519 keys and a pinned host key (as `tests/ssh_keys.rs`); NOT-RUN without `sshd` and on a host that is not Linux (the loopback server is the target; on macOS the first remote step fails with exit 127) |
+| the four `SINTER_ACCEPTANCE_REAL_BIN` tests | need a built `sinter` | `--bin` (the gate's own `target/debug/sinter`), and a temporary directory whose ancestors are not writable by group or others: sinter refuses a plugin root below such a directory (observed on an external volume mounted with mode 775), which is the product's check working, not a test failure |
+
+Not wired into `linux-gate.sh` in v1.22.0 Phase 1: the gate's step commands are
+pinned (`step-inputs.json`, `check_acceptance_manifest.py`) and a new step can
+only be verified by a real gate run, which this phase does not make. The
+proposed step, after `root-test` and the root-binary record, is
+`python3 -I release/gate_not_run_items.py --repo "$REPO" --bin "$gb_bin" --out <run>/not-run-items`
+with its exit status as the step result. Until then, run it beside the gate
+on the same commit and keep its `results.tsv` with the gate evidence.
+
 ## Limits
 
 Measured in the first dry runs (4 vCPU, emulated; functional reference only):

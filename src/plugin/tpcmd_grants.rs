@@ -43,7 +43,14 @@ pub fn plan_permit(
             store_name(kind)
         ))
     })?;
-    let (catalog, plugin) = installed_catalog(spec, kind, adm.pin)?;
+    let PluginData::Programs(catalog, plugin) = installed_data(spec, kind, adm.pin)? else {
+        return Err(refuse(format!(
+            "{}@{} is an external API plugin: this Sinter cannot run its operations, so there is nothing to {} yet; nothing was changed",
+            t.id,
+            t.version,
+            if add { "permit" } else { "unpermit" }
+        )));
+    };
     // permit adds to a grant only when the grant agrees with the installed
     // catalog the way the loader checks it (G1-M08): an inconsistent grant
     // is never rewritten into a consistent one. unpermit only removes: the

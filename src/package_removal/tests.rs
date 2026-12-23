@@ -2213,3 +2213,115 @@ fn r2_dnf5_rejects_two_after_lines() {
         RemovalSafetyCategory::PreviewAbortUnexpected
     );
 }
+
+// ---------------------------------------------------------------------------
+// v1.22.0 Phase 2-D: DNF's arch-qualified request `NAME.ARCH`
+// ---------------------------------------------------------------------------
+
+fn dnf5_zlib_preview(rows: &str, count: usize) -> String {
+    format!(
+        "Package Arch    Version     Repository      Size\nRemoving:\n{rows}\nTransaction Summary:\nRemoving:           {count} package{}\n",
+        if count == 1 { "" } else { "s" }
+    )
+}
+
+const DNF5_ABORT: &str = "Operation aborted by the user.\n";
+const ZLIB_I686: &str = " zlib    i686    1.0-1.el9  @System    1.0 KiB\n";
+const ZLIB_X86: &str = " zlib    x86_64  1.0-1.el9  @System    1.0 KiB\n";
+
+#[test]
+fn dnf_arch_qualified_request_is_the_row_of_that_name_and_arch() {
+    let dnf4 = fixture!("dnf4_unzip.out")
+        .replace(
+            " unzip          aarch64          6.0-60.el9_8            @baseos          469 k\n\
+             Removing dependent packages:\n \
+             zip            aarch64          3.0-35.el9              @baseos          759 k\n",
+            " zlib           i686             1.2.11-40.el9           @baseos          100 k\n",
+        )
+        .replace("Remove  2 Packages", "Remove  1 Package");
+    for (backend, stdout, stderr) in [
+        (
+            RemovalBackend::Dnf5,
+            dnf5_zlib_preview(ZLIB_I686, 1),
+            DNF5_ABORT.to_string(),
+        ),
+        (
+            RemovalBackend::Dnf4,
+            dnf4.clone(),
+            fixture!("dnf4_unzip.err").to_string(),
+        ),
+    ] {
+        let p = parse_dnf(backend, "zlib.i686", &stdout, &stderr, 1, true)
+            .expect("the i686 row is the requested package");
+        assert_eq!(count_reason(&p, RemovalReason::Requested), 1, "{backend:?}");
+        assert!(decision(&p, &[]).is_allowed(), "{backend:?}");
+        // The same table for another architecture's request: missing.
+        assert!(parse_dnf(backend, "zlib.x86_64", &stdout, &stderr, 1, true).is_err());
+    }
+}
+
+#[test]
+fn dnf_arch_qualified_request_never_admits_another_arch() {
+    // The x86_64 instance of the name in the same transaction is not the
+    // requested package: denied, nothing is allowed.
+    let rows = format!("{ZLIB_I686}{ZLIB_X86}");
+    let p = parse_dnf(
+        RemovalBackend::Dnf5,
+        "zlib.i686",
+        &dnf5_zlib_preview(&rows, 2),
+        DNF5_ABORT,
+        1,
+        true,
+    )
+    .unwrap();
+    assert_eq!(count_reason(&p, RemovalReason::Requested), 1);
+    let d = decision(&p, &[]);
+    assert!(d.is_denied(), "{d:?}");
+    assert_eq!(d.unexpected_count(), Some(1));
+    // Only another architecture: the requested package is missing.
+    let e = parse_dnf(
+        RemovalBackend::Dnf5,
+        "zlib.i686",
+        &dnf5_zlib_preview(ZLIB_X86, 1),
+        DNF5_ABORT,
+        1,
+        true,
+    )
+    .unwrap_err();
+    assert_eq!(e.category(), RemovalSafetyCategory::RequestedPackageMissing);
+    // The bare name keeps its rule: two architectures are ambiguous.
+    let p = parse_dnf(
+        RemovalBackend::Dnf5,
+        "zlib",
+        &dnf5_zlib_preview(&rows, 2),
+        DNF5_ABORT,
+        1,
+        true,
+    )
+    .unwrap();
+    assert!(matches!(
+        decision(&p, &[]),
+        RemovalSafetyDecision::Indeterminate { .. }
+    ));
+}
+
+#[test]
+fn apt_requests_are_never_split_at_a_dot() {
+    // APT names are matched verbatim: `libfoo.i686` is a whole Debian name.
+    let sim = |name: &str| {
+        format!(
+            "Reading package lists...\nBuilding dependency tree...\nReading state information...\n\
+             The following packages will be REMOVED:\n  {name}\n\
+             0 upgraded, 0 newly installed, 1 to remove and 0 not upgraded.\n\
+             Remv {name} [1.0-1]\n"
+        )
+    };
+    let p = parse_apt("libfoo.i686", &sim("libfoo.i686"), "").unwrap();
+    assert_eq!(count_reason(&p, RemovalReason::Requested), 1);
+    assert!(decision(&p, &[]).is_allowed());
+    // `libfoo` is another Debian package, never the request `libfoo.i686`.
+    match parse_apt("libfoo.i686", &sim("libfoo"), "") {
+        Err(e) => assert_eq!(e.category(), RemovalSafetyCategory::RequestedPackageMissing),
+        Ok(p) => assert!(!decision(&p, &[]).is_allowed()),
+    }
+}

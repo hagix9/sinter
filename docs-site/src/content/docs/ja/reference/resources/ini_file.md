@@ -106,16 +106,24 @@ settings = [
   認証情報らしい（`pass`、`secret`、`token`、`credential`、`apikey`、`api_key`、
   `private`、`auth` を含むか、`user` / `username`）。それ以外で表示してはいけないものには
   `sensitive: true` を付けてください。
-- 拒否するパス（検証エラー）: DNF と RPM の設定（`/etc/yum.repos.d/`、`/etc/dnf/`、
-  `/etc/yum/`、`/etc/yum.conf`、`/etc/rpm/`、`/etc/pki/rpm-gpg/`。
-  [`dnf_repository`](/ja/reference/resources/dnf_repository/) を使う）と NetworkManager の
-  設定（`/etc/NetworkManager/`、`/usr/lib/NetworkManager/`。
-  [`nm_connection`](/ja/reference/resources/nm_connection/) を使う）。
+- DNF、YUM、RPM、NetworkManager の設定（v1.22.0 より前は拒否）は通常のパスです。たとえば
+  `/etc/dnf/dnf.conf` の `install_weak_deps`、`/etc/dnf/automatic.conf`、
+  `/etc/dnf/plugins/*.conf`、`NetworkManager.conf` です。DNF のファイルでパッケージの
+  署名検査を無効にする変更（`gpgcheck`、`repo_gpgcheck`、`pkg_gpgcheck`、
+  `localpkg_gpgcheck`、`sslverify` を偽にする、または真だったものを削除する）は、
+  リソースが `accept_risk: [package-trust]` を宣言し、実行が `--accept-risk package-trust`
+  を渡さない限り、内容の規則
+  [`package-trust`](/ja/reference/recipe-format/#パッケージの信頼v1220-から) が plan と
+  apply で拒否します。検査は編集と同じパーサーでファイルを読みます。リポジトリと接続
+  プロファイルには、引き続き
+  [`dnf_repository`](/ja/reference/resources/dnf_repository/) と
+  [`nm_connection`](/ja/reference/resources/nm_connection/) を勧めます（リポジトリの署名
+  検査と接続の危険を判断するためです）。
 - 1 つのパスに `ini_file` は 1 つです。同じパスの 2 つ目の `ini_file`、`file`、`template`、
   `directory`、`link`、`systemd_timer`、`sysctl`、`file_merge`、または `timezone`、
   `locale`、`kernel_module` が所有するパスは、宣言の順序によらず検証エラーです。
-- 他のアカウントが書き込めるディレクトリ（`allow_writable_parents`）では `ini_file` は
-  拒否します。
+- 他のアカウントが書き込めるディレクトリでは、許可 `writable-parent` があっても
+  `ini_file` は拒否します（その許可はファイル全体だけが対象です）。
 - audit: 管理するすべてのキーが宣言した状態で、宣言した `owner`、`group`、`mode` が一致すれば
   準拠です。無いファイルや無いセクションは、`present` のキーごとのドリフトです（audit は
   `create` を適用しません）。読めない、大きすぎる、シンボリックリンク、ハードリンク、曖昧な

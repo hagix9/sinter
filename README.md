@@ -120,8 +120,10 @@ Limits of a single release, and what was not run for it, are in its
   are not released.
 - **Encrypted collection** (`discover --secrets`) and the `password_locked` /
   `password_aging` expiry fence work on x86_64 on Rocky Linux 9 / 10,
-  AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04. They are **refused on RHEL 9 / 10**,
-  which is not measured. On Ubuntu 26.04 a collection with `--sudo` is refused.
+  AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04. The expiry fence, and lock and
+  aging without a password hash, also work on RHEL 9 / 10 (from v1.22.0; RHEL 9.9
+  and 10.3 measured). Encrypted collection is **refused on RHEL**, where it is
+  not measured. On Ubuntu 26.04 a collection with `--sudo` is refused.
 - **Red Hat family package queries:** `package-config` and the package list of
   `discover` are refused on every platform.
 - **nginx plugin:** 0.1.1 is measured on x86_64 on Rocky Linux 10 only and
@@ -389,7 +391,7 @@ private keys need `--allow-private-keys`, SSH host keys additionally
 never collected as a file. Local CLI only: not available through MCP,
 WebMCP, `sinter serve` or the tunnel. It is not a backup or a
 point-in-time snapshot; it is measured on real hosts on
-Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64. Encrypted collection and the `password_locked` / `password_aging`
+Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64 (the expiry fence, from v1.22.0, also RHEL 9 / 10 on x86_64). Encrypted collection and the `password_locked` / `password_aging`
 expiry fence refuse every OS and architecture that is not measured, and the
 released x86_64 binaries can use them since v1.20.0 (`inspect` and `restore-recipe` run offline). See `examples/migration/` and the "Migration and recovery"
 guide.
@@ -402,6 +404,8 @@ changed from their package) and `--inventory-candidate`. On the Red Hat family
 no package list is collected and `package-config` is unsupported. The tutorial
 "Bring an existing server under Sinter" walks through discover, review, plan,
 apply and audit.
+
+Since v1.22.0: `sinter convert ansible` turns the parts of an Ansible playbook that Sinter can express into a candidate recipe, offline, and reports the rest ([guide](https://sinter.fulltrust.co.jp/en/guides/convert-ansible/)).
 
 Also since v1.2.0: `sinter secrets encrypt | decrypt | list`
 encrypts secret files in the standard age format (recipients or a terminal-only

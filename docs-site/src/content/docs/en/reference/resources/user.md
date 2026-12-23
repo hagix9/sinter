@@ -44,7 +44,7 @@ never changed and never audited.
 
 | Parameter | Required | Type | Default | Description |
 |-----------|----------|------|---------|-------------|
-| `name` | yes | string | — | User name. Static. `[A-Za-z_][A-Za-z0-9_-]*`, at most 32 characters. ASCII upper case is kept as written (never lowercased); `OpsAdmin` and `opsadmin` are different accounts. Whether the target OS accepts upper case is its own policy: Sinter reports the refusal and never adds `--badname`. |
+| `name` | yes | string | — | User name. Static. `[A-Za-z_][A-Za-z0-9_.-]*`, at most 32 characters (a `.` inside a name such as `first.last` is accepted from v1.22.0; a name never starts with `.`). ASCII upper case is kept as written (never lowercased); `OpsAdmin` and `opsadmin` are different accounts. Whether the target OS accepts upper case is its own policy: Sinter reports the refusal and never adds `--badname`. |
 | `state` | no | string | `present` | `present` or `absent`. |
 | `uid` | no | integer | unmanaged | Required uid, 1–4294967294. Never `0`. |
 | `group` | no | string | unmanaged | Primary group, **by name**. It must already exist (see Dependencies). |
@@ -52,14 +52,21 @@ never changed and never audited.
 | `groups_absent` | no | list of strings | unmanaged | *v1.19.0+.* Supplementary groups, by name, the user must **not** be a member of. Only these groups are removed (see [Removing supplementary groups](#removing-supplementary-groups)); `[]` removes nothing. May not repeat the primary group or a name in `groups`. |
 | `shell` | no | string | unmanaged | Absolute path of the login shell (`/usr/sbin/nologin`). Not validated against `/etc/shells`. Same path rules as `home`. |
 | `home` | no | string | unmanaged | Absolute path stored as the home directory. **Only the record is set**; nothing is created or moved. See [Path rules](#path-rules-for-home-and-shell). |
+| `comment` | no | string | unmanaged | *v1.22.0+.* The GECOS field of `/etc/passwd` (`useradd -c` / `usermod -c`). Printable ASCII only (0x20–0x7e) without `:`, at most 255 bytes; commas (the usual GECOS sub-fields) and the empty string are allowed. Compared exactly. |
 | `create_home` | no | boolean | `false` | Create the home directory (`useradd -m`). Create-time only. With `false`, `-M` is passed explicitly. |
 | `system` | no | boolean | `false` | Create a system user (`useradd --system`). Create-time only; never audited or changed later. |
 | `password_hash` | no | `{ secret: <path> }` | unmanaged | The password **hash** (not the password), kept as an encrypted secret. See [Password hash](#password-hash). |
-| `password_locked` | no | boolean (literal) | unmanaged | *v1.18.0+.* Requires `password_hash`. `true`: the account ends locked; Sinter never unlocks an account. See [Restore fields](/en/reference/recipe-format/#restore-fields-v1180). |
-| `password_aging` | no | map | unmanaged | *v1.18.0+.* Requires `password_hash`. Shadow fields 3–8 (`last_change`, `min_days`, `max_days`, `warn_days`, `inactive_days`, `expire_date`), applied under an expiry fence; only on Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64 and, from v1.21.1, Rocky Linux 8 and AlmaLinux 8 on x86_64 as SSH targets (8.10 measured; not RHEL 8). See [Restore fields](/en/reference/recipe-format/#restore-fields-v1180). |
+| `password_locked` | no | boolean (literal) | unmanaged | *v1.18.0+.* `true`: the account ends locked; Sinter never unlocks an account. With `password_hash` see [Restore fields](/en/reference/recipe-format/#restore-fields-v1180); from v1.22.0 also without it, see [Lock and aging without `password_hash`](#lock-and-aging-without-password_hash). |
+| `password_aging` | no | map | unmanaged | *v1.18.0+.* With `password_hash`: shadow fields 3–8 (`last_change`, `min_days`, `max_days`, `warn_days`, `inactive_days`, `expire_date`), applied under an expiry fence; only on Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64 and, from v1.21.1, Rocky Linux 8 and AlmaLinux 8 on x86_64 as SSH targets (8.10 measured; not RHEL 8) and, from v1.22.0, RHEL 9 / 10 on x86_64 (9.9 and 10.3 measured). See [Restore fields](/en/reference/recipe-format/#restore-fields-v1180). From v1.22.0 also without `password_hash`: one or more of fields 4–8, no fence; see [Lock and aging without `password_hash`](#lock-and-aging-without-password_hash). |
 
 Unknown fields are schema errors. There are no plaintext password, SSH key, `move_home`, `remove_home`, `force` or `non_unique` fields:
 those are not part of this resource.
+
+The `comment` rules exist because the value is stored in the colon-separated
+`/etc/passwd` record and shown by tools that expect one line of ASCII. A
+literal that breaks them is a schema error; an interpolated value is checked
+after evaluation, before any command runs. Through the operate tunnel /
+MCP, `comment` is allowed wherever the `user` is allowed (it grants nothing).
 
 ### Path rules for `home` and `shell`
 
@@ -83,10 +90,10 @@ home directory itself.
   creates a local user that would shadow it. The same holds for the groups
   named in `group`/`groups`.
 - `present`, user missing → one `useradd`
-  (`[--system] [-u uid] [-g group] [-G g1,g2] [-s shell] [-d home] (-m|-M) name`).
+  (`[--system] [-u uid] [-g group] [-G g1,g2] [-s shell] [-d home] [-c comment] (-m|-M) name`).
   Creating with a `uid` already used by another local user is refused.
 - `present`, user exists → at most one `usermod`
-  (`-g`, `-s`, `-d`, and `-a -G` for the missing groups only). `-m` is never
+  (`-g`, `-s`, `-d`, `-c`, and `-a -G` for the missing groups only). `-m` is never
   passed: **the home directory is not moved**.
 - **A uid mismatch on an existing user is refused**, never repaired
   (`usermod -u` would not re-own files outside the home). `audit` reports
@@ -249,6 +256,50 @@ How it is applied and observed:
   2026-10-04, including `sudo-rs` on Ubuntu 26.04; see
   [Supported Platforms](/en/compatibility/platforms/#real-host-acceptance-of-the-secrets-features-before-v120).
 
+## Lock and aging without `password_hash`
+
+*v1.22.0+.* `password_locked` and `password_aging` can be declared without
+`password_hash`, to lock an account or set its aging while its password stays
+unmanaged:
+
+```yaml
+- id: legacy
+  type: user
+  with:
+    name: legacy
+    password_locked: true
+    password_aging: { max_days: 90, warn_days: 14, expire_date: 20800 }
+```
+
+- `password_locked: true` runs `usermod -L -- <name>` when the stored field
+  does not start with `!` (an account with a hash, an empty field or `*`).
+  An account that is already locked (`!<hash>`, `!`, `!!`, `!*`) is left alone.
+  `password_locked: false` never unlocks: on a locked account `plan` notes
+  that nothing is applied and `audit` reports drift on `password_locked`.
+- `password_aging` names **one or more** of `min_days`, `max_days`,
+  `warn_days`, `inactive_days` and `expire_date` (same values as with a hash:
+  an integer 0–2147483647, or `-1` / `null` for an empty field). Only the named
+  fields are compared, changed and audited. `last_change` needs
+  `password_hash` (it records when a password was set). Apply runs
+  `chage [-m N] [-M N] [-W N] [-I N] -- <name>` for the named fields, then
+  `chage -E N -- <name>` when `expire_date` is named; only when a named field
+  differs (or the account was just created).
+- Order: `useradd`/`usermod` (the other dimensions), then `usermod -L`, then
+  `chage`. No expiry fence is used: Sinter sets no password, so no step can
+  make the account password-loginable.
+- Kept from the restore form: the refused accounts (the account Sinter
+  connects as, the `--sudo` invoker, any uid 0 account, an undeterminable
+  connection account; no override), the measured platforms only, the
+  presence of `/usr/bin/chage` (and `/usr/sbin/usermod` for a lock), root
+  (connect as root or use `--sudo`), literal values only, and the refusal
+  through the operate tunnel / MCP. `state: absent` with either field is a
+  schema error.
+- A failure after an earlier step changed the account is reported as a change
+  and a failure ("run apply again to finish"); nothing is rolled back.
+- With `password_hash` nothing changed: `password_aging` names exactly the
+  six fields and the expiry fence runs as described in
+  [Restore fields](/en/reference/recipe-format/#restore-fields-v1180).
+
 ## Dependencies
 
 Dependencies are explicit; nothing is inferred. A lookup is deferred only when
@@ -277,7 +328,7 @@ second `apply` runs no `useradd`/`usermod`/`userdel`.
 ## Audit
 
 `audit` reports each declared dimension independently — `state`, `uid`,
-`group`, `groups`, `groups_absent`, `shell`, `home` and `password_hash` — as drift. Values are
+`group`, `groups`, `groups_absent`, `shell`, `home`, `comment`, `password_hash`, `password_locked` and the declared `password_aging.<field>`s — as drift. Values are
 shown for an ordinary user; for a user with `password_hash` (always sensitive)
 both sides of every dimension are `[redacted]`, and `password_hash` never has a
 value. An account provided only by

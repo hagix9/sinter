@@ -1,0 +1,6 @@
+# Synthetic playbook written for the Sinter converter tests: a play without
+# tasks converts completely into an empty recipe.
+- name: Nothing to do
+  hosts: localhost
+  gather_facts: no
+  tasks: []

@@ -332,8 +332,24 @@ fn accepted(r: &FrozenResource, vals: &BTreeMap<String, EvalVal>, sensitive: boo
             ) {
                 return Err(bad("service state must resolve to running or stopped"));
             }
-            if known("enabled") {
-                ev_bool(vals, "enabled")?;
+            let enabled = if known("enabled") {
+                ev_bool(vals, "enabled")?
+            } else {
+                None
+            };
+            // v1.22.0 P2A-05: `masked` is a literal; a value that resolves
+            // to running or to enabled: true contradicts `masked: true`.
+            if matches!(r.with.get("masked"), Some(crate::value::Value::Bool(true))) {
+                if known("state") && text("state")?.as_deref() == Some("running") {
+                    return Err(bad(
+                        "service masked: true cannot be combined with state: running",
+                    ));
+                }
+                if enabled == Some(true) {
+                    return Err(bad(
+                        "service masked: true cannot be combined with enabled: true",
+                    ));
+                }
             }
             Ok(())
         }
@@ -362,12 +378,20 @@ fn accepted(r: &FrozenResource, vals: &BTreeMap<String, EvalVal>, sensitive: boo
         }
         "locale" => crate::locale::LocaleSpec::from_values(&plain_values(vals)?, &r.id, sensitive)
             .map(|_| ()),
-        "crypto_policy" => {
-            crate::cryptopol::PolicySpec::from_values(&plain_values(vals)?, &r.id, sensitive)
-                .map(|_| ())
-        }
+        "crypto_policy" => crate::cryptopol::PolicySpec::from_values(
+            &plain_values(vals)?,
+            &r.id,
+            sensitive,
+            r.accept_risk
+                .contains(&crate::allowance::RiskRule::CryptoPolicyWeaker),
+        )
+        .map(|_| ()),
         "hostname" => {
             crate::hostname::name_from_values(&plain_values(vals)?, &r.id, sensitive).map(|_| ())
+        }
+        "selinux_boolean" => {
+            crate::selinux_boolean::SeboolSpec::from_values(&plain_values(vals)?, &r.id, sensitive)
+                .map(|_| ())
         }
         "timezone" => {
             crate::timezone::name_from_values(&plain_values(vals)?, &r.id, sensitive).map(|_| ())

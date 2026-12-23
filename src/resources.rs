@@ -4,6 +4,10 @@ use crate::executor::{Completion, ExecObserver, ExecRequest, Output};
 use crate::expressions::{eval_boolean, eval_value_interpolated, parse_expr, EvalVal, Scope};
 use crate::manager::ManagerInput;
 use crate::model::FrozenResource;
+use crate::package_effects::{
+    EffectSource, Inventory as PkgInventory, Knowledge as EffectKnowledge, PackageSideEffects,
+    Stage as EffectStage,
+};
 use crate::package_progress::apt::AptProgressParser;
 use crate::package_progress::dnf::DnfProgressParser;
 use crate::package_progress::{PackageParser, PackageReporter};
@@ -775,7 +779,6 @@ impl Engine {
                 res.id
             )));
         }
-        let read_sha = observed.map(sha256_hex);
         let input = self.classify_manager_input(res, path, false)?;
         let sensitive = sensitive || res.sensitive;
         let meta = self.file_meta(res, vals, stat.kind, sensitive)?;
@@ -788,7 +791,7 @@ impl Engine {
             meta,
             &input,
             validate,
-            read_sha.as_deref(),
+            observed,
         )
     }
 
@@ -1055,7 +1058,7 @@ impl Engine {
             Err(e) if e.kind == crate::error::ErrorKind::Indeterminate => return Err(e),
             Err(e) => e,
         };
-        match self.planned.affecting(path) {
+        match self.planned_effect_on_walk(path) {
             None if res.sensitive || res.derived_sensitive => Err(redact_msg(
                 &res.id,
                 "Sinter's parent path check would refuse this change at apply",
@@ -1065,10 +1068,36 @@ impl Engine {
                 "{}: {} (plan: Sinter's parent path check would refuse this change at apply)",
                 res.id, refusal.message
             ))),
-            Some(why) => Ok(Some(format!(
+            Some(why) => Ok(Some(self.deferral_text(&refusal, &why))),
+        }
+    }
+
+    /// The earlier planned change that can alter what the parent walk of
+    /// `path` observed, if any. v1.22.0 P2C-F01, P2D-F04: when the target
+    /// has no `/usr/bin/getfattr`, apply looks for it again only after a
+    /// `package` resource that installs `attr`, so only such an earlier
+    /// resource can change the outcome. Without one the plan reports the
+    /// refusal as certain, whatever else runs before.
+    fn planned_effect_on_walk(&self, path: &str) -> Option<String> {
+        if self.fs.lacks_getfattr() && self.planned.attr_install.is_none() {
+            return None;
+        }
+        self.planned.affecting(path)
+    }
+
+    /// The plan text of a walk refusal that apply decides.
+    fn deferral_text(&self, refusal: &SinterError, why: &str) -> String {
+        match &self.planned.attr_install {
+            Some(by)
+                if self.fs.lacks_getfattr()
+                    && crate::target_deps::is_missing_getfattr(&refusal.message) =>
+            {
+                crate::target_deps::missing_getfattr_deferral(by)
+            }
+            _ => format!(
                 "parent path check deferred to apply: {} ({})",
                 refusal.message, why
-            ))),
+            ),
         }
     }
 
@@ -1086,7 +1115,7 @@ impl Engine {
         if self.opts.mode != Mode::Plan {
             return refusal;
         }
-        match self.planned.affecting(path) {
+        match self.planned_effect_on_walk(path) {
             None if res.sensitive || res.derived_sensitive => redact_msg(
                 &res.id,
                 "Sinter's parent path check would refuse this change at apply",
@@ -1097,8 +1126,8 @@ impl Engine {
                 res.id, refusal.message
             )),
             Some(why) => SinterError::unknown(format!(
-                "parent path check deferred to apply: {} ({}); nothing at the path was observed",
-                refusal.message, why
+                "{}; nothing at the path was observed",
+                self.deferral_text(&refusal, &why)
             )),
         }
     }
@@ -1396,11 +1425,18 @@ impl Engine {
             )));
         }
         if !xattrs.inspected {
+            // v1.22.0 P2C-F01: a missing program is said as such; the
+            // refusal is the same.
+            if self.fs.lacks_getfattr() {
+                return Err(SinterError::apply(format!(
+                    "{}: refusing content replacement: {}",
+                    res.id,
+                    self.fs.missing_getfattr_refusal(path)
+                )));
+            }
             return Err(SinterError::apply(format!(
-                "{}: cannot inspect security metadata of {}; refusing content replacement{}",
-                res.id,
-                path,
-                self.fs.xattr_inspection_unavailable().unwrap_or_default()
+                "{}: cannot inspect security metadata of {}; refusing content replacement",
+                res.id, path
             )));
         }
         Ok(xattrs)
@@ -1477,7 +1513,7 @@ impl Engine {
     }
 
     /// DESIGN §63.2, for plan and apply alike, after the parent walk: when the
-    /// walk accepted the direct parent under `allow_writable_parents`, only a
+    /// walk accepted the direct parent under the allowance writable-parent, only a
     /// whole file published through the staging script is allowed. A
     /// metadata-only change (`chown`/`chmod` by path would follow a link
     /// swapped in after the check) and a `validate` command (it reads the
@@ -1514,6 +1550,72 @@ impl Engine {
         }
     }
 
+    /// The content rule package-trust (safe-system-config-edit §3) for one
+    /// change of `path`: the findings of `after` that the content before the
+    /// change does not have refuse the change unless the allowance is in
+    /// effect for `res` (then the use is recorded). The content before is
+    /// what a partial edit read (`read`), nothing for an absent file, and
+    /// otherwise the file as it is now, read only here and only for a trust
+    /// configuration path. A file that cannot be read for this (too large,
+    /// withheld in a directory others can write to, or unreadable) counts
+    /// as empty: every finding of `after` is then new. The refusal names
+    /// the file, the section, entry or key and the rule, never a value; a
+    /// sensitive resource's names no path.
+    fn package_trust_check(
+        &mut self,
+        res: &FrozenResource,
+        path: &str,
+        stat: &Stat,
+        read: Option<&[u8]>,
+        after: &[u8],
+        sensitive: bool,
+    ) -> Result<()> {
+        use crate::allowance::RiskRule;
+        let Some(format) = crate::pkgtrust::format_of(path) else {
+            return Ok(());
+        };
+        let current: Option<Vec<u8>> = match (read, stat.kind) {
+            (Some(_), _) | (None, ObjKind::Absent) => None,
+            (None, _) if stat.size > PARTIAL_EDIT_MAX_BYTES || self.fs.content_withheld(path) => {
+                None
+            }
+            (None, _) => match self.fs.observed(path, |fs| fs.read_file(path)) {
+                Ok(Observed::Value(b)) => Some(b),
+                Ok(_) => None,
+                Err(e) if e.kind == crate::error::ErrorKind::Indeterminate => return Err(e),
+                Err(_) => None,
+            },
+        };
+        let before = read.or(current.as_deref());
+        let findings = crate::pkgtrust::new_findings(format, before, after);
+        if findings.is_empty() {
+            return Ok(());
+        }
+        let file = format!("{} {}", res.type_, path);
+        let reason = if sensitive {
+            crate::pkgtrust::describe(&findings, None)
+        } else {
+            crate::pkgtrust::describe(&findings, Some(&file))
+        };
+        if self.use_allowance(res, RiskRule::PackageTrust, &reason) {
+            return Ok(());
+        }
+        let msg = format!(
+            "{}: {} (rule package-trust). {}",
+            res.id,
+            reason,
+            self.allowance_hint(res, RiskRule::PackageTrust)
+        );
+        Err(SinterError::apply(if self.opts.mode == Mode::Plan {
+            format!(
+                "{} (plan: Sinter's package trust check would refuse this change at apply)",
+                msg
+            )
+        } else {
+            msg
+        }))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn file_present(
         &mut self,
@@ -1525,10 +1627,12 @@ impl Engine {
         meta: MetaSpec,
         input: &Option<ManagerInput>,
         validate: Option<&ValidateSpec>,
-        // Partial edits only: the SHA-256 of the bytes the desired content
-        // was computed from. The file must still hold them.
-        read_sha: Option<&str>,
+        // Partial edits only: the bytes the desired content was computed
+        // from. The file must still hold them.
+        read: Option<&[u8]>,
     ) -> Result<ResourceResult> {
+        let read_sha = read.map(sha256_hex);
+        let read_sha = read_sha.as_deref();
         // The content may be sensitive only at run time (it comes from a
         // register or a secret): what the filesystem layer refuses from here on
         // must then name no path or uid either (the dispatcher resets this).
@@ -1630,6 +1734,16 @@ impl Engine {
             && crate::model::on_conflict_refuses(&res.with)
         {
             return Err(conflict_error(res, path, sensitive));
+        }
+
+        // v1.22.0 (safe-system-config-edit §3): a change of a package trust
+        // configuration file that weakens package trust needs the allowance
+        // package-trust, in plan and again in apply on the content that is
+        // published.
+        if content_changed {
+            if let Some(after) = effective.as_ref() {
+                self.package_trust_check(res, path, &stat, read, after, sensitive)?;
+            }
         }
 
         if self.opts.mode == Mode::Plan {
@@ -3949,6 +4063,25 @@ impl Engine {
         res: &FrozenResource,
         item: Option<&EvalVal>,
     ) -> Result<ResourceResult> {
+        // v1.22.0 Phase 2-D (OD-V0-1): the side effects of an install are
+        // recorded beside the result, never in it, so the result, its diff
+        // and the applied digest keep their meaning.
+        self.pending_package_effects = None;
+        self.dnf_install_effects = None;
+        let out = self.run_package_inner(res, item);
+        self.dnf_install_effects = None;
+        if let Some(fx) = self.pending_package_effects.take() {
+            self.package_effects
+                .insert((res.id.clone(), res.loop_index), fx);
+        }
+        out
+    }
+
+    fn run_package_inner(
+        &mut self,
+        res: &FrozenResource,
+        item: Option<&EvalVal>,
+    ) -> Result<ResourceResult> {
         let name = res
             .package_name
             .clone()
@@ -3968,6 +4101,24 @@ impl Engine {
         // Read before anything is dispatched: an unusable value (refused at
         // load already) can never surface half-way through a mutation.
         let mutation_timeout = crate::model::package_timeout_secs(res)?;
+        // v1.22.0 P2A-01, P2A-07: the recipe's install-resolution option is
+        // an install option only. A literal `state: absent` was refused at
+        // load; a `state` written as an expression is checked here, before
+        // anything is observed.
+        if state == "absent" {
+            if let Some(key) = [
+                crate::model::PACKAGE_INSTALL_WEAK_DEPS,
+                crate::model::PACKAGE_INSTALL_RECOMMENDS,
+            ]
+            .into_iter()
+            .find(|k| res.with.contains_key(*k))
+            {
+                return Err(SinterError::schema(format!(
+                    "{}: {} only affects an install and cannot be used with state: absent",
+                    res.id, key
+                )));
+            }
+        }
         // The backend was selected from detected /etc/os-release identity at
         // capability detection (DESIGN §8 phase F, §27). A package resource
         // with no supported backend is a capability error, not a guess.
@@ -3977,6 +4128,14 @@ impl Engine {
                 res.id
             ))
         })?;
+        // v1.22.0 P2A-01, P2A-07: an option of the other backend is refused
+        // before anything is observed (the run refused it before any
+        // resource already unless the resource has `when`). The effective
+        // value is decided once here; every argv of this install takes it.
+        if let Some(why) = install_option_backend_refusal(res, backend) {
+            return Err(SinterError::schema(why));
+        }
+        let (resolution, mut install_options) = self.package_install_resolution(res, backend);
         let observation = match self.observe_package_detail(backend, &name, sensitive) {
             Ok(s) => s,
             Err(e) => {
@@ -4015,11 +4174,29 @@ impl Engine {
             )));
         }
 
+        let installs = want_installed && !is_installed;
+        install_options.settle(installs);
+        if !install_options.is_empty() {
+            self.install_options.insert(res.id.clone(), install_options);
+        }
+
         if want_installed == is_installed {
             return Ok(unchanged_result(res, "package already in desired state"));
         }
 
         if self.opts.mode == Mode::Plan {
+            // v1.22.0 Phase 2-D: what plan can establish read-only about the
+            // other packages an install changes.
+            if want_installed {
+                let preview = self.plan_package_preview(backend, &name, sensitive, resolution);
+                self.pending_package_effects = Some(PackageSideEffects {
+                    requested: name.clone(),
+                    sensitive,
+                    stage: EffectStage::Plan,
+                    preview,
+                    actual: None,
+                });
+            }
             let mut r = changed_result_sensitive(res, sensitive);
             r.diff = Some(Diff {
                 body: DiffBody::Summary {
@@ -4078,7 +4255,7 @@ impl Engine {
         // Failure to prove completeness fails closed before any mutation.
         let mut snapshot_dir: Option<String> = None;
         if backend == PackageBackend::Dnf && want_installed {
-            match self.dnf_metadata_snapshot(&name, sensitive, &package_env, res)? {
+            match self.dnf_metadata_snapshot(&name, sensitive, &package_env, res, resolution)? {
                 DnfSnapshot::Ready(p) => snapshot_dir = Some(p),
                 DnfSnapshot::Refused(refusal, cleanup, context) => {
                     // dnf refused the install for a cause it reported (DNF-01,
@@ -4119,6 +4296,32 @@ impl Engine {
             }
         }
 
+        // v1.22.0 Phase 2-D (OD-V0-1): before an install, the installed
+        // package list and what the install will also change (DNF: the
+        // transaction it resolved above; APT: the read-only simulation with
+        // the install's own resolution argv). Informational only: neither
+        // ever stops the install, and nothing here mutates.
+        let effects_before = if want_installed {
+            let inventory = self.read_package_inventory(backend, &permit, sensitive);
+            let preview = match backend {
+                PackageBackend::Dnf => match self.dnf_install_effects.take() {
+                    Some(set) => EffectKnowledge::Determined {
+                        source: EffectSource::DnfResolution,
+                        set,
+                    },
+                    None => EffectKnowledge::NotDetermined {
+                        reason: crate::package_effects::REASON_DNF_TABLE_UNREAD,
+                    },
+                },
+                PackageBackend::Apt => {
+                    self.apt_install_preview(&permit, &name, sensitive, &package_env, resolution)
+                }
+            };
+            Some((inventory, preview))
+        } else {
+            None
+        };
+
         let mut req = ExecRequest::new(backend.manager_program());
         req.env = baseline_env(self.fs.home_env());
         req.env.extend(package_env.clone());
@@ -4126,7 +4329,9 @@ impl Engine {
         req.args = if dnf5_plan.is_some() {
             PackageBackend::dnf5_remove_args(&name)
         } else {
-            backend.mutate_args(want_installed, &name, snapshot_dir.as_deref())
+            // A removal never takes the install-resolution option.
+            let resolution = if want_installed { resolution } else { None };
+            backend.mutate_args(want_installed, &name, snapshot_dir.as_deref(), resolution)
         };
         if snapshot_dir.is_some() {
             // This completion-only plugin writes a fixed live-cache path,
@@ -4202,6 +4407,27 @@ impl Engine {
         } else {
             None
         };
+        // v1.22.0 Phase 2-D: what the install actually changed. After an
+        // unfinished mutation nothing more is sent to the target (R2-02):
+        // the actual changes are not determined.
+        if let Some((before, preview)) = effects_before {
+            let actual = match &out {
+                Err(_) => EffectKnowledge::NotDetermined {
+                    reason: crate::package_effects::REASON_NOT_DISPATCHED,
+                },
+                Ok(_) if mutation_indeterminate => EffectKnowledge::NotDetermined {
+                    reason: crate::package_effects::REASON_MUTATION_UNFINISHED,
+                },
+                Ok(_) => self.package_actual_effects(backend, &permit, &name, sensitive, before),
+            };
+            self.pending_package_effects = Some(PackageSideEffects {
+                requested: name.clone(),
+                sensitive,
+                stage: EffectStage::Apply,
+                preview,
+                actual: Some(actual),
+            });
+        }
         let out = match out {
             Ok(o) => o,
             Err(e) => {
@@ -4678,14 +4904,19 @@ impl Engine {
     /// fetched once the way the operator's own `dnf makecache` would, then the
     /// private snapshot is rebuilt from the refreshed cache and re-verified
     /// (see `dnf_metadata_snapshot_inner`). A warm cache fetches nothing.
+    ///
+    /// `weak_deps` is the install's one `install_weak_deps` value (v1.22.0
+    /// P2A-01): the dry run and the payload download take it, as the
+    /// install does, so all three resolve the same transaction.
     fn dnf_metadata_snapshot(
         &mut self,
         name: &str,
         sensitive: bool,
         package_env: &BTreeMap<String, String>,
         res: &FrozenResource,
+        weak_deps: Option<bool>,
     ) -> Result<DnfSnapshot> {
-        self.dnf_metadata_snapshot_inner(name, sensitive, package_env, res, true)
+        self.dnf_metadata_snapshot_inner(name, sensitive, package_env, res, true, weak_deps)
     }
 
     /// The body of [`Self::dnf_metadata_snapshot`]. `allow_refresh` bounds the
@@ -4699,6 +4930,7 @@ impl Engine {
         package_env: &BTreeMap<String, String>,
         res: &FrozenResource,
         allow_refresh: bool,
+        weak_deps: Option<bool>,
     ) -> Result<DnfSnapshot> {
         let name_disp = if sensitive { "[redacted]" } else { name };
         // 1. Private snapshot directory.
@@ -4832,6 +5064,7 @@ impl Engine {
                         package_env,
                         res,
                         false,
+                        weak_deps,
                     )? {
                         DnfSnapshot::Blocked(detail2, indeterminate2) => Ok(DnfSnapshot::Blocked(
                             format!(
@@ -4964,11 +5197,14 @@ impl Engine {
         //    against cached metadata and aborts before any mutation or
         //    download — its transaction table is what the install needs.
         let mut req = ExecRequest::new("/usr/bin/dnf");
-        req.args = PackageBackend::dnf_dry_run_args(&snap, name);
+        req.args = PackageBackend::dnf_dry_run_args(&snap, name, weak_deps);
         req.env = baseline_env(self.fs.home_env());
         req.sensitive = sensitive;
         req.timeout_secs = 120;
         let dry_out = self.snap_exec(&snap, &req, "install set resolution", "")?;
+        // v1.22.0 Phase 2-D: the `replacing` lines of the same table (the
+        // packages the install obsoletes), for the side-effect report.
+        let replaced;
         let rows = match dry_out.completion {
             // Exit 1 = "Operation aborted." after a successful resolution;
             // exit 0 = nothing to do. Anything else is a resolution error.
@@ -5020,7 +5256,10 @@ impl Engine {
                     }
                 }
                 match parse_dnf_install_set(&stdout) {
-                    Some(r) => r,
+                    Some(r) => {
+                        replaced = crate::package_effects::dnf_replaced(&stdout);
+                        r
+                    }
                     None => {
                         return self.dnf_snapshot_blocked(
                             &snap,
@@ -5059,11 +5298,30 @@ impl Engine {
         if let Some(providers) = dnf_provides_mismatch(name, &rows) {
             let refusal = if rows.is_empty() {
                 DnfRefusal::InstalledProvider(Vec::new())
+            } else if let Some(other) = dnf_other_arch_rows(name, &rows) {
+                DnfRefusal::ArchMismatch(other)
             } else {
                 DnfRefusal::ProvidesMismatch(providers)
             };
             return self.dnf_snapshot_refused(&snap, refusal);
         }
+        // v1.22.0 Phase 2-D: what this transaction also changes, from the
+        // table the install itself resolved (no further resolution).
+        self.dnf_install_effects = replaced.map(|rep| {
+            let conv: Vec<crate::package_effects::DnfRow<'_>> = rows
+                .iter()
+                .map(|r| crate::package_effects::DnfRow {
+                    section: r.section,
+                    name: &r.name,
+                    version: match &r.epoch {
+                        Some(e) => format!("{}:{}", e, r.verrel),
+                        None => r.verrel.clone(),
+                    },
+                    arch: &r.arch,
+                })
+                .collect();
+            crate::package_effects::from_dnf_table(name, &conv, &rep)
+        });
         if !rows.is_empty() {
             match self.dnf_prefetch_payloads(
                 &snap,
@@ -5073,6 +5331,7 @@ impl Engine {
                 name_disp,
                 package_env,
                 res,
+                weak_deps,
             )? {
                 DnfSnapshot::Ready(_) => {}
                 blocked => return Ok(blocked),
@@ -5263,6 +5522,7 @@ impl Engine {
         name_disp: &str,
         package_env: &BTreeMap<String, String>,
         res: &FrozenResource,
+        weak_deps: Option<bool>,
     ) -> Result<DnfSnapshot> {
         let blocked = |s: &mut Self, reason: String, indeterminate: bool| -> Result<DnfSnapshot> {
             let mut reason = reason;
@@ -5388,7 +5648,7 @@ impl Engine {
         // dnf's human-readable output (R2-03).
         let nevras: Vec<String> = payload_rows.iter().map(|r| r.nevra()).collect();
         let mut req = ExecRequest::new("/usr/bin/dnf");
-        req.args = PackageBackend::dnf_payload_download_args(snap, &nevras);
+        req.args = PackageBackend::dnf_payload_download_args(snap, &nevras, weak_deps);
         req.env = baseline_env(self.fs.home_env());
         req.env.extend(package_env.clone());
         req.sensitive = sensitive;
@@ -5954,6 +6214,9 @@ impl Engine {
         let vals = self.eval_with(res, item)?;
         let want_state = ev_str(&vals, "state")?.map(|(s, _)| s);
         let want_enabled = ev_bool(&vals, "enabled")?;
+        // v1.22.0 P2A-05: a literal (checked at load); unset leaves the mask
+        // unmanaged, exactly as before.
+        let want_masked = ev_bool(&vals, "masked")?;
         if let Some(state) = &want_state {
             if state != "running" && state != "stopped" {
                 return Err(SinterError::apply(format!(
@@ -5961,6 +6224,16 @@ impl Engine {
                     res.id
                 )));
             }
+        }
+        if want_masked == Some(true)
+            && (want_state.as_deref() == Some("running") || want_enabled == Some(true))
+        {
+            // Load refuses the literal forms; this holds interpolated values
+            // to the same rule before anything is observed or changed.
+            return Err(SinterError::apply(format!(
+                "{}: service masked: true cannot be combined with state: running or enabled: true",
+                res.id
+            )));
         }
         let sensitive = res.sensitive || res.derived_sensitive;
         let apply = self.opts.mode == Mode::Apply;
@@ -6158,7 +6431,19 @@ impl Engine {
             });
         }
 
-        if want_state.as_deref() == Some("running") && obs.unit_file_state == "masked" {
+        // v1.22.0 P2A-05: the mask. A runtime-only mask (in /run) is not
+        // what `masked` manages, and the link a mask needs must be free (or
+        // already the mask); both are refused before anything changes.
+        let masked_needs = match want_masked {
+            Some(want) => {
+                self.check_mask_link(res, &name, want, &obs.unit_file_state, sensitive)?
+            }
+            None => false,
+        };
+        if want_state.as_deref() == Some("running")
+            && obs.unit_file_state == "masked"
+            && want_masked != Some(false)
+        {
             let unit_disp = if sensitive {
                 "[redacted]"
             } else {
@@ -6193,12 +6478,12 @@ impl Engine {
             };
             !matches
         });
-        let enabled_needs = match want_enabled {
+        let mut enabled_needs = match want_enabled {
             None => false,
             Some(want) => (obs.unit_file_state == "enabled") != want,
         };
 
-        if state_needs != Some(true) && !enabled_needs {
+        if state_needs != Some(true) && !enabled_needs && !masked_needs {
             return Ok(unchanged_result(
                 res,
                 "service already matches desired state",
@@ -6207,21 +6492,38 @@ impl Engine {
 
         if self.opts.mode == Mode::Plan {
             let mut r = changed_result(res);
+            // `masked` appears only when it is declared, so the plan of a
+            // recipe without it is unchanged.
+            let (cur_mask, want_mask) = match want_masked {
+                Some(w) => (
+                    format!(" masked={}", obs.unit_file_state == "masked"),
+                    format!(" masked={}", w),
+                ),
+                None => (String::new(), String::new()),
+            };
             r.diff = Some(Diff {
                 body: DiffBody::Summary {
                     current: format!(
-                        "active={} enabled={}",
-                        obs.active_state, obs.unit_file_state
+                        "active={} enabled={}{}",
+                        obs.active_state, obs.unit_file_state, cur_mask
                     ),
                     desired: format!(
-                        "state={} enabled={}",
+                        "state={} enabled={}{}",
                         want_state.clone().unwrap_or_else(|| "unmanaged".into()),
                         want_enabled
                             .map(|b| b.to_string())
-                            .unwrap_or_else(|| "unmanaged".into())
+                            .unwrap_or_else(|| "unmanaged".into()),
+                        want_mask
                     ),
                 },
             });
+            if masked_needs && want_masked == Some(false) {
+                r.notes.push(
+                    "the unit is unmasked first; whether it is then started or enabled/disabled \
+                     is decided at apply from a fresh observation after the unmask"
+                        .to_string(),
+                );
+            }
             return Ok(r);
         }
 
@@ -6266,6 +6568,62 @@ impl Engine {
         let desired_state = want_state.as_deref().unwrap_or("");
         let desired_enabled = want_enabled;
         let mut mutated = false;
+        // v1.22.0 P2A-05, `masked: false` on a masked unit: unmask first
+        // (`systemctl unmask` reloads the manager itself), then observe again
+        // through the same synchronization gate and decide start and
+        // enablement from that fresh state only.
+        if masked_needs && want_masked == Some(false) {
+            if let Err(e) = runit(self, "unmask") {
+                return Ok(service_step_failure(res, e, mutated, sensitive));
+            }
+            mutated = true;
+            let fresh = match self.manager_sync(
+                crate::manager::ManagerReloadPhase::Resource,
+                Some(&res.id),
+                &[(name.clone(), sensitive)],
+            ) {
+                Ok(mut v) => v.remove(0),
+                Err(e) => return Ok(service_step_failure(res, e, mutated, sensitive)),
+            };
+            let unit_disp = if sensitive {
+                "[redacted]"
+            } else {
+                name.as_str()
+            };
+            let refused =
+                if fresh.unit_file_state == "masked" || fresh.unit_file_state == "masked-runtime" {
+                    Some(format!(
+                        "service {} is still masked after unmask",
+                        unit_disp
+                    ))
+                } else if want_enabled.is_some() && fresh.unit_file_state == "static" {
+                    Some(format!(
+                        "service {} is static and cannot be enabled/disabled",
+                        unit_disp
+                    ))
+                } else {
+                    None
+                };
+            if let Some(why) = refused {
+                let mut r = changed_result_sensitive(res, sensitive);
+                r.change = Change::Changed;
+                r.execution = Execution::Failed;
+                r.verification = Verification::Failed;
+                r.reason = Some(format!("service verification failed: {}", why));
+                return Ok(r);
+            }
+            state_needs = want_state.as_deref().map(|want| {
+                if want == "running" {
+                    fresh.active_state != "active"
+                } else {
+                    fresh.active_state != "inactive"
+                }
+            });
+            enabled_needs = match want_enabled {
+                None => false,
+                Some(want) => (fresh.unit_file_state == "enabled") != want,
+            };
+        }
         // Ordering:
         //  running/true  -> enable if needed then start if needed
         //  running/false -> disable if needed then start if needed
@@ -6347,6 +6705,15 @@ impl Engine {
             ("", None) => {}
             _ => {}
         }
+        // v1.22.0 P2A-05, `masked: true`: last, after any stop and disable
+        // above (a mask neither stops a running unit nor removes its
+        // enablement links; `state: stopped` and `enabled: false` say so).
+        if masked_needs && want_masked == Some(true) {
+            if let Err(e) = runit(self, "mask") {
+                return Ok(service_step_failure(res, e, mutated, sensitive));
+            }
+            mutated = true;
+        }
 
         // Controlled injection: successful service mutation followed by a
         // re-observation failure. Mutation truth must be preserved.
@@ -6385,6 +6752,12 @@ impl Engine {
                 detail = format!("service enabled state is {}", after.unit_file_state);
             }
         }
+        if let Some(want) = want_masked {
+            if (after.unit_file_state == "masked") != want {
+                ok = false;
+                detail = format!("service unit file state is {}", after.unit_file_state);
+            }
+        }
         let mut r = changed_result_sensitive(res, sensitive);
         r.change = Change::Changed;
         if ok {
@@ -6395,6 +6768,116 @@ impl Engine {
             r.reason = Some(format!("service verification failed: {}", detail));
         }
         Ok(r)
+    }
+
+    /// v1.22.0 P2A-05: whether the declared `masked` needs a change, after
+    /// the checks that make the change safe, all before anything runs (a
+    /// plan error in `plan`, a failure without change in `apply`):
+    ///
+    /// * a runtime-only mask (`masked-runtime`, a link in `/run`) is refused
+    ///   either way: `masked` manages only the persistent mask;
+    /// * to mask, `/etc/systemd/system/<unit>` must be absent or already the
+    ///   mask (a symbolic link to `/dev/null`). A unit file, a drop-in
+    ///   directory, an alias or any other entry there is refused: `systemctl
+    ///   mask` cannot replace it and Sinter never deletes it;
+    /// * to unmask, that entry must be the mask link: a mask elsewhere (for
+    ///   example a vendor mask in `/usr/lib/systemd/system`, or an empty
+    ///   file) is refused, since `systemctl unmask` would not lift it.
+    fn check_mask_link(
+        &mut self,
+        res: &FrozenResource,
+        name: &str,
+        want: bool,
+        unit_file_state: &str,
+        sensitive: bool,
+    ) -> Result<bool> {
+        let unit = crate::model::canonical_unit(name);
+        let path = crate::model::mask_link_path(&unit);
+        let shown = |s: &str| {
+            if sensitive {
+                "[redacted]".to_string()
+            } else {
+                s.to_string()
+            }
+        };
+        let refuse = |e: &Self, why: String| -> SinterError {
+            let m = format!("{}: service {} {}", res.id, shown(&unit), why);
+            if e.opts.mode == Mode::Plan {
+                SinterError::plan(m)
+            } else {
+                SinterError::apply(m)
+            }
+        };
+        // The load checks these for a name known at load; a name that is
+        // known only now (interpolated from a fact) is held to the same rules.
+        if !crate::model::valid_mask_unit(&unit) {
+            return Err(refuse(
+                self,
+                "cannot be masked or unmasked: masked needs a plain unit file name \
+                 ([A-Za-z0-9:_.@-], at most 255 bytes, not starting with . or -). Nothing was \
+                 changed"
+                    .to_string(),
+            ));
+        }
+        if want && crate::model::is_ssh_unit(&unit) {
+            return Err(refuse(
+                self,
+                "is an SSH unit: masking it is refused (it would cut the management connection). \
+                 Nothing was changed"
+                    .to_string(),
+            ));
+        }
+        if unit_file_state == "masked-runtime" {
+            return Err(refuse(
+                self,
+                "is masked at runtime only (a link in /run/systemd); masked manages only the \
+                 persistent mask in /etc/systemd/system. Nothing was changed; remove the runtime \
+                 mask (systemctl unmask --runtime) or declare the unit without masked"
+                    .to_string(),
+            ));
+        }
+        let needs = if want {
+            unit_file_state != "masked"
+        } else {
+            unit_file_state == "masked"
+        };
+        if !needs {
+            return Ok(false);
+        }
+        let st = self.fs.inspect(&path)?;
+        let is_mask_link = match st.kind {
+            crate::targetfs::ObjKind::Symlink => self.fs.readlink(&path)? == "/dev/null",
+            _ => false,
+        };
+        match (want, st.kind) {
+            (true, crate::targetfs::ObjKind::Absent) => Ok(true),
+            (_, _) if is_mask_link => Ok(true),
+            (true, kind) => Err(refuse(
+                self,
+                format!(
+                    "cannot be masked: {} is {} that is not the mask (a symbolic link to \
+                     /dev/null); systemctl mask would not replace it and Sinter never deletes it. \
+                     Nothing was changed",
+                    shown(&path),
+                    match kind {
+                        crate::targetfs::ObjKind::Symlink => "a symbolic link",
+                        crate::targetfs::ObjKind::File => "a regular file (a local unit file)",
+                        crate::targetfs::ObjKind::Dir => "a directory",
+                        _ => "an entry",
+                    }
+                ),
+            )),
+            (false, _) => Err(refuse(
+                self,
+                format!(
+                    "cannot be unmasked: it is masked, but {} is not the mask link (a symbolic \
+                     link to /dev/null); the mask is elsewhere (for example in \
+                     /usr/lib/systemd/system), where systemctl unmask does not lift it. Nothing \
+                     was changed",
+                    shown(&path)
+                ),
+            )),
+        }
     }
 
     fn stop_and_reset(&mut self, name: &str, sensitive: bool) -> Result<()> {
@@ -7796,6 +8279,17 @@ fn listing_has_mirrorlist(listing: &str, snap: &str, repoid: &str) -> bool {
     })
 }
 
+/// v1.22.0 Phase 2-D: the side effects an `apt-get -s install` answer shows.
+fn apt_simulation_knowledge(name: &str, out: &Output) -> EffectKnowledge {
+    crate::package_effects::parse_apt_simulation(
+        name,
+        out.completion == Completion::Exited(0),
+        out.stdout_truncated || out.stderr_truncated,
+        &out.stdout,
+        &out.stderr,
+    )
+}
+
 /// One package payload the install transaction will need, parsed from a
 /// `dnf -C install --assumeno` transaction table.
 #[derive(Debug)]
@@ -8277,6 +8771,10 @@ enum DnfRefusal {
     /// The requested name is not a package name: dnf resolved it through a
     /// provides match to differently named packages (`python3` -> `python36`).
     ProvidesMismatch(Vec<String>),
+    /// v1.22.0 Phase 2-D: the request is DNF's arch-qualified `NAME.ARCH`,
+    /// but the transaction's top-level rows install NAME for other
+    /// architectures only (each entry `name.arch`, as dnf printed them).
+    ArchMismatch(Vec<String>),
     /// No package of the requested name is installed, yet dnf reports nothing
     /// to install: an installed package of another name provides it. The
     /// names are the installed packages dnf printed, when it printed any.
@@ -8332,6 +8830,13 @@ impl DnfRefusal {
                 n = name_disp,
                 p = names(p),
                 first = p.first().map(|f| tok(f)).unwrap_or_default()
+            ),
+            Self::ArchMismatch(p) => format!(
+                "the dnf transaction for {n} installs {p} instead of the requested \
+                 architecture; nothing was changed (the architecture may not be available \
+                 from the enabled repositories)",
+                n = name_disp,
+                p = names(p),
             ),
             Self::InstalledProvider(p) if !p.is_empty() => format!(
                 "no package named {n} is installed, but dnf reports the request already \
@@ -8573,6 +9078,27 @@ fn parse_dnf_nothing_to_do(text: &str) -> Option<Vec<String>> {
     Some(names)
 }
 
+/// For DNF's arch-qualified request `NAME.ARCH` whose transaction has no
+/// top-level row of that architecture: the top-level rows of NAME for other
+/// architectures, as `name.arch`. `None` for a plain request, or when no
+/// top-level row carries NAME (an ordinary provides mismatch).
+fn dnf_other_arch_rows(name: &str, rows: &[DnfInstallRow]) -> Option<Vec<String>> {
+    let (base, Some(_)) = crate::platform::split_rpm_arch(name) else {
+        return None;
+    };
+    let mut found: Vec<String> = Vec::new();
+    for r in rows
+        .iter()
+        .filter(|r| DNF_REQUESTED_SECTIONS.contains(&r.section) && r.name == base)
+    {
+        let na = format!("{}.{}", r.name, r.arch);
+        if !found.contains(&na) {
+            found.push(na);
+        }
+    }
+    (!found.is_empty()).then_some(found)
+}
+
 /// The top-level sections whose rows are the packages dnf resolved the
 /// requested name to (as opposed to dependencies it pulled in).
 const DNF_REQUESTED_SECTIONS: &[&str] =
@@ -8582,12 +9108,16 @@ const DNF_REQUESTED_SECTIONS: &[&str] =
 /// top-level `Installing:`/`Upgrading:`/... row of exactly that name). When
 /// the name reached dnf only through a provides match, the top-level rows name
 /// other packages; returns those names so the install is refused before any
-/// change.
+/// change. For DNF's arch-qualified request `NAME.ARCH` (v1.22.0 Phase 2-D)
+/// the row must carry that name AND that architecture
+/// ([`crate::platform::rpm_request_matches`]): a top-level row of another
+/// architecture is a package the arch-exact re-observation could never
+/// confirm, and is refused the same way.
 fn dnf_provides_mismatch(name: &str, rows: &[DnfInstallRow]) -> Option<Vec<String>> {
-    if rows
-        .iter()
-        .any(|r| DNF_REQUESTED_SECTIONS.contains(&r.section) && r.name == name)
-    {
+    if rows.iter().any(|r| {
+        DNF_REQUESTED_SECTIONS.contains(&r.section)
+            && crate::platform::rpm_request_matches(name, &r.name, &r.arch)
+    }) {
         return None;
     }
     let mut names: Vec<String> = Vec::new();
@@ -9204,6 +9734,169 @@ pub(crate) fn sha256_hex(data: &[u8]) -> String {
     s
 }
 
+/// v1.22.0 P2A-01, P2A-07: the refusal of a core `package` resource whose
+/// install-resolution option is not one of this target's backend:
+/// `install_weak_deps` is DNF's, `install_recommends` APT's, and neither is
+/// ever mapped onto the other (they differ in what they cover). `None`:
+/// nothing to refuse.
+pub(crate) fn install_option_backend_refusal(
+    res: &FrozenResource,
+    backend: PackageBackend,
+) -> Option<String> {
+    if res.type_ != "package" {
+        return None;
+    }
+    match backend {
+        PackageBackend::Apt
+            if res
+                .with
+                .contains_key(crate::model::PACKAGE_INSTALL_WEAK_DEPS) =>
+        {
+            Some(format!(
+                "{}: install_weak_deps is a DNF option and this target uses APT; APT's \
+                 Recommends are set with install_recommends (Sinter never maps one onto the \
+                 other). Leave it out on APT targets, for example with \
+                 when: \"facts.os.family == 'redhat'\"; nothing was changed",
+                res.id
+            ))
+        }
+        PackageBackend::Dnf
+            if res
+                .with
+                .contains_key(crate::model::PACKAGE_INSTALL_RECOMMENDS) =>
+        {
+            Some(format!(
+                "{}: install_recommends is an APT option and this target uses DNF; DNF's \
+                 weak dependencies are set with install_weak_deps (Sinter never maps one onto \
+                 the other). Leave it out on DNF targets, for example with \
+                 when: \"facts.os.family == 'debian'\"; nothing was changed",
+                res.id
+            ))
+        }
+        _ => None,
+    }
+}
+
+impl Engine {
+    /// v1.22.0 P2A-01, P2A-07: before any resource of a plan or apply, every
+    /// core `package` resource without `when` whose install-resolution
+    /// option this target's backend does not have is refused (exit 2). A
+    /// resource with `when` is checked when it runs, after its condition.
+    pub(crate) fn check_install_options_for_backend(&self) -> Result<()> {
+        let Some(backend) = self.fs.pkg_backend else {
+            return Ok(());
+        };
+        let refused: Vec<String> = self
+            .model
+            .resources
+            .iter()
+            .filter(|r| r.when.is_none())
+            .filter_map(|r| install_option_backend_refusal(r, backend))
+            .collect();
+        if refused.is_empty() {
+            Ok(())
+        } else {
+            Err(SinterError::schema(refused.join("; ")))
+        }
+    }
+
+    /// The one effective install-resolution value of a core `package`
+    /// resource on `backend`, and what to record about it (v1.22.0 P2A-01,
+    /// P2A-07). Precedence on DNF: `--install-weak-deps`, then the recipe's
+    /// `install_weak_deps`, else nothing (the host's DNF configuration
+    /// decides). On APT: the recipe's `install_recommends`, else nothing;
+    /// `--install-weak-deps` is not applied there. A package a plugin type
+    /// expanded never takes the command line. The backend refusal
+    /// ([`install_option_backend_refusal`]) has been checked before.
+    pub(crate) fn package_install_resolution(
+        &self,
+        res: &FrozenResource,
+        backend: PackageBackend,
+    ) -> (Option<bool>, crate::result::PackageInstallOptions) {
+        use crate::result::{
+            InstallOptionSource as Src, InstallOptionStatus as St, InstallOptionUse,
+        };
+        let mut rec = crate::result::PackageInstallOptions::default();
+        let recipe_weak = crate::model::package_install_option(
+            &res.with,
+            crate::model::PACKAGE_INSTALL_WEAK_DEPS,
+        );
+        let recipe_rec = crate::model::package_install_option(
+            &res.with,
+            crate::model::PACKAGE_INSTALL_RECOMMENDS,
+        );
+        let cli = self.install_weak_deps_cli;
+        if res.plugin_origin.is_some() {
+            if cli.is_some() {
+                rec.install_weak_deps = Some(InstallOptionUse {
+                    effective: None,
+                    source: Src::CommandLine,
+                    recipe: None,
+                    status: St::NotAppliedPluginType,
+                });
+            }
+            return (None, rec);
+        }
+        match backend {
+            PackageBackend::Dnf => {
+                let effective = cli.or(recipe_weak);
+                if let Some(v) = effective {
+                    rec.install_weak_deps = Some(InstallOptionUse {
+                        effective: Some(v),
+                        source: if cli.is_some() {
+                            Src::CommandLine
+                        } else {
+                            Src::Recipe
+                        },
+                        recipe: recipe_weak,
+                        status: St::Applies,
+                    });
+                }
+                (effective, rec)
+            }
+            PackageBackend::Apt => {
+                if cli.is_some() {
+                    rec.install_weak_deps = Some(InstallOptionUse {
+                        effective: None,
+                        source: Src::CommandLine,
+                        recipe: None,
+                        status: St::NotAppliedAptTarget,
+                    });
+                }
+                if let Some(v) = recipe_rec {
+                    rec.install_recommends = Some(InstallOptionUse {
+                        effective: Some(v),
+                        source: Src::Recipe,
+                        recipe: Some(v),
+                        status: St::Applies,
+                    });
+                }
+                (recipe_rec, rec)
+            }
+        }
+    }
+
+    /// Record that `--install-weak-deps` was not applied to a resource.
+    pub(crate) fn note_install_weak_deps_not_applied(
+        &mut self,
+        res: &FrozenResource,
+        status: crate::result::InstallOptionStatus,
+    ) {
+        self.install_options.insert(
+            res.id.clone(),
+            crate::result::PackageInstallOptions {
+                install_weak_deps: Some(crate::result::InstallOptionUse {
+                    effective: None,
+                    source: crate::result::InstallOptionSource::CommandLine,
+                    recipe: None,
+                    status,
+                }),
+                install_recommends: None,
+            },
+        );
+    }
+}
+
 /// Classify a dpkg-query status string into a clean package state. Any broken,
 /// half-configured, or otherwise non-clean state is an error (DESIGN §27).
 ///
@@ -9328,6 +10021,116 @@ impl Engine {
             Err(SinterError::apply(
                 "dnf version is not recognized; refusing the package removal",
             ))
+        }
+    }
+
+    /// v1.22.0 Phase 2-D: plan's read-only preview of what an install also
+    /// changes. APT: `apt-get -s install` with the install's resolution argv
+    /// through the read-only simulation channel. DNF: plan adds no metadata
+    /// refresh and no resolution, so it says the changes are determined at
+    /// apply.
+    fn plan_package_preview(
+        &mut self,
+        backend: PackageBackend,
+        name: &str,
+        sensitive: bool,
+        resolution: Option<bool>,
+    ) -> EffectKnowledge {
+        match backend {
+            PackageBackend::Dnf => EffectKnowledge::NotDetermined {
+                reason: crate::package_effects::REASON_DNF_AT_APPLY,
+            },
+            PackageBackend::Apt if !self.plan_package_simulation => {
+                EffectKnowledge::NotDetermined {
+                    reason: crate::package_effects::REASON_PLAN_NO_SIMULATION,
+                }
+            }
+            PackageBackend::Apt => {
+                let args = PackageBackend::apt_install_simulation_args(name, resolution);
+                match self.fs.observe_apt_install_simulation(&args, sensitive) {
+                    Ok(out) => apt_simulation_knowledge(name, &out),
+                    Err(_) => EffectKnowledge::NotDetermined {
+                        reason: crate::package_effects::REASON_SIMULATION_NOT_RUN,
+                    },
+                }
+            }
+        }
+    }
+
+    /// v1.22.0 Phase 2-D: the same simulation right before an APT install,
+    /// with the install's environment (`with.env`) and resolution argv.
+    fn apt_install_preview(
+        &mut self,
+        permit: &crate::targetfs::MutationPermit,
+        name: &str,
+        sensitive: bool,
+        package_env: &BTreeMap<String, String>,
+        resolution: Option<bool>,
+    ) -> EffectKnowledge {
+        let mut req = ExecRequest::new(PackageBackend::Apt.manager_program());
+        req.args = PackageBackend::apt_install_simulation_args(name, resolution);
+        req.env = baseline_env(self.fs.home_env());
+        req.env.extend(package_env.clone());
+        req.sensitive = sensitive;
+        req.timeout_secs = 120;
+        match self.fs.exec(permit, &req) {
+            Ok(out) => apt_simulation_knowledge(name, &out),
+            Err(_) => EffectKnowledge::NotDetermined {
+                reason: crate::package_effects::REASON_SIMULATION_NOT_RUN,
+            },
+        }
+    }
+
+    /// v1.22.0 Phase 2-D: the versioned installed-package list (a read-only
+    /// query). `None` when it cannot be read or recognized: never an empty
+    /// list.
+    fn read_package_inventory(
+        &mut self,
+        backend: PackageBackend,
+        permit: &crate::targetfs::MutationPermit,
+        sensitive: bool,
+    ) -> Option<PkgInventory> {
+        let mut req = ExecRequest::new(backend.query_program());
+        req.args = backend.versioned_inventory_args();
+        // A package query, like `rpm -q` / `dpkg-query`: the baseline
+        // environment only, never the recipe or resource `env`.
+        req.env = baseline_env(self.fs.home_env());
+        req.timeout_secs = 120;
+        req.sensitive = sensitive;
+        let out = self.fs.exec(permit, &req).ok()?;
+        if out.completion != Completion::Exited(0)
+            || out.stdout_truncated
+            || out.stderr_truncated
+            || !out.stderr.is_empty()
+        {
+            return None;
+        }
+        crate::package_effects::parse_inventory(backend, &out.stdout)
+    }
+
+    /// v1.22.0 Phase 2-D: what an install that finished (whatever its exit
+    /// status) actually changed: the installed-package list now against the
+    /// one read before it.
+    fn package_actual_effects(
+        &mut self,
+        backend: PackageBackend,
+        permit: &crate::targetfs::MutationPermit,
+        name: &str,
+        sensitive: bool,
+        before: Option<PkgInventory>,
+    ) -> EffectKnowledge {
+        let unreadable = EffectKnowledge::NotDetermined {
+            reason: crate::package_effects::REASON_INVENTORY_UNREADABLE,
+        };
+        let Some(before) = before else {
+            return unreadable;
+        };
+        match self.read_package_inventory(backend, permit, sensitive) {
+            Some(after) => EffectKnowledge::Determined {
+                source: EffectSource::Inventory,
+                set: crate::package_effects::diff_inventories_for(backend, name, &before, &after),
+            },
+            None => unreadable,
         }
     }
 
@@ -9679,6 +10482,45 @@ mod package_tests {
              {}\n",
             body, summary
         )
+    }
+
+    /// v1.22.0 Phase 2-D (DNF-01 with `NAME.ARCH`): `dnf install glibc.i686`
+    /// resolves to the top-level row `glibc i686`; that row is the requested
+    /// package. A top-level row of another architecture is not.
+    #[test]
+    fn an_arch_qualified_request_is_its_name_and_arch_row() {
+        let i686 = parse_dnf_install_set(&table(
+            "Installing:\n glibc   i686   2.34-100.el9   baseos   1.9 M\n",
+        ))
+        .unwrap();
+        assert_eq!(dnf_provides_mismatch("glibc.i686", &i686), None);
+        let x86 = parse_dnf_install_set(&table(
+            "Installing:\n glibc   x86_64   2.34-100.el9   baseos   1.9 M\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            dnf_provides_mismatch("glibc.i686", &x86),
+            Some(vec!["glibc".to_string()])
+        );
+        // The bare name accepts any architecture's row, as before.
+        assert_eq!(dnf_provides_mismatch("glibc", &i686), None);
+        assert_eq!(
+            dnf_other_arch_rows("glibc.i686", &x86),
+            Some(vec!["glibc.x86_64".to_string()])
+        );
+        assert_eq!(dnf_other_arch_rows("glibc", &x86), None);
+        assert_eq!(dnf_other_arch_rows("nano.i686", &x86), None);
+        let r = DnfRefusal::ArchMismatch(vec!["glibc.x86_64".into()]);
+        assert!(r
+            .render("glibc.i686", false)
+            .contains("installs glibc.x86_64 instead"));
+        assert!(!r.render("[redacted]", true).contains("glibc"));
+        // A dotted name that is not NAME.ARCH stays whole.
+        let py = parse_dnf_install_set(&table(
+            "Installing:\n python3.11   x86_64   3.11.7-1.el9   appstream   30 k\n",
+        ))
+        .unwrap();
+        assert_eq!(dnf_provides_mismatch("python3.11", &py), None);
     }
 
     #[test]

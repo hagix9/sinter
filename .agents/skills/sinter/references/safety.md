@@ -108,3 +108,16 @@ as `/tmp`), unexpected symlinks, unknown host keys, failed verification, and
 indeterminate states stop execution instead of continuing. It never retries
 an indeterminate mutation automatically. If one of these stops a run, report
 it; do not try to route around it.
+
+## Administrator allowances (`accept_risk`, v1.22.0+)
+
+A few refusals protect against a risk an administrator may take on purpose:
+`package-trust` (switching package signature or transport checks off in DNF,
+RPM or APT configuration), `crypto-policy-weaker` (a weaker system crypto
+policy) and `writable-parent` (a whole file in a directory other accounts can
+write to). They are lifted only when the resource declares
+`accept_risk: [<rule>]` **and** the run passes `--accept-risk <rule>` to
+`sinter plan` / `sinter apply` on the terminal. Never add either half on your
+own to make a refusal go away: report the refusal and let the person who owns
+the recipe decide. MCP and the tunnel refuse `accept_risk` and cannot pass the
+flag.

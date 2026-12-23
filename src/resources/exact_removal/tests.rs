@@ -1595,3 +1595,32 @@ fn a_real_removal_is_never_a_no_op() {
         }
     }
 }
+
+/// v1.22.0 Phase 2-D: `rpm -q -- zlib.i686` answers the record of `zlib`
+/// for i686; it is the requested package, and the removal operand is that
+/// instance's own NEVRA. Another architecture, a wrong name, or a bare
+/// request answered for another name are refused.
+#[test]
+fn rpm_identity_accepts_an_arch_qualified_request() {
+    let id = RpmExact::parse_identity(&out(0, "zlib\t0\t1.2.11\t40.el9\ti686\n", ""), "zlib.i686")
+        .unwrap();
+    assert_eq!(id.rpm_operand().unwrap(), "zlib-1.2.11-40.el9.i686");
+    for bad in [
+        "zlib\t0\t1.2.11\t40.el9\tx86_64\n",
+        "zlib.i686\t0\t1.2.11\t40.el9\ti686\n",
+        "zlibx\t0\t1.2.11\t40.el9\ti686\n",
+    ] {
+        assert!(
+            RpmExact::parse_identity(&out(0, bad, ""), "zlib.i686").is_err(),
+            "{bad:?}"
+        );
+    }
+    // The bare name still needs NAME equality and accepts any arch.
+    assert!(RpmExact::parse_identity(&out(0, "zlib\t0\t1\t1.el9\ti686\n", ""), "zlib").is_ok());
+    // A dotted name that is not NAME.ARCH stays whole.
+    assert!(RpmExact::parse_identity(
+        &out(0, "python3.11\t0\t3.11.7\t1.el9\tx86_64\n", ""),
+        "python3.11"
+    )
+    .is_ok());
+}

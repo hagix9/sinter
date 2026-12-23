@@ -188,6 +188,16 @@ pub(crate) fn choose(
     }
 }
 
+/// What [`load_one`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Loaded {
+    /// A format-1 plugin, now in the set.
+    Programs,
+    /// A valid API plugin (format 2, `transport = "https"`), not in the set:
+    /// this Sinter cannot run it.
+    Api,
+}
+
 /// Load one store plugin into `set` (Δ §2.3 steps 1-5).
 pub(crate) fn load_one(
     root: &TrustedDir,
@@ -196,7 +206,7 @@ pub(crate) fn load_one(
     r: &PluginRef,
     set: &mut PluginSet,
     seam: &mut dyn FnMut(&str),
-) -> Result<()> {
+) -> Result<Loaded> {
     let signed_data;
     let (store, data) = match kind {
         Kind::ThirdParty => {
@@ -224,6 +234,28 @@ pub(crate) fn load_one(
             pshown,
             kind.file()
         )));
+    }
+    if super::api::is_api_plugin(&p.bytes) {
+        let cdir = data.subdir("catalogs")?;
+        let c = cdir.read_file_with(&cname, verify::MAX_FILE_BYTES, &mut || seam(&cname))?;
+        let cshown = format!("{}/{}", cdir.shown(), cname);
+        if c.sha256 != pin.catalog_sha256 {
+            return Err(refuse(format!(
+                "{}: does not match the sha256 pinned in {}",
+                cshown,
+                kind.file()
+            )));
+        }
+        tpstore::check_api_records(&adm)?;
+        super::api::verify::check_one(&super::api::ApiFiles {
+            catalog: &c.bytes,
+            catalog_shown: &cshown,
+            plugin: &p.bytes,
+            plugin_shown: &pshown,
+            id: &pin.id,
+            version: &pin.version,
+        })?;
+        return Ok(Loaded::Api);
     }
     if v2::header_format(&p.bytes, &pshown)? != 1 {
         return Err(refuse(format!(
@@ -304,5 +336,5 @@ pub(crate) fn load_one(
         }
     }
     set.plugins.push(vp);
-    Ok(())
+    Ok(Loaded::Programs)
 }

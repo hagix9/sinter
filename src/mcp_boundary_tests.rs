@@ -527,6 +527,10 @@ fn refused_manifests() -> Vec<(&'static str, String)> {
         ("plugins", "version: 1\nplugins:\n  - id: firewalld\n    version: 0.3.0\nresources:\n  - id: x\n    type: firewalld.service\n    with: { zone: public, service: http }\n".to_string()),
         ("include", "version: 1\ninclude:\n  - other.yaml\nresources: []\n".to_string()),
         ("allow_writable_parents", "version: 1\nallow_writable_parents: [/opt/synthetic-app]\nresources:\n  - id: x\n    type: file\n    with: { path: /opt/synthetic-app/x, content: y }\n".to_string()),
+        // v1.22.0 (DESIGN §1.6): an administrator allowance is never given
+        // over MCP, for any rule.
+        ("accept_risk writable-parent", "version: 1\nresources:\n  - id: x\n    type: file\n    accept_risk: [writable-parent]\n    with: { path: /opt/synthetic-app/x, content: y }\n".to_string()),
+        ("accept_risk package-trust", "version: 1\nresources:\n  - id: x\n    type: ini_file\n    accept_risk: [package-trust]\n    with: { path: /etc/dnf/dnf.conf, section: main, key: gpgcheck, value: \"0\" }\n".to_string()),
         ("source", r("file", "path: /etc/x, source: /etc/shadow")),
         ("content secret", r("file", "path: /etc/x, content: { secret: s.age }")),
         ("password_hash secret", r("user", "name: appu, password_hash: { secret: s.age }")),
@@ -539,6 +543,10 @@ fn refused_manifests() -> Vec<(&'static str, String)> {
         ("hostname", r("hostname", "name: web01")),
         ("tuned", r("tuned", "profile: balanced")),
         ("kernel_module", r("kernel_module", "name: dummy")),
+        (
+            "selinux_boolean",
+            r("selinux_boolean", "name: httpd_can_network_connect, value: true"),
+        ),
         ("malformed", "version: 1\nresources: [\n".to_string()),
         ("not a mapping", "- just\n- a list\n".to_string()),
     ]
@@ -561,6 +569,9 @@ fn refused_manifests_never_reach_the_host() {
                 "plugins" => "plugins",
                 "include" => "include",
                 "allow_writable_parents" => "allow_writable_parents",
+                "accept_risk writable-parent" | "accept_risk package-trust" => {
+                    "may not use \"accept_risk:\""
+                }
                 "source" => "source",
                 "content secret" | "password_hash secret" | "password_verifier secret" => "decrypt",
                 "unknown type" | "firewalld type without plugin" => "unknown resource type",
@@ -570,6 +581,7 @@ fn refused_manifests_never_reach_the_host() {
                 "hostname" => "hostname",
                 "tuned" => "tuned",
                 "kernel_module" => "kernel_module",
+                "selinux_boolean" => "selinux_boolean",
                 _ => "",
             };
             assert!(
@@ -718,6 +730,7 @@ fn the_refused_types_are_exactly_the_listed_ones() {
         "hostname",
         "kernel_module",
         "tuned",
+        "selinux_boolean",
     ];
     const OFFERED: &[&str] = &[
         "file",
@@ -1373,5 +1386,81 @@ fn f3_probe_paths_in_the_targets_file_must_be_absolute() {
             panic!("{bad} loaded")
         };
         assert!(e.message.contains("probe_paths"), "{bad}: {}", e.message);
+    }
+}
+
+/// v1.22.0 P2D-F04: both host tools report a missing target program, never
+/// with the address of the registered target, and stay read-only.
+#[test]
+fn a_missing_target_program_is_reported_without_the_address() {
+    const M: &str = "version: 1
+resources:
+  - id: tools
+    type: package
+    with: { name: attr, state: present }
+  - id: conf
+    type: file
+    with: { path: /etc/app.conf, content: \"new\\n\" }
+";
+    let dir = tempfile::tempdir().unwrap();
+    let reg = registry(dir.path());
+    for tool in ["sinter_plan_host", "sinter_audit_host"] {
+        let mut t = fake();
+        t.executables.remove("/usr/bin/getfattr");
+        reset(Some(t));
+        let r = call(&reg, tool, json!({"manifest": M, "target": "web01"}));
+        assert!(!is_error(&r), "{tool}: {r}");
+        assert!(!r.to_string().contains("192.0.2.10"), "{tool}: {r}");
+        let n = &body(&r)["target_notices"][0];
+        assert_eq!(n["tool"], "/usr/bin/getfattr", "{tool}: {r}");
+        assert_eq!(n["target"]["address"], "[target]", "{tool}");
+        assert_eq!(n["resources"], json!(["conf"]), "{tool}");
+        if tool == "sinter_plan_host" {
+            assert_eq!(n["deferred_resources"], json!(["conf"]));
+            assert_eq!(n["installed_by"]["resource"], "tools");
+        } else {
+            assert_eq!(n["deferred_resources"], json!([]));
+            assert_eq!(n["installed_by"], Value::Null);
+        }
+        assert_eq!(engines(), [(Mode::Plan, false)]);
+        assert_observation_only(&commands());
+        // Nothing missing: no such key.
+        reset(Some(fake()));
+        let r = call(&reg, tool, json!({"manifest": M, "target": "web01"}));
+        assert!(body(&r).get("target_notices").is_none(), "{tool}: {r}");
+    }
+}
+
+/// `--require-target-tools` belongs to `sinter apply` on the terminal: no
+/// tool lists it and a request that carries it is refused before contact.
+#[test]
+fn require_target_tools_is_not_an_mcp_argument() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = registry(dir.path());
+    let listed = handle(
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+        &reg,
+    )
+    .unwrap()
+    .to_string();
+    assert!(!listed.contains("require_target_tools") && !listed.contains("require-target-tools"));
+    for tool in ["sinter_plan_host", "sinter_audit_host"] {
+        for key in ["require_target_tools", "require-target-tools"] {
+            reset(Some(fake()));
+            let mut args = json!({"manifest": CHANGING, "target": "web01"});
+            args[key] = json!(true);
+            let r = call(&reg, tool, args);
+            assert!(is_error(&r), "{tool} {key}: {r}");
+            assert!(fake_left(), "{tool} {key}: connected");
+        }
+        // Nor is it something a manifest can say.
+        reset(Some(fake()));
+        let r = call(
+            &reg,
+            tool,
+            json!({"manifest": format!("{CHANGING}require_target_tools: true\n"), "target": "web01"}),
+        );
+        assert!(is_error(&r), "{tool}: {r}");
+        assert!(fake_left(), "{tool}: connected");
     }
 }

@@ -55,6 +55,20 @@ pub struct FakeOsBase {
     pub module_dry_reads: VecDeque<FakeRead>,
     /// Every `modprobe` argv received, in order.
     pub modprobe_calls: Vec<Vec<String>>,
+    /// The SELinux booleans of the loaded policy: (current, pending).
+    pub sebools: BTreeMap<String, (bool, Option<bool>)>,
+    /// How `setsebool` behaves.
+    pub sebool_set: FakeChange,
+    /// `setsebool -P` changes the running value but writes no local
+    /// customization (a model of a store that does not record it).
+    pub sebool_persist_skips_store: bool,
+    /// Answers of the next `getsebool -a` calls, in order; `Normal` once
+    /// empty.
+    pub getsebool_reads: VecDeque<FakeRead>,
+    /// Every `getsebool` argv received, in order.
+    pub getsebool_calls: Vec<Vec<String>>,
+    /// Every `setsebool` argv received, in order.
+    pub setsebool_calls: Vec<Vec<String>>,
 }
 
 pub(crate) fn exited(code: i32, stdout: &str, stderr: &str) -> Output {
@@ -314,6 +328,95 @@ pub(crate) fn modprobe(
     }
 }
 
+/// The local customization file of the fake policy store.
+pub const FAKE_BOOLEANS_LOCAL: &str = "/var/lib/selinux/targeted/active/booleans.local";
+
+/// Serve `getsebool -a`.
+pub(crate) fn getsebool(el: &FakeElHandle, args: &[String]) -> Output {
+    let mut el = el.lock().unwrap_or_else(|e| e.into_inner());
+    let st = &mut el.osbase;
+    st.getsebool_calls.push(args.to_vec());
+    match args {
+        [a] if a == "-a" => {
+            let mode = st.getsebool_reads.pop_front().unwrap_or_default();
+            let body: String = st
+                .sebools
+                .iter()
+                .map(|(n, (cur, pending))| match pending {
+                    Some(p) if p != cur => format!(
+                        "{} --> {} pending: {}\n",
+                        n,
+                        crate::selinux_boolean::on_off(*cur),
+                        crate::selinux_boolean::on_off(*p)
+                    ),
+                    _ => format!("{} --> {}\n", n, crate::selinux_boolean::on_off(*cur)),
+                })
+                .collect();
+            read(mode, "getsebool", &body)
+        }
+        _ => exited(2, "", "fake getsebool: unmodeled command\n"),
+    }
+}
+
+/// Serve `setsebool [-P] NAME on|off`: the running value changes; with
+/// `-P` the local customization file of the store is rewritten with the
+/// entry (other entries kept).
+pub(crate) fn setsebool(
+    el: &FakeElHandle,
+    fs: Option<&mut FakeFs>,
+    is_root: bool,
+    args: &[String],
+) -> Output {
+    let mut el = el.lock().unwrap_or_else(|e| e.into_inner());
+    let st = &mut el.osbase;
+    st.setsebool_calls.push(args.to_vec());
+    let Some(fs) = fs else {
+        return exited(1, "", "fake setsebool: no modeled filesystem\n");
+    };
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (persist, name, value) = match a.as_slice() {
+        ["-P", name, v] => (true, *name, *v),
+        [name, v] if !name.starts_with('-') => (false, *name, *v),
+        _ => return exited(2, "", "fake setsebool: unmodeled command\n"),
+    };
+    let value = match value {
+        "on" => true,
+        "off" => false,
+        _ => return exited(1, "", "setsebool: illegal value\n"),
+    };
+    if !is_root {
+        return exited(
+            1,
+            "",
+            "Could not change active booleans: Permission denied\n",
+        );
+    }
+    if !st.sebools.contains_key(name) {
+        return exited(1, "", &format!("Boolean {} is not defined\n", name));
+    }
+    let skip_store = st.sebool_persist_skips_store;
+    let sebools = &mut st.sebools;
+    scripted(st.sebool_set, "setsebool", || {
+        sebools.insert(name.to_string(), (value, None));
+        if persist && !skip_store {
+            let mut local = fs
+                .file_bytes(FAKE_BOOLEANS_LOCAL)
+                .and_then(|b| {
+                    crate::selinux_boolean::parse_booleans_local(&String::from_utf8_lossy(&b)).ok()
+                })
+                .unwrap_or_default();
+            local.insert(name.to_string(), value);
+            let body: String = local
+                .iter()
+                .map(|(k, v)| format!("{}={}\n", k, u8::from(*v)))
+                .collect();
+            fs.nodes.remove(FAKE_BOOLEANS_LOCAL);
+            fs.put_file(FAKE_BOOLEANS_LOCAL, body.as_bytes(), 0o600, 0, 0);
+        }
+        exited(0, "", "")
+    })
+}
+
 /// Create `path` and its missing parents as root-owned 0755 directories.
 fn mkdirs(fs: &mut FakeFs, path: &str) {
     let mut cur = String::new();
@@ -415,6 +518,48 @@ impl FakeTarget {
         }
         fs.put_symlink(crate::locale::DEBIAN_CONF, link, 0, 0);
         t
+    }
+
+    /// An SELinux host (`getenforce` reports `mode`) with `getsebool` and
+    /// `setsebool`, these booleans with their running values,
+    /// `/etc/selinux/config` naming the `targeted` policy and, when
+    /// `local` is given, the store's `booleans.local` with that content.
+    /// Needs `with_fake_fs` first.
+    pub fn with_selinux_booleans(
+        mut self,
+        mode: &str,
+        booleans: &[(&str, bool)],
+        local: Option<&str>,
+    ) -> Self {
+        self = self.with_selinux(mode);
+        self.executables
+            .insert(crate::selinux_boolean::GETSEBOOL.to_string());
+        self.executables
+            .insert(crate::selinux_boolean::SETSEBOOL.to_string());
+        {
+            let mut el = self.el.lock().unwrap_or_else(|e| e.into_inner());
+            el.osbase.sebools = booleans
+                .iter()
+                .map(|(n, v)| (n.to_string(), (*v, None)))
+                .collect();
+        }
+        let fs = self
+            .fs
+            .as_mut()
+            .expect("with_selinux_booleans needs with_fake_fs first");
+        mkdirs(fs, "/etc/selinux");
+        fs.put_file(
+            crate::selinux_boolean::SELINUX_CONFIG,
+            b"SELINUX=enforcing\nSELINUXTYPE=targeted\n",
+            0o644,
+            0,
+            0,
+        );
+        mkdirs(fs, "/var/lib/selinux/targeted/active");
+        if let Some(c) = local {
+            fs.put_file(FAKE_BOOLEANS_LOCAL, c.as_bytes(), 0o600, 0, 0);
+        }
+        self
     }
 
     /// A host with `/usr/bin/timedatectl`, these zone files below

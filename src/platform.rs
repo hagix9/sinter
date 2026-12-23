@@ -144,29 +144,42 @@ impl PackageBackend {
     ///
     /// `dnf_snapshot` is the verified private cachedir path; it is
     /// mandatory for dnf installs.
+    ///
+    /// `resolution` (v1.22.0 P2A-01, P2A-07) is the one install-resolution
+    /// setting of this install ([`Self::install_resolution_args`]): on DNF
+    /// `install_weak_deps`, on APT `APT::Install-Recommends`. `None` adds
+    /// nothing, so the argv is exactly the one of earlier releases. A removal
+    /// never takes it (removal never asks the resolver).
     pub fn mutate_args(
         &self,
         want_installed: bool,
         name: &str,
         dnf_snapshot: Option<&str>,
+        resolution: Option<bool>,
     ) -> Vec<String> {
         match self {
             Self::Apt => {
                 let action = if want_installed { "install" } else { "remove" };
-                vec!["-y".to_string(), action.to_string(), name.to_string()]
+                let mut v = if want_installed {
+                    self.install_resolution_args(resolution)
+                } else {
+                    Vec::new()
+                };
+                v.extend(["-y".to_string(), action.to_string(), name.to_string()]);
+                v
             }
             Self::Dnf => {
                 if want_installed {
                     let snap =
                         dnf_snapshot.expect("dnf install requires a verified metadata snapshot");
-                    vec![
+                    let mut v = vec![
                         "-C".to_string(),
                         format!("--setopt=cachedir={}", snap),
                         "--setopt=*.skip_if_unavailable=0".to_string(),
-                        "-y".to_string(),
-                        "install".to_string(),
-                        name.to_string(),
-                    ]
+                    ];
+                    v.extend(self.install_resolution_args(resolution));
+                    v.extend(["-y".to_string(), "install".to_string(), name.to_string()]);
+                    v
                 } else {
                     vec![
                         "--disablerepo=*".to_string(),
@@ -176,6 +189,99 @@ impl PackageBackend {
                     ]
                 }
             }
+        }
+    }
+
+    /// The argv of the one install-resolution setting of a package install
+    /// (v1.22.0 P2A-01, P2A-07), built from the one effective value of the
+    /// resource. Every argv of the same install takes it from here: on DNF
+    /// the cache-only dry run, the payload download and the cache-only
+    /// install (a different value in one of them would resolve another
+    /// transaction), on APT the one `apt-get install`.
+    ///
+    /// - DNF: `--setopt=install_weak_deps=True|False`, a main-section option
+    ///   for this one invocation (`dnf.conf` is not written). DNF 5 keeps the
+    ///   option name.
+    /// - APT: `-o APT::Install-Recommends=true|false` (apt.conf(5)).
+    ///
+    /// `None`: nothing, the host's own configuration decides.
+    pub fn install_resolution_args(&self, resolution: Option<bool>) -> Vec<String> {
+        match (self, resolution) {
+            (_, None) => Vec::new(),
+            (Self::Dnf, Some(v)) => vec![format!(
+                "--setopt=install_weak_deps={}",
+                if v { "True" } else { "False" }
+            )],
+            (Self::Apt, Some(v)) => vec![
+                "-o".to_string(),
+                format!(
+                    "APT::Install-Recommends={}",
+                    if v { "true" } else { "false" }
+                ),
+            ],
+        }
+    }
+
+    /// argv of the read-only APT install simulation that shows what an
+    /// install would also change (v1.22.0 Phase 2-D, OD-V0-1): the same
+    /// install-resolution argv as the install ([`Self::install_resolution_args`])
+    /// and the same package operand, with `-s` instead of `-y`.
+    ///
+    /// `apt-get -s` changes nothing on the system and takes no lock (apt-get(8):
+    /// locking is deactivated for a simulation). The two empty
+    /// `Dir::Cache::*pkgcache` values keep it from writing apt's binary
+    /// package caches (apt.conf(5): an empty value disables the cache file),
+    /// so it writes nothing at all; they do not change the resolution.
+    pub fn apt_install_simulation_args(name: &str, resolution: Option<bool>) -> Vec<String> {
+        let mut v = Self::Apt.install_resolution_args(resolution);
+        v.extend(
+            [
+                "-o",
+                "Dir::Cache::pkgcache=",
+                "-o",
+                "Dir::Cache::srcpkgcache=",
+                "-s",
+                "install",
+            ]
+            .iter()
+            .map(|a| (*a).to_string()),
+        );
+        v.push(name.to_string());
+        v
+    }
+
+    /// Whether `args` is exactly an [`Self::apt_install_simulation_args`]
+    /// argv for some operand and resolution value: the shape check of the
+    /// read-only channel plan uses for it.
+    pub fn is_apt_install_simulation(args: &[String]) -> bool {
+        let Some(name) = args.last() else {
+            return false;
+        };
+        if name.is_empty() || name.starts_with('-') {
+            return false;
+        }
+        [None, Some(true), Some(false)]
+            .into_iter()
+            .any(|r| Self::apt_install_simulation_args(name, r) == args)
+    }
+
+    /// The versioned installed-package listing read before and after an
+    /// install to report what it actually changed (v1.22.0 Phase 2-D):
+    /// `dpkg-query -W` with `name[:arch]`, version, architecture and status,
+    /// the record [`crate::package_removal`] inventory format; on DNF
+    /// `rpm -qa` with `name`, `epoch:version-release` and architecture.
+    /// Read-only queries.
+    pub fn versioned_inventory_args(&self) -> Vec<String> {
+        match self {
+            Self::Apt => vec![
+                "-W".to_string(),
+                "-f=${binary:Package}\\t${Version}\\t${Architecture}\\t${Status}\\n".to_string(),
+            ],
+            Self::Dnf => vec![
+                "-qa".to_string(),
+                "--queryformat".to_string(),
+                "%{NAME}\\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\t%{ARCH}\\n".to_string(),
+            ],
         }
     }
 
@@ -233,15 +339,21 @@ impl PackageBackend {
     /// the exact payload set the real mutation needs. `--assumeno` aborts
     /// after resolution (exit 1, "Operation aborted") without touching the
     /// rpmdb or the network.
-    pub fn dnf_dry_run_args(snap: &str, name: &str) -> Vec<String> {
-        vec![
+    /// `weak_deps` is the install's one `install_weak_deps` value
+    /// ([`Self::install_resolution_args`]).
+    pub fn dnf_dry_run_args(snap: &str, name: &str, weak_deps: Option<bool>) -> Vec<String> {
+        let mut v = vec![
             "-C".to_string(),
             format!("--setopt=cachedir={}", snap),
             "--setopt=*.skip_if_unavailable=0".to_string(),
+        ];
+        v.extend(Self::Dnf.install_resolution_args(weak_deps));
+        v.extend([
             "install".to_string(),
             "--assumeno".to_string(),
             name.to_string(),
-        ]
+        ]);
+        v
     }
 
     /// argv that delegates payload transport to native dnf/librepo:
@@ -260,16 +372,29 @@ impl PackageBackend {
     /// metadata is present. The requested operands are exact
     /// `name-[epoch:]version-release.arch` identities from the frozen
     /// transaction, never bare names dnf could re-resolve.
-    pub fn dnf_payload_download_args(snap: &str, nevras: &[String]) -> Vec<String> {
+    ///
+    /// `weak_deps` is the install's one `install_weak_deps` value
+    /// ([`Self::install_resolution_args`]): without it, `install
+    /// --downloadonly` of the exact identities would add the weak
+    /// dependencies the dry run left out, and the payload check would refuse
+    /// them.
+    pub fn dnf_payload_download_args(
+        snap: &str,
+        nevras: &[String],
+        weak_deps: Option<bool>,
+    ) -> Vec<String> {
         let mut v = vec![
             format!("--setopt=cachedir={}", snap),
             "--setopt=*.metadata_expire=-1".to_string(),
             "--setopt=*.skip_if_unavailable=0".to_string(),
             "--setopt=*.keepcache=1".to_string(),
+        ];
+        v.extend(Self::Dnf.install_resolution_args(weak_deps));
+        v.extend([
             "-y".to_string(),
             "install".to_string(),
             "--downloadonly".to_string(),
-        ];
+        ]);
         v.extend(nevras.iter().cloned());
         v
     }
@@ -477,6 +602,85 @@ impl PackageObservation {
     }
 }
 
+/// The RPM architecture tokens a DNF package name may carry as a `.ARCH`
+/// suffix (DNF's and RPM's `NAME.ARCH` form, e.g. `glibc.i686`). These are
+/// rpm's own architecture names (rpmrc `arch_canon` / `buildarch_compat`,
+/// plus `noarch`); source architectures (`src`, `nosrc`) are deliberately
+/// absent: a source package is never installed. Exact, case-sensitive
+/// tokens only. Which architecture is installable on a host is the host's
+/// dnf and repositories' business, not Sinter's: an unavailable one fails
+/// through dnf's own "no match" refusal.
+pub const RPM_ARCHES: &[&str] = &[
+    "noarch",
+    // x86 (32-bit)
+    "i386",
+    "i486",
+    "i586",
+    "i686",
+    "athlon",
+    "geode",
+    "pentium3",
+    "pentium4",
+    // x86-64
+    "x86_64",
+    "x86_64_v2",
+    "x86_64_v3",
+    "x86_64_v4",
+    "amd64",
+    "ia32e",
+    // Arm
+    "aarch64",
+    "armv7hl",
+    "armv7hnl",
+    "armv7l",
+    "armv6hl",
+    "armv6l",
+    // POWER
+    "ppc64le",
+    "ppc64",
+    "ppc",
+    // IBM Z
+    "s390x",
+    "s390",
+    // others
+    "riscv64",
+    "loongarch64",
+    "mips",
+    "mipsel",
+    "mips64",
+    "mips64el",
+];
+
+/// Split a DNF package name into its package name and the architecture of
+/// DNF's arch-qualified form `NAME.ARCH`.
+///
+/// The text after the LAST `.` is an architecture only when it is exactly
+/// one of [`RPM_ARCHES`] and the name before it is not empty; otherwise the
+/// whole text is the name and the architecture is `None` (so `python3.11`,
+/// `libc6.1` or `foo.bar` stay whole names). This is the DNF backend's
+/// rule only: APT names are always matched verbatim.
+///
+/// The requested text itself is never changed: Sinter still passes it to
+/// rpm and dnf as written (both understand `NAME.ARCH`), binds it in the
+/// approval digest as written, and only uses the split to read their
+/// answers, which name the package and its architecture separately.
+pub fn split_rpm_arch(requested: &str) -> (&str, Option<&str>) {
+    match requested.rsplit_once('.') {
+        Some((name, arch)) if !name.is_empty() && RPM_ARCHES.contains(&arch) => (name, Some(arch)),
+        _ => (requested, None),
+    }
+}
+
+/// Whether a package identity `(name, arch)` that rpm or dnf reported is the
+/// requested DNF package: the whole name for a plain request; the name AND
+/// the architecture for an arch-qualified one ([`split_rpm_arch`]).
+pub fn rpm_request_matches(requested: &str, name: &str, arch: &str) -> bool {
+    match split_rpm_arch(requested) {
+        (base, Some(want)) => name == base && arch == want,
+        (whole, None) => name == whole,
+    }
+}
+
 /// The fixed `rpm -q --queryformat` of the installed-package observation:
 /// one `NAME|EPOCH|VERSION|RELEASE|ARCH` record per installed instance of
 /// the queried name, each terminated by a newline (rpm expands the `\n`
@@ -540,10 +744,14 @@ fn rpm_arch_ok(s: &str) -> bool {
 ///   final newline is a truncated record);
 /// - every record has exactly five `|`-separated fields; NAME is exactly the
 ///   requested name (no prefix, substring or other package: rpm also matches
-///   `name-version` and `name.arch` operands, whose records then name a
-///   different package); EPOCH is `(none)` or 1-10 digits; VERSION and
-///   RELEASE are non-empty RPM version tokens; ARCH is a plain architecture
-///   or `(none)`;
+///   `name-version` operands, whose records then name a different package);
+///   for DNF's arch-qualified request `NAME.ARCH` ([`split_rpm_arch`], v1.22.0
+///   Phase 2-D) NAME is exactly the name part AND ARCH exactly the
+///   architecture part: rpm filters the answer by the operand, so a record of
+///   another architecture, or of the whole text as a name, is not a state rpm
+///   produces for it and is refused; EPOCH is `(none)` or 1-10 digits;
+///   VERSION and RELEASE are non-empty RPM version tokens; ARCH is a plain
+///   architecture or `(none)`;
 /// - no record appears twice (an identical NEVRA twice is not a state rpm
 ///   produces).
 ///
@@ -586,9 +794,10 @@ pub fn parse_rpm_installed_records(
         let [n, epoch, version, release, arch] = fields.as_slice() else {
             return Err(malformed());
         };
-        // Whole-field equality on NAME: a prefix such as `<name>-garbage`, a
-        // record about another package or a fragment is rejected.
-        if *n != name {
+        // Whole-field equality on NAME (and on ARCH for `NAME.ARCH`): a
+        // prefix such as `<name>-garbage`, a record about another package
+        // or architecture, or a fragment is rejected.
+        if !rpm_request_matches(name, n, arch) {
             return Err(SinterError::apply(format!(
                 "package observation for {} named a different package",
                 name_disp
@@ -897,7 +1106,7 @@ mod tests {
         // metadata snapshot whose payloads were prefetched: the mutation
         // has no path to the network for repository metadata at all.
         assert_eq!(
-            PackageBackend::Dnf.mutate_args(true, "httpd", Some("/var/tmp/snap")),
+            PackageBackend::Dnf.mutate_args(true, "httpd", Some("/var/tmp/snap"), None),
             vec![
                 "-C",
                 "--setopt=cachedir=/var/tmp/snap",
@@ -910,12 +1119,12 @@ mod tests {
         // Remove consults no repository at all, so a metadata fetch is
         // impossible by construction.
         assert_eq!(
-            PackageBackend::Dnf.mutate_args(false, "httpd", None),
+            PackageBackend::Dnf.mutate_args(false, "httpd", None, None),
             vec!["--disablerepo=*", "-y", "remove", "httpd"]
         );
         // apt argv is unchanged from v0.1.
         assert_eq!(
-            PackageBackend::Apt.mutate_args(true, "nano", None),
+            PackageBackend::Apt.mutate_args(true, "nano", None, None),
             vec!["-y", "install", "nano"]
         );
     }
@@ -923,7 +1132,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "verified metadata snapshot")]
     fn dnf_install_without_snapshot_is_rejected() {
-        let _ = PackageBackend::Dnf.mutate_args(true, "httpd", None);
+        let _ = PackageBackend::Dnf.mutate_args(true, "httpd", None, None);
     }
 
     #[test]
@@ -938,7 +1147,8 @@ mod tests {
                 &[
                     "nano-1.0-1.el9.x86_64".to_string(),
                     "libnano-2:3.0-1.el9.x86_64".to_string()
-                ]
+                ],
+                None
             ),
             vec![
                 "--setopt=cachedir=/var/tmp/snap".to_string(),
@@ -965,6 +1175,127 @@ mod tests {
                 "/var/tmp/snap/baseos-x/packages/a-1-1.x86_64.rpm".to_string()
             ]
         );
+    }
+
+    /// v1.22.0 P2A-01 design §11 test 2: for both values the dry run, the
+    /// payload download and the install each carry exactly one
+    /// `--setopt=install_weak_deps=…`, the same one, built from the one value;
+    /// without a value none of them changes (byte for byte the earlier argv).
+    #[test]
+    fn install_weak_deps_reaches_all_three_dnf_argv_identically() {
+        let snap = "/var/tmp/snap";
+        let nevras = ["nano-1.0-1.el9.x86_64".to_string()];
+        let three = |w: Option<bool>| {
+            [
+                PackageBackend::dnf_dry_run_args(snap, "nano", w),
+                PackageBackend::dnf_payload_download_args(snap, &nevras, w),
+                PackageBackend::Dnf.mutate_args(true, "nano", Some(snap), w),
+            ]
+        };
+        for (w, want) in [
+            (true, "--setopt=install_weak_deps=True"),
+            (false, "--setopt=install_weak_deps=False"),
+        ] {
+            let argvs = three(Some(w));
+            let without = three(None);
+            for (argv, base) in argvs.iter().zip(&without) {
+                let opts: Vec<&String> = argv
+                    .iter()
+                    .filter(|a| a.starts_with("--setopt=install_weak_deps="))
+                    .collect();
+                assert_eq!(opts, vec![want], "{argv:?}");
+                // The option is the only difference, placed before the
+                // subcommand, and it is a main-section option for this
+                // invocation only (never a write of dnf.conf).
+                let mut stripped = argv.clone();
+                stripped.retain(|a| a != want);
+                assert_eq!(&stripped, base);
+                let at = argv.iter().position(|a| a == want).unwrap();
+                let cmd = argv.iter().position(|a| a == "install").unwrap();
+                assert!(at < cmd, "{argv:?}");
+            }
+        }
+        // Unset: the exact argv of earlier releases.
+        let [dry, dl, inst] = three(None);
+        assert_eq!(
+            dry,
+            vec![
+                "-C",
+                "--setopt=cachedir=/var/tmp/snap",
+                "--setopt=*.skip_if_unavailable=0",
+                "install",
+                "--assumeno",
+                "nano"
+            ]
+        );
+        assert_eq!(
+            dl,
+            vec![
+                "--setopt=cachedir=/var/tmp/snap",
+                "--setopt=*.metadata_expire=-1",
+                "--setopt=*.skip_if_unavailable=0",
+                "--setopt=*.keepcache=1",
+                "-y",
+                "install",
+                "--downloadonly",
+                "nano-1.0-1.el9.x86_64"
+            ]
+        );
+        assert_eq!(
+            inst,
+            vec![
+                "-C",
+                "--setopt=cachedir=/var/tmp/snap",
+                "--setopt=*.skip_if_unavailable=0",
+                "-y",
+                "install",
+                "nano"
+            ]
+        );
+        // A removal never takes it.
+        assert_eq!(
+            PackageBackend::Dnf.mutate_args(false, "nano", None, Some(false)),
+            vec!["--disablerepo=*", "-y", "remove", "nano"]
+        );
+    }
+
+    /// v1.22.0 P2A-07 (OD-W1): APT's `install_recommends` is
+    /// `-o APT::Install-Recommends=true|false` on the one `apt-get install`
+    /// of the resource; unset, the argv is unchanged; a removal never takes
+    /// it; and the DNF option never appears on APT (nor APT's on DNF).
+    #[test]
+    fn install_recommends_reaches_the_apt_install_only() {
+        for (v, want) in [
+            (true, "APT::Install-Recommends=true"),
+            (false, "APT::Install-Recommends=false"),
+        ] {
+            assert_eq!(
+                PackageBackend::Apt.mutate_args(true, "nano", None, Some(v)),
+                vec!["-o", want, "-y", "install", "nano"]
+            );
+            assert_eq!(
+                PackageBackend::Apt.install_resolution_args(Some(v)),
+                vec!["-o", want]
+            );
+            assert!(!PackageBackend::Dnf
+                .install_resolution_args(Some(v))
+                .iter()
+                .any(|a| a.contains("Recommends")));
+            assert!(!PackageBackend::Apt
+                .install_resolution_args(Some(v))
+                .iter()
+                .any(|a| a.contains("weak")));
+        }
+        assert_eq!(
+            PackageBackend::Apt.mutate_args(true, "nano", None, None),
+            vec!["-y", "install", "nano"]
+        );
+        assert_eq!(
+            PackageBackend::Apt.mutate_args(false, "nano", None, Some(false)),
+            vec!["-y", "remove", "nano"]
+        );
+        assert!(PackageBackend::Apt.install_resolution_args(None).is_empty());
+        assert!(PackageBackend::Dnf.install_resolution_args(None).is_empty());
     }
 
     #[test]
@@ -1443,10 +1774,12 @@ mod tests {
             ("nano", "other|(none)|1|1|x86_64\n"),
             ("nano", "NANO|(none)|1|1|x86_64\n"),
             ("nano", " nano|(none)|1|1|x86_64\n"),
-            // A name-version or name.arch operand matches the package but
-            // the records name a different (the real) package.
+            // A name-version operand matches the package but the records
+            // name a different (the real) package. (`name.arch` is DNF's
+            // arch-qualified request since v1.22.0 Phase 2-D: its records
+            // must carry that architecture; another one is refused.)
             ("kernel-core-6.12.0", "kernel-core|(none)|6.12.0|1.el10|aarch64\n"),
-            ("kernel-core.aarch64", "kernel-core|(none)|6.12.0|1.el10|aarch64\n"),
+            ("kernel-core.x86_64", "kernel-core|(none)|6.12.0|1.el10|aarch64\n"),
             ("kernel", "kernel-core|(none)|6.12.0|1.el10|aarch64\n"),
             (
                 "kernel-core",
@@ -1461,6 +1794,98 @@ mod tests {
             let e = dnf_detail(&o, name).unwrap_err();
             assert!(e.message.contains("named a different package"), "{out:?}: {}", e.message);
         }
+    }
+
+    #[test]
+    fn split_rpm_arch_only_splits_a_known_architecture_suffix() {
+        for (req, want) in [
+            ("glibc.i686", ("glibc", Some("i686"))),
+            ("glibc.x86_64", ("glibc", Some("x86_64"))),
+            ("libstdc++.i686", ("libstdc++", Some("i686"))),
+            ("kernel-core.aarch64", ("kernel-core", Some("aarch64"))),
+            ("foo.noarch", ("foo", Some("noarch"))),
+            ("a.b.ppc64le", ("a.b", Some("ppc64le"))),
+            ("zlib.x86_64_v2", ("zlib", Some("x86_64_v2"))),
+            // the last `.` only
+            ("python3.11.i686", ("python3.11", Some("i686"))),
+            // not an architecture: a whole name
+            ("python3.11", ("python3.11", None)),
+            ("libc6.1", ("libc6.1", None)),
+            ("foo.bar", ("foo.bar", None)),
+            ("glibc.I686", ("glibc.I686", None)),
+            ("glibc.i686 ", ("glibc.i686 ", None)),
+            ("glibc.src", ("glibc.src", None)),
+            ("glibc.nosrc", ("glibc.nosrc", None)),
+            ("glibc.", ("glibc.", None)),
+            ("glibc", ("glibc", None)),
+            ("i686", ("i686", None)),
+            (".i686", (".i686", None)),
+            ("", ("", None)),
+        ] {
+            assert_eq!(split_rpm_arch(req), want, "{req:?}");
+        }
+        assert!(!RPM_ARCHES.contains(&"src") && !RPM_ARCHES.contains(&"nosrc"));
+        assert!(RPM_ARCHES
+            .iter()
+            .all(|a| rpm_arch_ok(a) && !a.contains('.')));
+        assert!(rpm_request_matches("glibc.i686", "glibc", "i686"));
+        assert!(!rpm_request_matches("glibc.i686", "glibc", "x86_64"));
+        assert!(!rpm_request_matches("glibc.i686", "glibc.i686", "i686"));
+        assert!(rpm_request_matches("glibc", "glibc", "i686"));
+        assert!(rpm_request_matches("python3.11", "python3.11", "x86_64"));
+        assert!(!rpm_request_matches("python3.11", "python3", "x86_64"));
+    }
+
+    /// v1.22.0 Phase 2-D: DNF's arch-qualified request `NAME.ARCH`. rpm
+    /// answers the records of NAME for that architecture; they prove that
+    /// instance installed. A record of another architecture, of the whole
+    /// text as a name, or of another name is an observation error.
+    #[test]
+    fn rpm_arch_qualified_request_matches_name_and_arch() {
+        let o = exited(0, "glibc|(none)|2.34|100.el9|i686\n", "");
+        assert_eq!(
+            dnf_detail(&o, "glibc.i686").unwrap(),
+            PackageObservation {
+                state: PackageState::Installed,
+                instances: 1
+            }
+        );
+        // Two i686 versions (installonly-like) are two instances.
+        let o = exited(
+            0,
+            "glibc|(none)|2.34|100.el9|i686\nglibc|(none)|2.34|101.el9|i686\n",
+            "",
+        );
+        assert_eq!(dnf_detail(&o, "glibc.i686").unwrap().instances, 2);
+        // rpm's absent marker repeats the operand as given.
+        let o = exited(1, "package glibc.i686 is not installed\n", "");
+        assert_eq!(
+            dnf_detail(&o, "glibc.i686").unwrap(),
+            PackageObservation::ABSENT
+        );
+        let o = exited(1, "package glibc is not installed\n", "");
+        assert!(dnf_detail(&o, "glibc.i686").is_err());
+        for bad in [
+            "glibc|(none)|2.34|100.el9|x86_64\n",
+            "glibc|(none)|2.34|100.el9|i686\nglibc|(none)|2.34|100.el9|x86_64\n",
+            "glibc.i686|(none)|2.34|100.el9|i686\n",
+            "glibc-devel|(none)|2.34|100.el9|i686\n",
+        ] {
+            let e = dnf_detail(&exited(0, bad, ""), "glibc.i686").unwrap_err();
+            assert!(
+                e.message.contains("named a different package"),
+                "{bad:?}: {}",
+                e.message
+            );
+        }
+        // A dotted name whose suffix is not an architecture is a whole name.
+        let o = exited(0, "python3.11|(none)|3.11.7|1.el9|x86_64\n", "");
+        assert_eq!(
+            dnf_detail(&o, "python3.11").unwrap().state,
+            PackageState::Installed
+        );
+        let o = exited(0, "python3|(none)|3.9.18|1.el9|x86_64\n", "");
+        assert!(dnf_detail(&o, "python3.11").is_err());
     }
 
     #[test]

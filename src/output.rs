@@ -132,6 +132,11 @@ pub fn audit_report_json(report: &AuditReport) -> serde_json::Value {
             doc["probe_records"] = f.probes.records_json();
         }
     }
+    // v1.22.0 P2D-F04: only when a program some resources need is missing.
+    if !report.target_notices.is_empty() {
+        doc["target_notices"] =
+            serde_json::Value::Array(report.target_notices.iter().map(|n| n.to_json()).collect());
+    }
     doc
 }
 
@@ -190,6 +195,14 @@ fn render_text(
         sanitize_line(&report.facts.os_version),
         sanitize_line(&report.facts.arch)
     )?;
+    if let Some(line) = install_weak_deps_host_line(report) {
+        writeln!(out, "{}", line)?;
+    }
+    // v1.22.0 P2C-F01: once per target, before the resources, when a
+    // program some of them need is missing there.
+    for n in &report.target_notices {
+        writeln!(out, "note: {}", sanitize_line(&n.text()))?;
+    }
     writeln!(out)?;
 
     if let Some(b) = &report.backup {
@@ -248,6 +261,31 @@ fn render_text(
         // keep their redaction whatever their text looks like.
         for w in &r.warnings {
             writeln!(out, "    note: {}", sanitize_line(&w.text()))?;
+        }
+        if let Some(o) = report.install_options.get(&r.id) {
+            for line in install_option_lines(o) {
+                writeln!(out, "    {}", line)?;
+            }
+        }
+        // v1.22.0 Phase 2-D (OD-V0-1): what a package install also changes.
+        // Built from validated names and fixed wording; a sensitive
+        // resource's names are `[redacted]`.
+        if let Some(fx) = report.package_effects.get(&(r.id.clone(), r.loop_index)) {
+            for line in fx.text_lines() {
+                writeln!(out, "    {}", sanitize_line(&line))?;
+            }
+        }
+    }
+
+    // v1.22.0 (DESIGN §1.6): every allowance the run used, one line each,
+    // and the half-present ones; nothing when there are none.
+    if !report.allowances.is_empty() || !report.allowance_notes.is_empty() {
+        writeln!(out)?;
+        for a in &report.allowances {
+            writeln!(out, "{}", a.text(&report.facts.hostname))?;
+        }
+        for n in &report.allowance_notes {
+            writeln!(out, "note: {}", sanitize_line(n))?;
         }
     }
 
@@ -530,6 +568,21 @@ pub fn run_report_json(report: &RunReport, mode: &str) -> serde_json::Value {
                         .collect(),
                 );
             }
+            // v1.22.0 P2A-01, P2A-07: only for a package resource with an
+            // install-resolution option, so other results keep their shape.
+            if let Some(o) = report.install_options.get(&r.id) {
+                if let Some(u) = &o.install_weak_deps {
+                    v["install_weak_deps"] = u.to_json();
+                }
+                if let Some(u) = &o.install_recommends {
+                    v["install_recommends"] = u.to_json();
+                }
+            }
+            // v1.22.0 Phase 2-D (OD-V0-1): only for a package resource that
+            // installs, so other results keep their shape.
+            if let Some(fx) = report.package_effects.get(&(r.id.clone(), r.loop_index)) {
+                v["package_side_effects"] = fx.to_json();
+            }
             // v1.18.0 W1 (design §12.3): only for a resource whose `when`
             // was evaluated, so other results keep their shape.
             if let Some(c) = report.conditions.get(&r.id) {
@@ -596,7 +649,156 @@ pub fn run_report_json(report: &RunReport, mode: &str) -> serde_json::Value {
     if let Some(b) = &report.backup {
         doc["backup"] = backup_json(b);
     }
+    // v1.22.0 P2A-01: only with --install-weak-deps, so other documents are
+    // unchanged: per resource of this host, whether it took the value.
+    if let Some(v) = report.install_weak_deps_cli {
+        let s = install_weak_deps_split(report);
+        doc["install_weak_deps"] = json!({
+            "command_line": v,
+            "applied_to": s.applied,
+            "nothing_to_install": s.nothing,
+            "not_applied": s.not_applied.iter().map(|(id, why)| json!({"id": id, "reason": why})).collect::<Vec<_>>(),
+        });
+    }
+    // v1.22.0 (DESIGN §1.6): only when an allowance was used or is half
+    // present, so other documents are unchanged.
+    if !report.allowances.is_empty() {
+        doc["allowances"] = serde_json::Value::Array(
+            report
+                .allowances
+                .iter()
+                .map(|a| a.to_json(&report.facts.hostname))
+                .collect(),
+        );
+    }
+    if !report.allowance_notes.is_empty() {
+        doc["allowance_notes"] = json!(report.allowance_notes);
+    }
+    // v1.22.0 P2C-F01: only when a program some resources need is missing,
+    // so other documents are unchanged.
+    if !report.target_notices.is_empty() {
+        doc["target_notices"] =
+            serde_json::Value::Array(report.target_notices.iter().map(|n| n.to_json()).collect());
+    }
     doc
+}
+
+/// The resources of one host's run, split by what `--install-weak-deps` did
+/// for them (v1.22.0 P2A-01). Ids in run order.
+struct WeakDepsSplit {
+    applied: Vec<String>,
+    nothing: Vec<String>,
+    /// (id, reason code): `apt_target` or `plugin_type`.
+    not_applied: Vec<(String, &'static str)>,
+}
+
+fn install_weak_deps_split(report: &RunReport) -> WeakDepsSplit {
+    let mut s = WeakDepsSplit {
+        applied: Vec::new(),
+        nothing: Vec::new(),
+        not_applied: Vec::new(),
+    };
+    for r in &report.resources {
+        let Some(u) = report
+            .install_options
+            .get(&r.id)
+            .and_then(|o| o.install_weak_deps.as_ref())
+        else {
+            continue;
+        };
+        if u.source != InstallOptionSource::CommandLine {
+            continue;
+        }
+        match u.status {
+            InstallOptionStatus::Applies => s.applied.push(r.id.clone()),
+            InstallOptionStatus::NothingToInstall => s.nothing.push(r.id.clone()),
+            InstallOptionStatus::NotAppliedAptTarget => {
+                s.not_applied.push((r.id.clone(), "apt_target"))
+            }
+            InstallOptionStatus::NotAppliedPluginType => {
+                s.not_applied.push((r.id.clone(), "plugin_type"))
+            }
+        }
+    }
+    s
+}
+
+/// The one text line per host that says which package resources
+/// `--install-weak-deps` applies to and which not (v1.22.0 P2A-01). `None`
+/// without the option.
+fn install_weak_deps_host_line(report: &RunReport) -> Option<String> {
+    let v = report.install_weak_deps_cli?;
+    let s = install_weak_deps_split(report);
+    let ids = |v: &[String]| {
+        v.iter()
+            .map(|i| sanitize_line(i))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut parts = Vec::new();
+    if !s.applied.is_empty() {
+        parts.push(format!("applies to {}", ids(&s.applied)));
+    }
+    if !s.nothing.is_empty() {
+        parts.push(format!(
+            "no effect (nothing to install): {}",
+            ids(&s.nothing)
+        ));
+    }
+    if !s.not_applied.is_empty() {
+        let list = s
+            .not_applied
+            .iter()
+            .map(|(id, why)| {
+                format!(
+                    "{} ({})",
+                    sanitize_line(id),
+                    match *why {
+                        "apt_target" => "APT target, use install_recommends",
+                        _ => "plugin type",
+                    }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        parts.push(format!("not applied: {}", list));
+    }
+    if parts.is_empty() {
+        parts.push("no package resource of this host took it".to_string());
+    }
+    Some(format!("--install-weak-deps={}: {}", v, parts.join("; ")))
+}
+
+/// The per-resource lines of a package's install-resolution options
+/// (v1.22.0 P2A-01, P2A-07). A recipe value is always shown; a command-line
+/// value only where it overrides a different recipe value (the host line
+/// lists the rest), and a value that is not applied only in the host line.
+fn install_option_lines(o: &PackageInstallOptions) -> Vec<String> {
+    let mut out = Vec::new();
+    for (key, u) in [
+        ("install_weak_deps", &o.install_weak_deps),
+        ("install_recommends", &o.install_recommends),
+    ] {
+        let Some(u) = u else { continue };
+        let Some(v) = u.effective else { continue };
+        if !u.status.applied() {
+            continue;
+        }
+        let from = match (u.source, u.recipe) {
+            (InstallOptionSource::Recipe, _) => "recipe".to_string(),
+            (InstallOptionSource::CommandLine, Some(r)) if r != v => {
+                format!("--install-weak-deps, overrides the recipe's {}", r)
+            }
+            (InstallOptionSource::CommandLine, _) => continue,
+        };
+        let effect = if u.status == InstallOptionStatus::NothingToInstall {
+            "; no effect: nothing to install"
+        } else {
+            ""
+        };
+        out.push(format!("{}: {} ({}){}", key, v, from, effect));
+    }
+    out
 }
 
 /// One-token status of a manager maintenance operation, in the vocabulary

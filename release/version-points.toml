@@ -211,10 +211,16 @@ note = "v1.19.0 batch 1 snapshot commands: a comment naming the v1.18.0 design d
 
 [[point]]
 id = "H-g1"
-paths = ["examples/third-party-plugin/example_marker/sinter-plugin.toml.in", "src/plugin/package_tests.rs",
+paths = ["examples/third-party-plugin/example_marker/sinter-plugin.toml.in", "examples/plugin-starter/hello_marker/sinter-plugin.toml", "src/plugin/package_tests.rs",
   "src/plugin/tp_testkit.rs", "src/plugin/tpcmd_tests.rs"]
 owner = "known"
 note = "v1.19.0 G-1 third-party plugin sources: sample manifests and test fixtures carrying a compat range (>=1.18.0) and an injected running version (1.18.1) for the compat checks; not the crate version; reviewed at step 3"
+
+[[point]]
+id = "H-v1220-api"
+paths = ["examples/plugin-starter-api/example_api/sinter-plugin.toml", "src/plugin/api/format.rs", "src/plugin/api/mod.rs", "src/plugin/api/store_tests.rs"]
+owner = "known"
+note = "v1.22.0 external API plugins (plugin format 2, stage 1): the first Sinter that reads the format (a compat range, comments and an injected running version in tests); not the crate version"
 
 # ---- known: v1.18.0 development files naming the release a fact belongs to ----
 # Registered at the v1.18.0 RC preparation (step 2/3 review): comments, fixtures and
@@ -320,6 +326,28 @@ paths = ["vendor/libssh2-sys/libssh2/RELEASE-NOTES"]
 owner = "known"
 note = "upstream release notes of the vendored libssh2: they name zizmor 1.21.0 (a tool of that project), not a Sinter release; the file is not edited"
 
+# ---- known: v1.22.0 development files naming a release as data ----
+# Registered in Phase 3-B, before the version bump: comments, messages and fixtures that name the release a rule, a
+# field or a migration came with. RC_COMMIT may not change this file (RELEASE.md step 2), so it belongs to the SC.
+[[point]]
+id = "H-v1220"
+paths = [
+  ".agents/skills/sinter/references/safety.md", "examples/openstack/README.md", "examples/recipes/repo/example.repo", "src/allowance.rs",
+  "src/convert/ansible.rs", "src/convert/ansible/files.rs", "src/convert/ansible/system.rs", "src/convert/ayaml.rs",
+  "src/convert/mod.rs", "src/cryptopol.rs", "src/cryptopol_engine.rs", "src/dnf_repository_engine.rs",
+  "src/fakepkg.rs", "src/model/ini_file.rs", "src/nm.rs", "src/nm_engine.rs",
+  "src/package_effects.rs", "src/package_effects_tests.rs", "src/package_removal/mod.rs", "src/package_removal/tests.rs",
+  "src/pkgtrust.rs", "src/platform.rs", "src/resources/exact_removal/rpm.rs", "src/resources/exact_removal/tests.rs",
+  "src/sysctl.rs", "src/target_deps.rs", "tests/accept_risk_cli.rs", "tests/ansible_convert.rs",
+  "tests/common/mod.rs", "tests/crypto_policy.rs", "tests/dnf_repository.rs", "tests/fixtures/ansible/09-phase2b.yml",
+  "tests/fixtures/ansible/10-new-features.yml", "tests/ini_file.rs", "tests/openstack_recipes.rs", "tests/package_trust.rs",
+  "tests/pkg_effects_compare.rs", "tests/pkg_install_weak_deps.rs", "tests/pkg_multiarch.rs", "tests/pkg_side_effects.rs",
+  "tests/pkg_timeout.rs", "tests/platform_next.rs", "tests/plugin_quickstart_docs.rs", "tests/require_target_tools_cli.rs",
+  "tests/service_masked.rs", "tests/sysctl.rs", "tests/user_comment_lock.rs", "tests/writable_parents.rs"
+]
+owner = "known"
+note = "v1.22.0 development sources, tests, examples and fixtures: version mentions are stable facts, reviewed at step 3"
+
 [docs]
 # RELEASE.md step 12b: the only paths D may change
 allow_list = ["docs-site/**", "README.md", "README.ja.md", ".devcontainer/install-sinter.sh", ".github/workflows/start.yml",
@@ -346,7 +374,7 @@ d_impact_sources = ["src/**/*.rs", "tests/**/*.rs", "tests/**/*.py", "release/te
 # copies README.md into a synthetic tree for the feature report: release/tests/test_check_gate_plan.py
 # reads the sample package under docs/design/v1.19.0/third-party-plugin-sample (v1.19.0 G-1): src/plugin/package.rs,
 #   src/plugin/package_tests.rs
-d_impact_tests = ["src/plugin/package.rs", "src/plugin/package_tests.rs", "src/skills/tests.rs", "src/model.rs", "tests/file_merge.rs", "tests/installer/test_install.py",
+d_impact_tests = ["src/plugin/package.rs", "src/plugin/package_tests.rs", "src/skills/tests.rs", "src/model.rs", "tests/file_merge.rs", "tests/plugin_quickstart_docs.rs", "tests/installer/test_install.py",
   "src/progress_tty/tests.rs", "tests/platform_next.rs", "release/tests/test_acceptance_impact.py",
   "release/tests/test_acceptance_v1150.py", "release/tests/test_approval_set_tier_r.py",
   "release/tests/test_check_versions.py", "release/tests/test_workflow_contract.py",

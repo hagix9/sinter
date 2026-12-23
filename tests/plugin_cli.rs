@@ -1633,6 +1633,36 @@ fn g_s7_the_local_acceptance_script_passes() {
     assert_eq!(left, [std::ffi::OsString::from("e2e.log")]);
 }
 
+/// The author quick start: `examples/plugin-starter/check.sh` with this build.
+/// It packages, describes, installs (both stores), validates and removes the
+/// starter plugin, and leaves nothing behind.
+#[test]
+fn the_plugin_starter_check_script_passes() {
+    let Some(d) = trusted_home() else { return };
+    if !Path::new("/usr/bin/ssh-keygen").exists() {
+        eprintln!("no /usr/bin/ssh-keygen; skipped");
+        return;
+    }
+    let o = Command::new("/bin/sh")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/plugin-starter/check.sh"
+        ))
+        .arg(env!("CARGO_BIN_EXE_sinter"))
+        .env("TMPDIR", d.path())
+        .output()
+        .unwrap();
+    let t = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{}", t);
+    assert!(
+        t.contains("OK: hello_marker@0.1.0 passed every check"),
+        "{}",
+        t
+    );
+    assert!(!t.contains("PRIVATE KEY"));
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+}
+
 // ---------------------------------------------------------------------------
 // v1.19.0 R10, TG-13-ab: two real `sinter` processes installing third-party
 // packages into one plugin root at the same time (G-1 review R-1).
@@ -2229,4 +2259,181 @@ fn g_r10_tg13ab_two_processes_install_into_one_root() {
         tg13_generation(home)
     ));
     println!("TG-13-ab evidence:\n{}", evidence.join("\n"));
+}
+
+// ---------------------------------------------------------------------------
+// v1.22.0: external API plugins (plugin format 2, stage 1), with the starter
+// of `examples/plugin-starter-api/`.
+// ---------------------------------------------------------------------------
+
+/// The starter packaged by `examples/plugin-starter/package.sh` and signed
+/// with `key`, for the version of this build.
+fn api_starter_package(work: &Path, version: &str, key: &Path) -> std::path::PathBuf {
+    let src = work.join(format!("src-{}", version));
+    let from =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugin-starter-api/example_api");
+    for d in ["catalogs", "plugins"] {
+        std::fs::create_dir_all(src.join(d)).unwrap();
+    }
+    for (f, to) in [
+        ("sinter-plugin.toml", "sinter-plugin.toml".to_string()),
+        (
+            "catalogs/example_api-0.1.0.catalog.toml",
+            format!("catalogs/example_api-{}.catalog.toml", version),
+        ),
+        (
+            "plugins/example_api-0.1.0.plugin.toml",
+            format!("plugins/example_api-{}.plugin.toml", version),
+        ),
+    ] {
+        let t = std::fs::read_to_string(from.join(f))
+            .unwrap()
+            .replace("0.1.0", version)
+            .replace(">=1.22.0", concat!(">=", env!("CARGO_PKG_VERSION")));
+        std::fs::write(src.join(to), t).unwrap();
+    }
+    let o = Command::new("/bin/sh")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/plugin-starter/package.sh"
+        ))
+        .args([&src, work])
+        .arg("--key")
+        .arg(key)
+        .env("TMPDIR", work)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    work.join(format!("example_api-{}.tar.gz", version))
+}
+
+#[test]
+fn an_external_api_plugin_is_installed_and_checked_but_never_run() {
+    let Some(d) = trusted_home() else { return };
+    let home = d.path();
+    let (_kd, key, fp) = test_key();
+    let work = tempfile::tempdir().unwrap();
+    let pubf = key.with_extension("pub");
+    let run = |args: &[&str], code: i32| {
+        let o = sinter_home(args, home, None);
+        assert_eq!(o.status.code(), Some(code), "{:?}: {}", args, text(&o));
+        o
+    };
+    run(
+        &[
+            "plugin",
+            "publisher",
+            "add",
+            "example-publisher",
+            pubf.to_str().unwrap(),
+            "--fingerprint",
+            &fp,
+            "--yes",
+        ],
+        0,
+    );
+    let mut catalogs = Vec::new();
+    for v in ["0.1.0", "0.2.0"] {
+        let p = api_starter_package(work.path(), v, &key);
+        let j = json_of(&run(
+            &["plugin", "describe", p.to_str().unwrap(), "--json"],
+            0,
+        ));
+        assert_eq!(j["core_rules"], "ok");
+        assert_eq!(j["api"]["execution"], "not available");
+        assert_eq!(j["api"]["operations"][0]["read"]["read_only"], "declared");
+        catalogs.push((p, j["digests"]["catalog"].as_str().unwrap().to_string()));
+    }
+    let (p1, c1) = &catalogs[0];
+    let (p2, c2) = &catalogs[1];
+    let install = |cmd: &str, p: &Path, c: &str, extra: &[&str], code: i32| {
+        let mut a = vec![
+            "plugin",
+            cmd,
+            p.to_str().unwrap(),
+            "--yes",
+            "--catalog-sha256",
+            c,
+            "--json",
+        ];
+        a.extend(extra);
+        json_of(&run(&a, code))
+    };
+    let r = install("install", p1, c1, &["--allow-mutate", "mode_set"], 2);
+    assert_eq!(r["result"], "refused");
+    let r = install("install", p1, c1, &[], 0);
+    assert_eq!(
+        (&r["result"], &r["verify"]),
+        (&"installed".into(), &"ok".into())
+    );
+    assert_eq!(r["attested_observe"], serde_json::json!([]));
+
+    // A format-1 plugin beside it.
+    let one = sample_package(work.path(), None);
+    let m = std::fs::read_to_string(one.join("sinter-plugin.toml"))
+        .unwrap()
+        .replace("example-dev", "example-publisher");
+    std::fs::write(one.join("sinter-plugin.toml"), m).unwrap();
+    let o = Command::new("/usr/bin/ssh-keygen")
+        .args(["-q", "-Y", "sign", "-n", "sinter-plugin@v1", "-f"])
+        .arg(&key)
+        .arg(one.join("sinter-plugin.toml"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    install("install", &one, &sha256_hex(SAMPLE_CAT.as_bytes()), &[], 0);
+
+    for cmd in ["list", "verify"] {
+        let j = json_of(&run(&["plugin", cmd, "--json"], 0));
+        let rows = j["stores"]["plugins"].as_array().unwrap();
+        let of = |id: &str| rows.iter().find(|p| p["id"] == id).unwrap();
+        assert_eq!(of("example_api")["kind"], "api");
+        assert_eq!(of("example_api")["execution"], "not available");
+        assert!(of("example_sebool").get("kind").is_none());
+    }
+    let o = run(
+        &[
+            "plugin",
+            "permit",
+            "example_api@0.1.0",
+            "--allow-mutate",
+            "mode_set",
+            "--yes",
+        ],
+        2,
+    );
+    assert!(text(&o).contains("nothing to permit yet"), "{}", text(&o));
+
+    // Every command that loads a recipe refuses it before any contact.
+    let listener = CountingListener::new();
+    let recipe = home.join("r.yml");
+    std::fs::write(&recipe, "version: 1\nplugins:\n  - { id: example_api, version: 0.1.0 }\nresources:\n  - id: m\n    type: example_api.project_mode\n    with: { project: p1, mode: strict }\n").unwrap();
+    let rs = recipe.to_str().unwrap();
+    let port = listener.port().to_string();
+    for phase in ["validate", "plan", "apply", "audit"] {
+        let mut a = vec![phase, rs];
+        if phase != "validate" {
+            a.extend(["--host", "127.0.0.1", "--port", &port]);
+        }
+        let (o, calls) = sinter_recording_ssh(&a, home);
+        assert_eq!(o.status.code(), Some(2), "{}: {}", phase, text(&o));
+        assert!(
+            text(&o).contains("this Sinter has no HTTPS operations"),
+            "{}: {}",
+            phase,
+            text(&o)
+        );
+        assert_eq!((calls, listener.accepted()), (0, 0), "{}", phase);
+    }
+    let sebool = home.join("s.yml");
+    std::fs::write(&sebool, SEBOOL_RECIPE).unwrap();
+    run(&["validate", sebool.to_str().unwrap()], 0);
+
+    let r = install("update", p2, c2, &[], 0);
+    assert_eq!(r["result"], "updated");
+    for v in ["example_api@0.1.0", "example_api@0.2.0"] {
+        run(&["plugin", "remove", v, "--yes"], 0);
+    }
+    run(&["plugin", "verify"], 0);
+    run(&["validate", sebool.to_str().unwrap()], 0);
 }

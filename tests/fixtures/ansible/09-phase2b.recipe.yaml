@@ -1,0 +1,259 @@
+# Candidate Sinter recipe converted from an Ansible playbook by `sinter convert ansible`.
+# NOT APPLIED and nothing was contacted. Review it, run `sinter validate`, then
+# `sinter plan` against a test host, before any apply.
+# Source: 09-phase2b.yml (sha256 52ad8368137fbef4eafd854da343b1e0414a4a282f1e20689ab53b213dced4f9)
+# Report: 09-phase2b.report.json
+# Result: INCOMPLETE: 19 converted, 10 partial, 21 unconverted of 50 items. This recipe does NOT do everything the playbook does.
+# Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
+# Play 1: The play uses become: run sinter plan, apply and audit with --sudo.
+version: 1
+resources:
+  # [1] 09-phase2b.yml:9 task "Message of the day from files/" (copy) CONVERTED
+  - id: "file-etc-motd"
+    type: file
+    with:
+      path: "/etc/motd"
+      source: "files/motd.txt"
+      owner: "root"
+      group: "root"
+      mode: "0644"
+  # [2] 09-phase2b.yml:16 task "Plain file beside the playbook" (ansible.builtin.copy) CONVERTED
+  - id: "file-etc-plain-conf"
+    type: file
+    with:
+      path: "/etc/plain.conf"
+      source: "09-plain.conf"
+      mode: "0644"
+  # [3] 09-phase2b.yml:21 task "Explicit files/ prefix" (copy) CONVERTED
+  - id: "file-etc-issue-d-motd-issue"
+    type: file
+    with:
+      path: "/etc/issue.d/motd.issue"
+      source: "files/motd.txt"
+      mode: "0644"
+  # [4] 09-phase2b.yml:26 task "Sudoers drop-in checked by visudo" (copy) CONVERTED
+  - id: "file-etc-sudoers-d-ops"
+    type: file
+    with:
+      path: "/etc/sudoers.d/ops"
+      source: "files/sudoers-ops"
+      owner: "root"
+      group: "root"
+      mode: "0440"
+      validate: { program: "/usr/sbin/visudo", args: ["-cf"] }
+  # [5] 09-phase2b.yml:34 task "Missing controller file" (copy) UNCONVERTED: copy_src_not_found (no file at files/<src> or <src> beside the playbook)
+  # [6] 09-phase2b.yml:38 task "Directory contents" (copy) UNCONVERTED: copy_src_directory (src ends with /: Ansible copies the directory's contents)
+  # [7] 09-phase2b.yml:42 task "Whole directory" (copy) UNCONVERTED: copy_src_directory (src names a directory: Ansible copies it recursively)
+  # [8] 09-phase2b.yml:46 task "Vault encrypted file" (copy) UNCONVERTED: copy_src_vault (the file is Ansible Vault encrypted: Ansible decrypts it, Sinter would copy it as it is; use content: { secret: … })
+  # [9] 09-phase2b.yml:51 task "Validator found through PATH" (copy) UNCONVERTED: validate_program_not_absolute (Ansible looks the program up in PATH; Sinter needs an absolute path)
+  # [10] 09-phase2b.yml:56 task "Validator with quotes" (copy) UNCONVERTED: validate_syntax (validate must be plain words separated by spaces (no quotes, escapes, tabs or shell characters))
+  # [11] 09-phase2b.yml:61 task "Placeholder inside an argument" (copy) UNCONVERTED: validate_placeholder (%s must be the last word of validate and appear once)
+  # [12] 09-phase2b.yml:66 task "Stamp file without timestamps" (file) CONVERTED
+  - id: "file-var-lib-app-stamp"
+    type: file
+    with:
+      path: "/var/lib/app/stamp"
+      mode: "0644"
+  # [13] 09-phase2b.yml:73 task "Touch a file" (ansible.builtin.file) PARTIAL: touch_timestamps_not_updated (access_time), touch_timestamps_not_updated (modification_time)
+  - id: "file-var-lib-app-touched"
+    type: file
+    with:
+      path: "/var/lib/app/touched"
+  # [14] 09-phase2b.yml:77 task "Remove an old file" (file) CONVERTED
+  - id: "file-etc-app-old-conf"
+    type: file
+    with:
+      path: "/etc/app/old.conf"
+      state: "absent"
+  # [15] 09-phase2b.yml:81 task "Metadata of an existing file" (file) UNCONVERTED: file_metadata_only (file)
+  # [16] 09-phase2b.yml:86 task "Line in a file that may be created" (lineinfile) CONVERTED
+  - id: "merge-etc-app-allow-list"
+    type: file_merge
+    with:
+      path: "/etc/app/allow.list"
+      merge: "line"
+      line: "203.0.113.10"
+      create: true
+      mode: "0644"
+  # [17] 09-phase2b.yml:92 task "Remove an exact line" (ansible.builtin.lineinfile) CONVERTED
+  - id: "merge-etc-app-allow-list-2"
+    type: file_merge
+    with:
+      path: "/etc/app/allow.list"
+      merge: "line"
+      line: "203.0.113.99"
+      state: "absent"
+  # [18] 09-phase2b.yml:97 task "SELinux mode" (lineinfile) CONVERTED
+  - id: "merge-etc-selinux-config"
+    type: file_merge
+    with:
+      path: "/etc/selinux/config"
+      merge: "key_value"
+      key: "SELINUX"
+      value: "enforcing"
+      separator: "="
+      create: false
+  # [19] 09-phase2b.yml:102 task "No root login" (lineinfile) CONVERTED
+  - id: "merge-etc-ssh-sshd-config"
+    type: file_merge
+    with:
+      path: "/etc/ssh/sshd_config"
+      merge: "key_value"
+      key: "PermitRootLogin"
+      value: "no"
+      separator: " "
+      create: false
+      validate: { program: "/usr/sbin/sshd", args: ["-t", "-f"] }
+    notify: ["handler-restart-sshd"]
+  # [20] 09-phase2b.yml:109 task "Key with spaces around the separator" (lineinfile) PARTIAL: backup_not_converted (Ansible keeps a timestamped copy beside the file when it changes; Sinter's recipe backup.paths copies into its own store before every apply, so it is not added)
+  - id: "merge-etc-app-app-ini"
+    type: file_merge
+    with:
+      path: "/etc/app/app.ini"
+      merge: "key_value"
+      key: "workers"
+      value: "4"
+      separator: " = "
+      create: false
+  # [21] 09-phase2b.yml:115 task "Regexp without blanks before the separator" (lineinfile) UNCONVERTED: lineinfile_regexp_unsupported (only ^KEY\s*= (or [ \t]*, : ) and ^KEY\s / ^KEY\s+ name exactly the lines of one key)
+  # [22] 09-phase2b.yml:120 task "Insert after a comment" (lineinfile) UNCONVERTED: insert_position_not_supported (insertafter: Sinter appends a new part at the end of the file)
+  # [23] 09-phase2b.yml:126 task "Back references" (lineinfile) UNCONVERTED: lineinfile_backrefs (backrefs rewrites the matched line with regexp groups), lineinfile_regexp_unsupported (only ^KEY\s*= (or [ \t]*, : ) and ^KEY\s / ^KEY\s+ name exactly the lines of one key)
+  # [24] 09-phase2b.yml:132 task "Remove a key" (lineinfile) CONVERTED
+  - id: "merge-etc-app-legacy-conf"
+    type: file_merge
+    with:
+      path: "/etc/app/legacy.conf"
+      merge: "key_value"
+      key: "legacy_mode"
+      separator: "="
+      state: "absent"
+  # [25] 09-phase2b.yml:137 task "Hosts block" (blockinfile) PARTIAL: block_marker_differs (Sinter adds its own marked block (BEGIN/END SINTER MANAGED BLOCK lines with the resource's marker name); a block Ansible already wrote with Ansible's default marker lines (# BEGIN/END ANSIBLE MANAGED BLOCK) is left in the file, and Sinter neither manages nor removes it: the administrator must remove it, or migrate it to Sinter's marker lines, before the first apply)
+  - id: "merge-etc-hosts"
+    type: file_merge
+    with:
+      path: "/etc/hosts"
+      merge: "block"
+      marker: "ANSIBLE-MANAGED-BLOCK"
+      content: "192.0.2.10 app1.example.invalid\n192.0.2.11 app2.example.invalid\n"
+      create: false
+  # [26] 09-phase2b.yml:143 task "Block with Sinter's marker form" (ansible.builtin.blockinfile) CONVERTED
+  - id: "merge-etc-app-blocks-conf"
+    type: file_merge
+    with:
+      path: "/etc/app/blocks.conf"
+      merge: "block"
+      marker: "app-tuning"
+      content: "threads = 8\n"
+      create: true
+      mode: "0644"
+  # [27] 09-phase2b.yml:151 task "Remove an Ansible block" (blockinfile) UNCONVERTED: block_marker_differs (Sinter removes only a block with its own marker lines; the block Ansible wrote would stay)
+  # [28] 09-phase2b.yml:155 task "Global option without a section" (community.general.ini_file) CONVERTED
+  - id: "merge-etc-app-global-ini"
+    type: file_merge
+    with:
+      path: "/etc/app/global.ini"
+      merge: "key_value"
+      key: "verbose"
+      value: "true"
+      separator: " = "
+      create: true
+  # [29] 09-phase2b.yml:160 task "Global option with a null section" (ini_file) CONVERTED
+  - id: "merge-etc-app-null-ini"
+    type: file_merge
+    with:
+      path: "/etc/app/null.ini"
+      merge: "key_value"
+      key: "retries"
+      value: "3"
+      separator: "="
+      create: true
+  # [30] 09-phase2b.yml:167 task "Remove a sysctl key" (sysctl) PARTIAL: sysctl_absent_file_differs (/etc/sysctl.conf)
+  - id: "sysctl-net-ipv4-tcp-syncookies"
+    type: sysctl
+    with:
+      name: "net.ipv4.tcp_syncookies"
+      state: "absent"
+  # [31] 09-phase2b.yml:171 task "Sysctl in its own file without reload" (ansible.posix.sysctl) PARTIAL: sysctl_persistent_file_differs (sysctl_file)
+  - id: "sysctl-vm-dirty-ratio"
+    type: sysctl
+    with:
+      name: "vm.dirty_ratio"
+      value: "15"
+      runtime: false
+  # [32] 09-phase2b.yml:177 task "Host name" (hostname) PARTIAL: hostname_static_only (Sinter sets the static host name; Ansible's systemd strategy also sets the transient name when only it differs, and the pretty name)
+  - id: "hostname-web01-example-invalid"
+    type: hostname
+    with:
+      name: "web01.example.invalid"
+  # [33] 09-phase2b.yml:181 task "Time zone" (community.general.timezone) CONVERTED
+  - id: "timezone-asia-tokyo"
+    type: timezone
+    with:
+      name: "Asia/Tokyo"
+  # [34] 09-phase2b.yml:184 task "Time zone and RTC" (timezone) UNCONVERTED: unsupported_argument (hwclock)
+  # [35] 09-phase2b.yml:188 task "Load a module now" (community.general.modprobe) CONVERTED
+  - id: "kmod-dummy"
+    type: kernel_module
+    with:
+      name: "dummy"
+      runtime: true
+      persist: false
+  # [36] 09-phase2b.yml:192 task "Load a module now and at boot" (modprobe) PARTIAL: kernel_module_file_differs (Ansible writes /etc/modules-load.d/<name>.conf, Sinter its own /etc/modules-load.d/sinter-<name>.conf)
+  - id: "kmod-br-netfilter"
+    type: kernel_module
+    with:
+      name: "br_netfilter"
+      runtime: true
+      persist: true
+  # [37] 09-phase2b.yml:196 task "Unload a module" (modprobe) UNCONVERTED: kernel_module_unload (Ansible unloads the module (modprobe -r); Sinter never unloads one)
+  # [38] 09-phase2b.yml:200 task "Module with parameters" (modprobe) UNCONVERTED: kernel_module_params (Sinter does not set module parameters)
+  # [39] 09-phase2b.yml:204 task "Blacklist a module" (community.general.kernel_blacklist) PARTIAL: blacklist_file_differs (Ansible writes the blacklist line into its file (/etc/modprobe.d/blacklist-ansible.conf or blacklist_file), Sinter into its own /etc/modprobe.d/sinter-blacklist-<name>.conf)
+  - id: "kmod-pcspkr"
+    type: kernel_module
+    with:
+      name: "pcspkr"
+      state: "blacklisted"
+  # [40] 09-phase2b.yml:207 task "Example repository" (yum_repository) PARTIAL: repo_section_not_replaced (Ansible rewrites the whole section, so keys the task does not give are removed; Sinter changes only the declared keys and keeps the others)
+  - id: "repo-example"
+    type: dnf_repository
+    with:
+      name: "example"
+      description: "Example packages"
+      baseurl: "https://repo.example.invalid/el$releasever/$basearch/"
+      enabled: false
+      gpgcheck: true
+      gpgkey: "file:///etc/pki/rpm-gpg/RPM-GPG-KEY-example"
+      excludepkgs: ["example-debug", "example-test"]
+      priority: 10
+  # [41] 09-phase2b.yml:217 task "Unsigned repository" (ansible.builtin.yum_repository) UNCONVERTED: package_trust_allowance_required (gpgcheck set to false would switch package signature checking off. Sinter's plan refuses this change (rule package-trust) unless the administrator declares accept_risk: [package-trust] on the resource and runs plan and apply with --accept-risk package-trust; the converter never declares an allowance), repo_section_not_replaced (Ansible rewrites the whole section, so keys the task does not give are removed; Sinter changes only the declared keys and keeps the others)
+  # [42] 09-phase2b.yml:223 task "Remove a repository" (yum_repository) CONVERTED
+  - id: "repo-retired"
+    type: dnf_repository
+    with:
+      name: "retired"
+      state: "absent"
+      file: "/etc/yum.repos.d/retired-repos.repo"
+  # [43] 09-phase2b.yml:228 task "Repository without a description" (yum_repository) UNCONVERTED: missing_argument (description), repo_section_not_replaced (Ansible rewrites the whole section, so keys the task does not give are removed; Sinter changes only the declared keys and keeps the others)
+  # [44] 09-phase2b.yml:233 task "Node.js stream" (dnf) PARTIAL: module_profile_not_installed (Ansible enables the stream and installs its default profile; Sinter enables the stream only: declare the packages with package resources)
+  - id: "dnfmod-nodejs"
+    type: dnf_module
+    with:
+      name: "nodejs"
+      stream: "20"
+      state: "enabled"
+  # [45] 09-phase2b.yml:237 task "Module profile" (dnf) UNCONVERTED: module_spec_unsupported (a module profile or another form than @module:stream)
+  # [46] 09-phase2b.yml:241 task "Package whose name has a digit after a dash" (dnf) CONVERTED
+  - id: "pkg-java-17-openjdk-headless"
+    type: package
+    with:
+      name: "java-17-openjdk-headless"
+      state: "present"
+  # [47] 09-phase2b.yml:245 task "Cron job in cron.d" (cron) UNCONVERTED: cron_entry_not_exact (Ansible edits one named entry of a crontab and keeps the other lines; no Sinter resource has that meaning)
+  # [48] 09-phase2b.yml:253 task "Same key again" (lineinfile) UNCONVERTED: duplicate_target (declared again by a later task)
+  # [49] 09-phase2b.yml:258 task "Same key a second time" (lineinfile) UNCONVERTED: duplicate_target (file_merge)
+handlers:
+  # [50] 09-phase2b.yml:264 handler "restart sshd" (service) CONVERTED
+  - id: "handler-restart-sshd"
+    type: service
+    service: "sshd"
+    action: restart

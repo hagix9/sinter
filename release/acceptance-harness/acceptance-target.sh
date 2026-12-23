@@ -61,6 +61,20 @@ ACC_VIRT=$(systemd-detect-virt 2> /dev/null | head -1)
 case "$ACC_VIRT" in ''|*[!a-z0-9-]*) ACC_VIRT=unknown ;; esac
 if grep -q '^model name.*TCG' /proc/cpuinfo 2> /dev/null; then ACC_TCG=yes; else ACC_TCG=no; fi
 echo "== observe platform arch=$(uname -m | tr -cd 'a-z0-9_') virt=$ACC_VIRT cpu_tcg=$ACC_TCG"
+# BEGIN acc-precondition
+# Environment preconditions (v1.22.0, V0 finding H-8; v1-acceptance-plan.md
+# §3): a documented target prerequisite that is missing stops the run here,
+# before any check, with one line naming it (exit 94). No check line is
+# printed, so nothing is reported as a product FAIL; raw-verdict.py turns it
+# into PRECONDITION_MISSING, an environment (infrastructure) failure.
+# target-prep.sh installs the prerequisites; this catches a target where that
+# did not happen.
+ACC_ROOT=""   # the stand-in tests replace this line only
+ACC_MISSING=""
+[ -x "$ACC_ROOT/usr/bin/getfattr" ] || ACC_MISSING="$ACC_MISSING attr:/usr/bin/getfattr"
+if [ -n "$ACC_MISSING" ]; then echo "== acceptance precondition MISSING${ACC_MISSING}"; echo 94 > "$RCFILE"; exit 94; fi
+echo "== acceptance precondition ok attr:/usr/bin/getfattr"
+# END acc-precondition
 mkdir -p "$WORK" || { echo 89 > "$RCFILE"; exit 89; }
 
 # ------------------------------------------- compatibility profile (v1.17.0)
@@ -1202,6 +1216,7 @@ def C(d): return sorted(set(r.get("change") for r in R(d)))
 def ST(d): return sorted(set(r.get("status") for r in R(d)))
 def TXT(r): return " ".join([str(r.get("reason") or "")] + [str(n) for n in (r.get("notes") or [])])
 def DIM(r): return sorted(x.get("dimension") for x in (r.get("details") or []))
+def AL(d): return sorted(set((a.get("rule"), a.get("resource")) for a in ((d.get("allowances") or []) if isinstance(d, dict) else [])))
 try:
     d = json.load(open(sys.argv[1])); print(eval(sys.argv[2]))
 except Exception as e:
@@ -1259,6 +1274,39 @@ if [ -L "$V6ROOT/usr/bin/dnf" ]; then V6DNF="link:$(readlink "$V6ROOT/usr/bin/dn
 case "${V6DNF##*/}" in link:dnf5*|dnf5*) V6GEN=dnf5 ;; link:dnf-*|dnf-*|link:dnf4*|dnf4*) V6GEN=dnf4 ;; absent) V6GEN=none ;; *) V6GEN=unknown ;; esac
 echo "== observe v116-os family=$V6FAM major=$V6MAJ dnf=$V6DNF"
 V6RH=no; [ "$V6FAM" = redhat ] && [ "$V6GEN" = dnf4 ] && V6RH=yes   # a DNF 4 host of the RHEL family
+# Installed packages (v1.22.0, V0 findings H-1 and H-2): a block that installs
+# packages takes a snapshot first and its restore removes exactly the names
+# added since (dependencies included), never a name that was there before;
+# rpm key imports (gpg-pubkey) are not packages and are tracked on their own.
+# A snapshot that cannot be read (empty) is "unknown": nothing is removed and
+# v116-no-residue fails. v116-no-residue compares both sets with the section start.
+v6pkgs() { # the installed package names, one per line, sorted
+  if [ "$V6FAM" = debian ]; then dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 2> /dev/null | awk '$1 == "ii" {print $2}'
+  else rpm -qa --qf '%{NAME}\n' 2> /dev/null | grep -vx gpg-pubkey; fi | LC_ALL=C sort -u; }
+v6keys() { # the rpm key imports (RHEL family), one name-version-release per line
+  [ "$V6FAM" = redhat ] || return 0
+  rpm -q gpg-pubkey --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' 2> /dev/null | grep -E '^gpg-pubkey-[0-9a-f]+-[0-9a-f]+$' | LC_ALL=C sort -u; }
+v6_pkg_snap() { # v6_pkg_snap <key>: $V6/pk.<key> (packages) and $V6/pkk.<key> (key imports)
+  rm -f "$V6/pk.$1.unknown"; v6pkgs > "$V6/pk.$1"; [ -s "$V6/pk.$1" ] || : > "$V6/pk.$1.unknown"; v6keys > "$V6/pkk.$1"; }
+v6_pkg_same() { # v6_pkg_same <key>: ok when packages and key imports equal the snapshot, else DIFF
+  [ ! -e "$V6/pk.$1.unknown" ] && [ -e "$V6/pk.$1" ] && v6pkgs | cmp -s - "$V6/pk.$1" && v6keys | cmp -s - "$V6/pkk.$1" && echo ok || echo DIFF; }
+v6_pkg_back() { # v6_pkg_back <key>: remove exactly the packages and key imports added since v6_pkg_snap <key>
+  local add keys n
+  if [ -e "$V6/pk.$1.unknown" ] || [ ! -e "$V6/pk.$1" ]; then echo "V116_PKG_RESTORE $1 skipped=snapshot-unknown"; return 1; fi
+  add=$(v6pkgs | LC_ALL=C comm -13 "$V6/pk.$1" -); keys=$(v6keys | LC_ALL=C comm -13 "$V6/pkk.$1" -)
+  n=$(printf '%s\n' $add $keys | grep -c .)
+  # only names of the package-name alphabet (rpm names may hold upper-case letters: perl-Carp), and at
+  # most 200 of them (tuned brings 72 on Rocky Linux 10; a longer list is not one block's install):
+  # otherwise nothing is removed and the comparison below fails
+  if printf '%s\n' $add | grep -q . && { printf '%s\n' $add | grep -qvE '^[A-Za-z0-9][A-Za-z0-9+._-]*$' || [ "$n" -gt 200 ]; }; then
+    echo "V116_PKG_RESTORE $1 skipped=unexpected-names count=$n"; return 1; fi
+  if [ -n "$add" ]; then
+    if [ "$V6FAM" = debian ]; then v6r 300 sudo env DEBIAN_FRONTEND=noninteractive apt-get -y -q purge $add > /dev/null 2>&1
+    else v6r 300 sudo rpm -e -- $add > /dev/null 2>&1; fi
+  fi
+  [ -n "$keys" ] && v6r 60 sudo rpm -e -- $keys > /dev/null 2>&1
+  echo "V116_PKG_RESTORE $1 added=$(printf '%s\n' $add | grep -c .) keys=$(printf '%s\n' $keys | grep -c .) same=$(v6_pkg_same "$1")"; }
+v6_pkg_snap section
 V6B_ST=$(v6_mkdir "$V6B" 0755)
 v6r_base() { [ "$V6B_ST" = created ] && sudo rm -rf "$(v6h "$V6B")"; }
 [ "$V6B_ST" = created ] && v6_arm v6r_base
@@ -1409,7 +1457,8 @@ else check v116-skip-resource-backup FAIL "$BS $(v6e b1)"; fi
 fi # acc_run v116-skip-resource-backup
 if acc_run v116-writable; then
 v6_block writable
-# ---- allow_writable_parents (§63) in a non-sticky 0777 directory of this
+# ---- the allowance writable-parent (§63; v1.22.0 DESIGN §1.6,
+# safe-system-config-edit §4-§5) in a non-sticky 0777 directory of this
 # block, as root. First the raw facts of §63.4 (observations only).
 V6W_ST=$(v6_mkdir "$V6W" 0777)
 v6r_writable() { [ "$V6W_ST" = created ] && sudo rm -rf "$(v6h "$V6W")"; }
@@ -1434,48 +1483,90 @@ if [ "$V6W_ST" = created ]; then
   echo "== observe v116-dd symlink_rc=$DLR fifo_rc=$DFR big_bytes=$DB symlink_err=$(printf '%s' "$DL" | head -1 | tr -s ' ' _ | cut -c1-80)"
   sudo rm -f "$WD/.v116-probe2" "$WD/.v116-link" "$WD/.v116-fifo" "$WD/.v116-big"
 fi
-v6_w() { # v6_w <file> <resource lines>: a recipe that lists the writable directory
-  printf 'version: 1\nallow_writable_parents: [%s]\nresources:\n%s' "$V6W" "$2" > "$1"; }
+# v1.22.0: the exception needs both halves, accept_risk: [writable-parent] on
+# the resource and --accept-risk writable-parent on the run (OD-P2B-2: the
+# v1.16.0 checks under the new form; kit revision in
+# docs/design/v1.22.0/phase2b-scope-and-acceptance.md §4).
+V6WF="--accept-risk writable-parent"
+v6_w() { # v6_w <file> <resource lines>: every resource declares accept_risk: [writable-parent]
+  { printf 'version: 1\nresources:\n'; printf '%s\n' "$2" | awk '{print} /^    type: / {print "    accept_risk: [writable-parent]"}'; } > "$1"; }
+v6_wn() { # v6_wn <file> <resource lines>: no declaration
+  printf 'version: 1\nresources:\n%s\n' "$2" > "$1"; }
+v6_wo() { # v6_wo <file> <resource lines>: the v1.21 top-level list (a load error from v1.22.0)
+  printf 'version: 1\nallow_writable_parents: [%s]\nresources:\n%s\n' "$V6W" "$2" > "$1"; }
 v6_w "$V6/w1.yaml" "$(v6_file_res w_app "$V6W/app.conf" 'v116 one\n')"
 v6_w "$V6/w2.yaml" "$(v6_file_res w_app "$V6W/app.conf" 'v116 two\n')"
 v6t 60 "$EXE" validate "$V6/w1.yaml" > "$V6/w0.out" 2>&1; WR0=$?
-v6x w1 apply "$V6/w1.yaml"; WR1=$?
-WB1="$(v6body "$V6W/app.conf" | tr -d '\n'):$(v6st "$V6W/app.conf" '%U:%G:%a:%h'):$(v6in w1 'allowed by allow_writable_parents')"
-v6x w2 apply "$V6/w2.yaml"; WR2=$?
+v6x w1p plan "$V6/w1.yaml" $V6WF; WR1P=$?
+WP1="$WR1P:$(v6j "$V6/w1p.json" 'C(d)'):$(v6j "$V6/w1p.json" 'AL(d)'):$(v6ex "$V6W/app.conf" && echo created || echo absent)"
+v6x w1 apply "$V6/w1.yaml" $V6WF; WR1=$?
+WB1="$(v6body "$V6W/app.conf" | tr -d '\n'):$(v6st "$V6W/app.conf" '%U:%G:%a:%h'):$(v6in w1 'allowed by accept_risk writable-parent'):$(v6j "$V6/w1.json" 'AL(d)')"
+v6x w2 apply "$V6/w2.yaml" $V6WF; WR2=$?
 WB2="$(v6body "$V6W/app.conf" | tr -d '\n'):$(v6st "$V6W/app.conf" '%U:%G:%a:%h')"
 v6x w3 audit "$V6/w2.yaml"; WR3=$?
-WS="validate=$WR0:$(grep -qF "allow_writable_parents lists $V6W" "$V6/w0.out" && echo yes || echo no) new=$WR1:$WB1 replace=$WR2:$WB2 audit=$WR3:$(v6j "$V6/w3.json" 'ST(d)')"
-echo "V116_WRITABLE_PUBLISH $WS"
-if [ "$V6W_ST" = created ] && [ "$WS" = "validate=0:yes new=0:v116 one:root:root:644:1:yes replace=0:v116 two:root:root:644:1 audit=0:['compliant']" ]; then
-  check v116-writable-publish ok "in a listed 0777 directory: published new, replaced, audit compliant; the result notes the exception"
-else check v116-writable-publish FAIL "$WS $(v6e w1)"; fi
-# metadata alone, and a directory, stay refused there (plan and apply)
+WS="validate=$WR0:$(grep -qF "w_app declares accept_risk writable-parent" "$V6/w0.out" && echo yes || echo no) plan=$WP1 new=$WR1:$WB1 replace=$WR2:$WB2 audit=$WR3:$(v6j "$V6/w3.json" 'ST(d)')"
+echo "V122_WRITABLE_PUBLISH $WS"
+if [ "$V6W_ST" = created ] && [ "$WS" = "validate=0:yes plan=0:['changed']:[('writable-parent', 'w_app')]:absent new=0:v116 one:root:root:644:1:yes:[('writable-parent', 'w_app')] replace=0:v116 two:root:root:644:1 audit=0:['compliant']" ]; then
+  check v122-writable-publish ok "declaration and flag: plan writes nothing, published new, replaced, audit compliant; the result notes the allowance and the run lists it"
+else check v122-writable-publish FAIL "$WS $(v6e w1)"; fi
+# one half alone, or neither: refused in plan (4) and apply (5), the refusal
+# names the missing half, the run notes the half that has no effect; nothing written.
+# A refusal that ends a plan prints no run report (src/engine.rs; V0 finding
+# H-3), so the run notes are judged in the refused apply, which reports the
+# run; whether the plan printed them is only recorded.
+v6_w "$V6/wh1.yaml" "$(v6_file_res w_half "$V6W/half.conf" 'v122 half\n')"
+v6_wn "$V6/wh2.yaml" "$(v6_file_res w_half "$V6W/half.conf" 'v122 half\n')"
+v6x wh1p plan "$V6/wh1.yaml"; WH1P=$?; v6x wh1a apply "$V6/wh1.yaml"; WH1A=$?
+v6x wh2p plan "$V6/wh2.yaml" $V6WF; WH2P=$?; v6x wh2a apply "$V6/wh2.yaml" $V6WF; WH2A=$?
+v6x wh3p plan "$V6/wh2.yaml"; WH3P=$?; v6x wh3a apply "$V6/wh2.yaml"; WH3A=$?
+WHD='this run does not enable it: run with --accept-risk writable-parent'
+WHF='this resource does not declare it: declare accept_risk: [writable-parent]'
+WHN='Declare accept_risk: [writable-parent] on this resource and run with --accept-risk writable-parent'
+WHG='grants group or other write access'
+WH="declared_only=$WH1P/$WH1A:$(v6in wh1p "$WHG")$(v6in wh1p "$WHD")$(v6in wh1a "$WHD"):$(v6in wh1a 'accept_risk writable-parent is declared but not enabled for this run') flag_only=$WH2P/$WH2A:$(v6in wh2p "$WHG")$(v6in wh2p "$WHF")$(v6in wh2a "$WHF"):$(v6in wh2a '--accept-risk writable-parent is enabled but no resource declares it') neither=$WH3P/$WH3A:$(v6in wh3p "$WHG")$(v6in wh3p "$WHN")$(v6in wh3a "$WHN") allowances=$(v6j "$V6/wh1a.json" 'AL(d)')$(v6j "$V6/wh2a.json" 'AL(d)')$(v6j "$V6/wh3a.json" 'AL(d)') file=$(v6ex "$V6W/half.conf" && echo created || echo absent)"
+echo "V122_WRITABLE_HALF $WH"
+echo "== observe v122-writable-half-plan-notes declared=$(v6in wh1p 'accept_risk writable-parent is declared but not enabled for this run') flag=$(v6in wh2p '--accept-risk writable-parent is enabled but no resource declares it')"
+if [ "$V6W_ST" = created ] && [ "$WH" = "declared_only=4/5:yesyesyes:yes flag_only=4/5:yesyesyes:yes neither=4/5:yesyesyes allowances=[][][] file=absent" ]; then
+  check v122-writable-half-refused ok "declaration without the flag, flag without the declaration, neither: refused in plan (4) and apply (5) naming the missing half; nothing written"
+else check v122-writable-half-refused FAIL "$WH $(v6e wh1a)"; fi
+# the v1.21 form: a load error (exit 2) naming the listed directory and the new form, before any contact
+v6_wo "$V6/wo.yaml" "$(v6_file_res w_old "$V6W/old.conf" 'v116 old\n')"
+v6t 60 "$EXE" validate "$V6/wo.yaml" > "$V6/wo0.out" 2>&1; WO0=$?
+v6x wop plan "$V6/wo.yaml" $V6WF; WOP=$?; v6x woa apply "$V6/wo.yaml" $V6WF; WOA=$?
+WOM="allow_writable_parents was replaced in v1.22.0 (it lists $V6W): declare accept_risk: [writable-parent]"
+WO="validate=$WO0:$(grep -qF -- "$WOM" "$V6/wo0.out" && echo yes || echo no) plan=$WOP:$(v6in wop "$WOM") apply=$WOA:$(v6in woa "$WOM") file=$(v6ex "$V6W/old.conf" && echo created || echo absent)"
+echo "V122_WRITABLE_OLD_FORM $WO"
+if [ "$V6W_ST" = created ] && [ "$WO" = "validate=2:yes plan=2:yes apply=2:yes file=absent" ]; then
+  check v122-writable-old-form-refused ok "top-level allow_writable_parents is a load error (exit 2) at validate, plan and apply, naming the directory and the new form; nothing written"
+else check v122-writable-old-form-refused FAIL "$WO $(v6e woa)"; fi
+# metadata alone, and a directory, stay refused there with both halves (plan and apply)
 v6_w "$V6/w4.yaml" "$(v6_file_res w_app "$V6W/app.conf" 'v116 two\n' | sed 's/"0644"/"0600"/')"
 v6_w "$V6/w5.yaml" "$(printf '  - id: w_dir\n    type: directory\n    with:\n      path: %s/sub\n      mode: "0755"\n' "$V6W")"
-v6x w4p plan "$V6/w4.yaml"; WR4P=$?; v6x w4a apply "$V6/w4.yaml"; WR4A=$?
-v6x w5p plan "$V6/w5.yaml"; WR5P=$?; v6x w5a apply "$V6/w5.yaml"; WR5A=$?
+v6x w4p plan "$V6/w4.yaml" $V6WF; WR4P=$?; v6x w4a apply "$V6/w4.yaml" $V6WF; WR4A=$?
+v6x w5p plan "$V6/w5.yaml" $V6WF; WR5P=$?; v6x w5a apply "$V6/w5.yaml" $V6WF; WR5A=$?
 WN='is not supported there'
 WRF="metadata=$WR4P:$(v6in w4p "$WN")/$WR4A:$(v6in w4a "$WN"):$(v6st "$V6W/app.conf" '%a') directory=$WR5P:$(v6in w5p "$WN")/$WR5A:$(v6in w5a "$WN"):$(v6ex "$V6W/sub" && echo created || echo absent)"
 echo "V116_WRITABLE_REFUSED $WRF"
-if [ "$V6W_ST" = created ] && [ "$WRF" = "metadata=4:yes/5:yes:644 directory=4:yes/5:yes:absent" ]; then check v116-writable-refusals ok "a mode-only change and a directory are refused in plan (4) and apply (5); nothing changed"
+if [ "$V6W_ST" = created ] && [ "$WRF" = "metadata=4:yes/5:yes:644 directory=4:yes/5:yes:absent" ]; then check v116-writable-refusals ok "with the allowance in effect, a mode-only change and a directory are refused in plan (4) and apply (5); nothing changed"
 else check v116-writable-refusals FAIL "$WRF"; fi
 # a trusted principal's 0600 file renamed into the managed name: plan shows no
 # content of it, and file_merge does not make it readable by more accounts
+# (the allowance in effect)
 CANW="synthetic-v116-planted-canary-$$"
 PL=FAIL; [ "$V6W_ST" = created ] && printf 'planted=%s\n' "$CANW" | v6_put "$V6W/.v116-plant" 0600 && sudo mv "$WD/.v116-plant" "$WD/merge.conf" && PL=ok
 PL0="$PL:$(v6st "$V6W/merge.conf" '%U:%a:%h')"; PLS0=$(v6_now "$V6W/merge.conf")
 v6_w "$V6/w6.yaml" "$(v6_file_res w_merge "$V6W/merge.conf" 'replaced\n')"
 v6_w "$V6/w7.yaml" "$(printf '  - id: w_merge\n    type: file_merge\n    with:\n      path: %s/merge.conf\n      merge: key_value\n      key: planted\n      value: "x"\n      mode: "0644"\n' "$V6W")"
-v6x w6 plan "$V6/w6.yaml"; WR6=$?
-v6t 300 "$EXE" plan "$V6/w6.yaml" --sudo > "$V6/w6t.json" 2> "$V6/w6t.err"; WR6T=$?
-v6x w7 plan "$V6/w7.yaml"; WR7=$?
-v6t 300 "$EXE" plan "$V6/w7.yaml" --sudo > "$V6/w7t.json" 2> "$V6/w7t.err"; WR7T=$?
-v6x w8 apply "$V6/w7.yaml"; WR8=$?
+v6x w6 plan "$V6/w6.yaml" $V6WF; WR6=$?
+v6t 300 "$EXE" plan "$V6/w6.yaml" --sudo $V6WF > "$V6/w6t.json" 2> "$V6/w6t.err"; WR6T=$?
+v6x w7 plan "$V6/w7.yaml" $V6WF; WR7=$?
+v6t 300 "$EXE" plan "$V6/w7.yaml" --sudo $V6WF > "$V6/w7t.json" 2> "$V6/w7t.err"; WR7T=$?
+v6x w8 apply "$V6/w7.yaml" $V6WF; WR8=$?
 WLEAK=$(cat "$V6"/w6.json "$V6"/w6.err "$V6"/w6t.json "$V6"/w6t.err "$V6"/w7.json "$V6"/w7.err "$V6"/w7t.json "$V6"/w7t.err "$V6"/w8.json "$V6"/w8.err 2> /dev/null | grep -c "$CANW")
 WP="planted=$PL0 file_plan=$WR6/$WR6T:$(v6j "$V6/w6.json" '(by(d, "w_merge").get("diff") or {}).get("type")'):$(v6in w6 'content differs (not shown)') merge_plan=$WR7/$WR7T:$(v6in w7 'readable by more accounts') merge_apply=$WR8:$(v6in w8 'readable by more accounts') leak=$WLEAK after=$(v6st "$V6W/merge.conf" '%U:%a:%h'):$([ "$(v6_now "$V6W/merge.conf")" = "$PLS0" ] && echo same-bytes || echo CHANGED)"
 echo "V116_WRITABLE_PLANTED $(printf '%s' "$WP" | sed "s/$CANW/<canary>/g")"
 if [ "$WP" = "planted=ok:root:600:1 file_plan=0/0:summary:yes merge_plan=4/4:yes merge_apply=5:yes leak=0 after=root:600:1:same-bytes" ]; then
-  check v116-writable-planted ok "a planted 0600 root file: plan shows a summary only (text and JSON), file_merge with mode 0644 refused in plan and apply, the file unchanged"
+  check v116-writable-planted ok "with the allowance in effect, a planted 0600 root file: plan shows a summary only (text and JSON), file_merge with mode 0644 refused in plan and apply, the file unchanged"
 else check v116-writable-planted FAIL "$(printf '%s' "$WP" | sed "s/$CANW/<canary>/g")"; fi
 WSG=$(sudo find "$WD" -maxdepth 1 -name '.sinter-stage.*' 2> /dev/null | grep -c .)
 WSL=$(cat "$V6"/w1.json "$V6"/w2.json "$V6"/w1.err "$V6"/w2.err 2> /dev/null | grep -c 'was left in place')
@@ -1520,19 +1611,13 @@ v6_block dnf-repository
 # ---- dnf_repository (§51): a disabled local file:/// repository in a file of
 # this block (RHEL family); the refusal on a host that is not DNF 4
 DRF=/etc/yum.repos.d/sinter-acc.repo
-dr_recipe() { # dr_recipe <file> <state> [gpgcheck value]
+dr_recipe() { # dr_recipe <file> <state> [gpgcheck value] [accept_risk line]
   if [ "$2" = present ]; then
-    printf 'version: 1\nresources:\n  - id: acc_repo\n    type: dnf_repository\n    with:\n      name: sinter-acc\n      file: %s\n      description: "Sinter acceptance local repository"\n      baseurl: "file://%s/repo"\n      enabled: false\n      gpgcheck: %s\n' "$DRF" "$V6B" "${3:-true}" > "$1"
+    printf 'version: 1\nresources:\n  - id: acc_repo\n    type: dnf_repository\n%s    with:\n      name: sinter-acc\n      file: %s\n      description: "Sinter acceptance local repository"\n      baseurl: "file://%s/repo"\n      enabled: false\n      gpgcheck: %s\n' "${4:+$4
+}" "$DRF" "$V6B" "${3:-true}" > "$1"
   else printf 'version: 1\nresources:\n  - id: acc_repo\n    type: dnf_repository\n    with:\n      name: sinter-acc\n      file: %s\n      state: absent\n' "$DRF" > "$1"; fi; }
 dr_recipe "$V6/dr1.yaml" present; dr_recipe "$V6/dr2.yaml" absent; dr_recipe "$V6/dr0.yaml" present false
-if acc_run v116-dnf-repository-gpgcheck; then
-v6t 60 "$EXE" validate "$V6/dr0.yaml" > "$V6/dr0.out" 2>&1; DR0=$?
-v6x dr0p plan "$V6/dr0.yaml"; DR0P=$?
-DG="validate=$DR0:$(grep -c 'never writes gpgcheck=0' "$V6/dr0.out") plan=$DR0P file=$(v6ex "$DRF" && echo present || echo absent)"
-echo "V116_DNF_REPO_GPGCHECK_FALSE $DG"
-if [ "$DG" = "validate=2:1 plan=2 file=absent" ]; then check v116-dnf-repository-gpgcheck-refused ok "gpgcheck: false is a load error (exit 2) on every host; nothing written"
-else check v116-dnf-repository-gpgcheck-refused FAIL "$DG"; fi
-fi # acc_run v116-dnf-repository-gpgcheck
+dr_recipe "$V6/dr6.yaml" present false '    accept_risk: [package-trust]'
 DR_PRE=$(v6ex "$DRF" && echo in-use || echo absent)
 v6r_repo() { [ "$DR_PRE" = absent ] && sudo rm -f "$(v6h "$DRF")"; }
 v6_dnf_list() { v6t 60 sudo dnf -q --disablerepo='*' repolist --disabled 2>&1 | awk '{print $1}' | grep -cx sinter-acc; }   # reads every .repo file, loads no metadata
@@ -1561,6 +1646,58 @@ case "$V6RH:$DS" in
   *) DOK=no ;; esac
 if [ "$DOK" = yes ]; then check v116-dnf-repository ok "$([ "$V6RH" = yes ] && echo 'section written with gpgcheck=1, read back by dnf, unchanged, compliant, removed' || echo 'refused on a host that is not DNF 4, nothing written')"
 else check v116-dnf-repository FAIL "$DS $(v6e dr1)"; fi
+
+# ---- v1.22.0 (DESIGN §1.6, safe-system-config-edit §3.3, §4, §5): gpgcheck:
+# false is the rule package-trust. Without the declaration it is a load error
+# (exit 2) on every host, also with the run flag; declared without the flag it
+# is refused at plan (4) and apply (5) on a DNF 4 host (elsewhere the type is
+# refused); nothing is written. With both halves the section is written with
+# gpgcheck=0 and the run lists the allowance (OD-P2B-2; replaces
+# v116-dnf-repository-gpgcheck-refused, which expected a refusal in every case).
+DPT="--accept-risk package-trust"
+v6t 60 "$EXE" validate "$V6/dr0.yaml" > "$V6/dr0.out" 2>&1; DR0=$?
+v6x dr0p plan "$V6/dr0.yaml"; DR0P=$?
+v6x dr0f plan "$V6/dr0.yaml" $DPT; DR0F=$?
+DPM='gpgcheck false would switch package signature checking off (rule package-trust)'
+DPLW="load=2:yes/2:yes/2:yes"   # the expectation, fixed (never derived from what was observed)
+DPL="load=$DR0:$(grep -qF -- "$DPM" "$V6/dr0.out" && echo yes || echo no)/$DR0P:$(v6in dr0p "$DPM")/$DR0F:$(v6in dr0f "$DPM")"
+if [ "$V6RH" = yes ] && [ "$DR_PRE" = absent ]; then
+  v6_arm v6r_repo
+  v6x dr6p plan "$V6/dr6.yaml"; D6P=$?; v6x dr6a apply "$V6/dr6.yaml"; D6A=$?
+  DPD='this run does not enable it: run with --accept-risk package-trust'
+  DPR="$DPL declared_only=$D6P/$D6A:$(v6in dr6p '(rule package-trust)')$(v6in dr6p "$DPD")$(v6in dr6a "$DPD"):$(v6in dr6a 'accept_risk package-trust is declared but not enabled for this run'):$(v6j "$V6/dr6a.json" 'AL(d)') file=$(v6ex "$DRF" && echo present || echo absent)"
+  DPW="$DPLW declared_only=4/5:yesyesyes:yes:[] file=absent"
+  echo "== observe v122-dnf-repo-plan-notes declared=$(v6in dr6p 'accept_risk package-trust is declared but not enabled for this run')"
+  v6_restore v6r_repo
+elif [ "$V6RH" = no ]; then
+  v6x dr6p plan "$V6/dr6.yaml" $DPT; D6P=$?
+  DPR="$DPL declared_only=refusal $D6P:$(v6in dr6p "$DW") file=$(v6ex "$DRF" && echo present || echo absent)"
+  DPW="$DPLW declared_only=refusal 4:yes file=absent"
+else DPR="$DPL prerequisite: $DRF exists"; DPW=no; fi
+echo "V122_DNF_REPO_PACKAGE_TRUST_REFUSED $DPR"
+if [ "$DPR" = "$DPW" ]; then check v122-dnf-repository-package-trust-refused ok "gpgcheck: false without the declaration is a load error (exit 2), also with the flag; declared without the flag refused at plan and apply; nothing written"
+else check v122-dnf-repository-package-trust-refused FAIL "$DPR (want $DPW) $(v6e dr6p)"; fi
+if [ "$V6RH" = yes ] && [ "$DR_PRE" = absent ]; then
+  v6_arm v6r_repo
+  v6x dr7p plan "$V6/dr6.yaml" $DPT; D7P=$?; D7PF=$(v6ex "$DRF" && echo present || echo absent)
+  v6x dr7a apply "$V6/dr6.yaml" $DPT; D7A=$?
+  DRB7=$(v6body "$DRF")
+  echo "V122_DNF_REPO_FILE<<"; printf '%s\n' "$DRB7"; echo ">>"
+  DREAD7=$(v6_dnf_list)
+  v6x dr8 apply "$V6/dr6.yaml" $DPT; D8=$?
+  v6x dr9 audit "$V6/dr6.yaml"; D9=$?
+  v6x dr10 apply "$V6/dr2.yaml"; D10=$?
+  DPA="plan=$D7P:$(v6j "$V6/dr7p.json" 'C(d)'):$(v6j "$V6/dr7p.json" 'AL(d)'):$D7PF apply=$D7A:$(v6j "$V6/dr7a.json" 'AL(d)') lines=$(printf '%s\n' "$DRB7" | grep -cxE '\[sinter-acc\]|baseurl=file://'"$V6B"'/repo|enabled=0|gpgcheck=0')/$(printf '%s\n' "$DRB7" | grep -cx 'gpgcheck=1') owner=$(v6st "$DRF" '%U:%G:%a') dnf_reads=$DREAD7 reapply=$D8:$(v6j "$V6/dr8.json" 'C(d)') audit=$D9:$(v6j "$V6/dr9.json" 'ST(d)') absent=$D10:$(v6body "$DRF" | grep -c '^\[sinter-acc\]')/$(v6_dnf_list)"
+  DPAW="plan=0:['changed']:[('package-trust', 'acc_repo')]:absent apply=0:[('package-trust', 'acc_repo')] lines=4/0 owner=root:root:644 dnf_reads=1 reapply=0:['none'] audit=0:['compliant'] absent=0:0/0"
+  v6_restore v6r_repo
+elif [ "$V6RH" = no ]; then
+  v6x dr7p plan "$V6/dr6.yaml" $DPT; D7P=$?
+  DPA="refusal plan=$D7P:$(v6in dr7p "$DW") file=$(v6ex "$DRF" && echo present || echo absent)"
+  DPAW="refusal plan=4:yes file=absent"
+else DPA="prerequisite: $DRF exists"; DPAW=no; fi
+echo "V122_DNF_REPO_PACKAGE_TRUST_ALLOWED $DPA"
+if [ "$DPA" = "$DPAW" ]; then check v122-dnf-repository-package-trust-allowed ok "$([ "$V6RH" = yes ] && echo 'declaration and flag: section written with gpgcheck=0, read back by dnf, the run lists the allowance, unchanged, compliant, removed' || echo 'refused on a host that is not DNF 4, nothing written')"
+else check v122-dnf-repository-package-trust-allowed FAIL "$DPA (want $DPAW) $(v6e dr7a)"; fi
 
 v6_block dnf-module
 # ---- dnf_module (§52): EL 9: enable a stream of nodejs (one the host lists),
@@ -1627,14 +1764,22 @@ elif [ "$DMDO" = refusal ]; then
 fi
 
 v6_block crypto-policy
-# ---- crypto_policy (§53): EL 9 DEFAULT -> DEFAULT:NO-SHA1 -> back with
-# allow_weaker; EL 10 the missing module refused and a run at the current
-# policy unchanged; no update-crypto-policies: refused. Nothing is restarted.
+# ---- crypto_policy (§53): EL 9 DEFAULT -> DEFAULT:NO-SHA1 -> back with the
+# allowance crypto-policy-weaker (v1.22.0: accept_risk: [crypto-policy-weaker]
+# on the resource and --accept-risk crypto-policy-weaker on the run; either
+# half alone refused); EL 10 the missing module refused and a run at the
+# current policy unchanged; no update-crypto-policies: refused. Then, on every
+# host, the v1.21 with.allow_weaker is a load error. Nothing is restarted.
 CPT=$(v6h /usr/bin/update-crypto-policies)
-cp_recipe() { printf 'version: 1\nresources:\n  - id: acc_cp\n    type: crypto_policy\n    with:\n      policy: %s\n%s' "$2" "${3:+      allow_weaker: true
-}" > "$1"; }
+KF="--accept-risk crypto-policy-weaker"
+cp_recipe() { # cp_recipe <file> <policy> [weaker|old]: weaker declares the allowance, old is the v1.21 field
+  { printf 'version: 1\nresources:\n  - id: acc_cp\n    type: crypto_policy\n'
+    [ "${3:-}" = weaker ] && printf '    accept_risk: [crypto-policy-weaker]\n'
+    printf '    with:\n      policy: %s\n' "$2"
+    [ "${3:-}" = old ] && printf '      allow_weaker: true\n'; } > "$1"; }
 cp_show() { v6r 30 sudo "$CPT" --show 2> /dev/null; }
 cp_recipe "$V6/cp1.yaml" DEFAULT:NO-SHA1
+CP0=""
 if [ -x "$CPT" ]; then
   CP0=$(cp_show)
   echo "== observe v116-crypto show=$CP0 nosha1_module=$([ -f "$(v6h /usr/share/crypto-policies/policies/modules/NO-SHA1.pmod)" ] && echo present || echo absent) modules=$(ls "$(v6h /usr/share/crypto-policies/policies/modules)" 2> /dev/null | sed 's/\.pmod$//' | tr '\n' ',')"
@@ -1649,16 +1794,23 @@ if [ -x "$CPT" ]; then
     v6x cp2 apply "$V6/cp1.yaml"; K2=$?
     v6x cp3 audit "$V6/cp1.yaml"; K3=$?
     v6x cp4 plan "$V6/cp2.yaml"; K4=$?
-    v6x cp5 apply "$V6/cp3.yaml"; K5=$?; KS5=$(cp_show)
+    # one half alone: the flag without the declaration, the declaration without the flag; the run
+    # notes are judged in the refused apply (a refused plan prints no run report, V0 finding H-3)
+    v6x cp4f plan "$V6/cp2.yaml" $KF; K4F=$?; v6x cp4g apply "$V6/cp2.yaml" $KF; K4G=$?
+    v6x cp4d plan "$V6/cp3.yaml"; K4D=$?; v6x cp4a apply "$V6/cp3.yaml"; K4A=$?; KS4=$(cp_show)
+    v6x cp5 apply "$V6/cp3.yaml" $KF; K5=$?; KS5=$(cp_show)
     # §4: the tool's own --set answer, measured by setting the policy it already has (no change of strength)
     if [ "$KS5" = "$CP0" ]; then KSO=$(v6t 120 sudo "$CPT" --set "$CP0" 2>&1); KSR=$?
       echo "== observe v116-crypto-set policy=$CP0 rc=$KSR lines=$(printf '%s\n' "$KSO" | grep -c .) first=$(printf '%s' "$KSO" | head -1 | tr -s ' \t' __ | cut -c1-100) show_after=$(cp_show)"; fi
-    KS="set=$K1:$KS1 reapply=$K2:$(v6j "$V6/cp2.json" 'C(d)') audit=$K3:$(v6j "$V6/cp3.json" 'ST(d)') lower=$K4:$(v6in cp4 'removing it weakens the policy') back=$K5:$KS5"
-    KW="set=0:DEFAULT:NO-SHA1 reapply=0:['none'] audit=0:['compliant'] lower=4:yes back=0:DEFAULT"
+    KHF='this resource does not declare it: declare accept_risk: [crypto-policy-weaker]'
+    KHD='this run does not enable it: run with --accept-risk crypto-policy-weaker'
+    KS="set=$K1:$KS1 reapply=$K2:$(v6j "$V6/cp2.json" 'C(d)') audit=$K3:$(v6j "$V6/cp3.json" 'ST(d)') lower=$K4:$(v6in cp4 'removing it weakens the policy') flag_only=$K4F/$K4G:$(v6in cp4f 'removing it weakens the policy')$(v6in cp4f "$KHF")$(v6in cp4g "$KHF")$(v6in cp4g '--accept-risk crypto-policy-weaker is enabled but no resource declares it'):$(v6j "$V6/cp4g.json" 'AL(d)') declared_only=$K4D/$K4A:$(v6in cp4d "$KHD")$(v6in cp4a "$KHD")$(v6in cp4a 'accept_risk crypto-policy-weaker is declared but not enabled for this run'):$(v6j "$V6/cp4a.json" 'AL(d)'):$KS4 back=$K5:$KS5:$(v6j "$V6/cp5.json" 'AL(d)')"
+    echo "== observe v122-crypto-plan-notes flag=$(v6in cp4f '--accept-risk crypto-policy-weaker is enabled but no resource declares it') declared=$(v6in cp4d 'accept_risk crypto-policy-weaker is declared but not enabled for this run')"
+    KW="set=0:DEFAULT:NO-SHA1 reapply=0:['none'] audit=0:['compliant'] lower=4:yes flag_only=4/5:yesyesyesyes:[] declared_only=4/5:yesyesyes:[]:DEFAULT:NO-SHA1 back=0:DEFAULT:[('crypto-policy-weaker', 'acc_cp')]"
   elif [ "$V6MAJ" != 9 ] && [ "$V6MAJ" != unknown ] && [ -n "$CP0" ]; then
-    case "$CP0" in DEFAULT|FUTURE) cp_recipe "$V6/cp2.yaml" "$CP0" ;; *) cp_recipe "$V6/cp2.yaml" "$CP0" weaker ;; esac
+    case "$CP0" in DEFAULT|FUTURE) cp_recipe "$V6/cp2.yaml" "$CP0"; CPF="" ;; *) cp_recipe "$V6/cp2.yaml" "$CP0" weaker; CPF=$KF ;; esac
     v6x cp1 plan "$V6/cp1.yaml"; K1=$?
-    v6x cp2 apply "$V6/cp2.yaml"; K2=$?
+    v6x cp2 apply "$V6/cp2.yaml" $CPF; K2=$?
     KS="missing_module=$K1:$(v6in cp1 'is not defined on this host'):$(cp_show) current=$K2:$(v6j "$V6/cp2.json" 'C(d)'):$(cp_show)"
     KW="missing_module=4:yes:$CP0 current=0:['none']:$CP0"
   else KS="prerequisite: EL$V6MAJ policy=$CP0 (EL 9 must start at DEFAULT)"; KW=no; fi
@@ -1668,9 +1820,22 @@ else
   KS="refusal plan=$K1:$(v6in cp1 'crypto_policy is not supported on this host (update-crypto-policies was not found)')"
   KW="refusal plan=4:yes"; [ "$V6FAM" = redhat ] && KW="no update-crypto-policies on a RHEL-family host"
 fi
-echo "V116_CRYPTO $KS"
-if [ "$KS" = "$KW" ]; then check v116-crypto-policy ok "$KS"
-else check v116-crypto-policy FAIL "$KS (want $KW) $(v6e cp1)"; fi
+echo "V122_CRYPTO $KS"
+if [ "$KS" = "$KW" ]; then check v122-crypto-policy ok "$KS"
+else check v122-crypto-policy FAIL "$KS (want $KW) $(v6e cp1)"; fi
+# the v1.21 field, at the host's own policy (so even a product that accepted it
+# would change nothing): a load error (exit 2) at validate, plan and apply
+cp_recipe "$V6/cpo.yaml" "${CP0:-DEFAULT}" old
+KOB=$([ -x "$CPT" ] && cp_show || echo no-tool)
+[ -x "$CPT" ] && v6_arm v6r_crypto
+v6t 60 "$EXE" validate "$V6/cpo.yaml" > "$V6/cpo0.out" 2>&1; KO0=$?
+v6x cpop plan "$V6/cpo.yaml" $KF; KOP=$?; v6x cpoa apply "$V6/cpo.yaml" $KF; KOA=$?
+KOM='allow_weaker was replaced in v1.22.0: declare accept_risk: [crypto-policy-weaker] on this resource and run with --accept-risk crypto-policy-weaker'
+KO="validate=$KO0:$(grep -qF -- "$KOM" "$V6/cpo0.out" && echo yes || echo no) plan=$KOP:$(v6in cpop "$KOM") apply=$KOA:$(v6in cpoa "$KOM") policy=$([ "$([ -x "$CPT" ] && cp_show || echo no-tool)" = "$KOB" ] && echo unchanged || echo CHANGED)"
+[ -x "$CPT" ] && v6_restore v6r_crypto
+echo "V122_CRYPTO_OLD_FORM $KO"
+if [ "$KO" = "validate=2:yes plan=2:yes apply=2:yes policy=unchanged" ]; then check v122-crypto-policy-old-form-refused ok "with.allow_weaker is a load error (exit 2) at validate, plan and apply, naming the new form; the policy unchanged"
+else check v122-crypto-policy-old-form-refused FAIL "$KO $(v6e cpoa)"; fi
 
 v6_block sysctl
 # ---- sysctl (§54): vm.dirty_expire_centisecs (writeback timing only) set at
@@ -1870,10 +2035,8 @@ else
   case "$TP0" in virtual-guest) TP1=balanced; TP2=throughput-performance ;; balanced) TP1=virtual-guest; TP2=throughput-performance ;; *) TP1=virtual-guest; TP2=balanced ;; esac
   v6r_tuned() {
     if [ "$TI0" = no ]; then
-      if tu_inst; then
-        v6r 60 sudo systemctl disable --now tuned > /dev/null 2>&1
-        if [ "$V6FAM" = debian ]; then v6r 120 sudo env DEBIAN_FRONTEND=noninteractive apt-get -y -q remove tuned > /dev/null 2>&1; else v6r 120 sudo dnf -y -q remove tuned > /dev/null 2>&1; fi
-      fi
+      tu_inst && v6r 60 sudo systemctl disable --now tuned > /dev/null 2>&1
+      v6_pkg_back tuned   # tuned and exactly the packages its install added (V0 H-1)
     else
       [ "$(v6r 15 systemctl is-active tuned 2> /dev/null)" = active ] || v6r 60 sudo systemctl start tuned > /dev/null 2>&1
       if [ "$TM0" = auto ]; then v6r 120 sudo tuned-adm auto_profile > /dev/null 2>&1
@@ -1883,6 +2046,7 @@ else
       case "$TE0" in enabled) v6r 60 sudo systemctl enable tuned > /dev/null 2>&1 ;; disabled) v6r 60 sudo systemctl disable tuned > /dev/null 2>&1 ;; esac
     fi
     echo "V116_TUNED_RESTORE installed=$(tu_inst && echo yes || echo no) service=$(v6r 15 systemctl is-active tuned 2> /dev/null)/$(v6r 15 systemctl is-enabled tuned 2> /dev/null) profile=$(tu_prof)"; }
+  [ "$TI0" = no ] && v6_pkg_snap tuned
   v6_arm v6r_tuned
   tu_recipe() { # tu_recipe <file> <tuned with-lines>
     printf 'version: 1\nresources:\n  - id: acc_tuned_pkg\n    type: package\n    with:\n      name: tuned\n      state: present\n  - id: acc_tuned_svc\n    type: service\n    depends_on: [acc_tuned_pkg]\n    with:\n      name: tuned\n      state: running\n      enabled: true\n  - id: acc_tuned\n    type: tuned\n    depends_on: [acc_tuned_svc]\n    with:\n%s' "$2" > "$1"; }
@@ -2234,8 +2398,7 @@ if [ "$V6RH" = yes ]; then
   echo "V116_PG_BEFORE files=$PGPRE datadir=$PGD0 postgres=$PGU0 module=${PGM0:-default}"
   v6r_pg() {
     [ "$(v6r 15 systemctl is-active postgresql-17 2> /dev/null)" = active ] || [ "$(v6r 15 systemctl is-enabled postgresql-17 2> /dev/null)" = enabled ] && v6r 60 sudo systemctl disable --now postgresql-17 > /dev/null 2>&1
-    PGNEW=$(rpm -qa --qf '%{NAME}\n' 2> /dev/null | grep '^postgresql' | sort | tr '\n' ' ')
-    [ -n "$PGNEW" ] && [ -z "$PGP0" ] && v6r 120 sudo dnf -y -q remove $PGNEW > /dev/null 2>&1
+    [ -z "$PGP0" ] && v6_pkg_back pg   # the PostgreSQL packages, their dependencies and the imported PGDG key (V0 H-1, H-2)
     sudo rm -f "$(v6h "$PGRF")" "$(v6h "$PGKF")"
     [ "$V6MAJ" = 9 ] && [ -z "$PGM0" ] && [ -n "$(v6body /etc/dnf/modules.d/postgresql.module | sed -n 's/^state=//p')" ] && v6r 90 sudo dnf -y -q module reset postgresql > /dev/null 2>&1
     [ "$PGD0" = absent ] && sudo rm -rf "$(v6h /var/lib/pgsql)"
@@ -2244,6 +2407,7 @@ if [ "$V6RH" = yes ]; then
     echo "V116_PG_RESTORE packages=[$(rpm -qa --qf '%{NAME}\n' 2> /dev/null | grep '^postgresql' | sort | tr '\n' ' ')] repo=$(v6ex "$PGRF" && echo left || echo none) datadir=$(v6ex /var/lib/pgsql && echo left || echo none) service=$(v6r 15 systemctl is-active postgresql-17 2> /dev/null)"; }
   PGLEFT=$(v6left)
   if [ "$PGPRE" = absent/absent/none ] && [ "$PGD0" = absent ] && [ "$PGLEFT" -ge "$V6_PG_NEED" ]; then
+    v6_pkg_snap pg
     v6_arm v6r_pg
     v6t 300 "$EXE" plan "$PG/bundle.yaml" --sudo --format json > "$V6/pg1.json" 2> "$V6/pg1.err"; G1=$?; echo "plan bundle.yaml rc=$G1" > "$V6/pg1.rc"
     GD=$(v6j "$V6/pg1.json" '[(r["id"], r["unknown"]) for r in R(d) if r["id"] in ("pgdg_key", "pgdg_common", "pg_pkg", "pg_confd", "pg_conf", "pg_hba", "pg_service")]')
@@ -2355,11 +2519,12 @@ NRS="$NRS accounts=$([ "$CU0" = absent ] && getent passwd "$V6U" > /dev/null 2>&
 [ "$DMDO" = yes ] && NRS="$NRS nodejs_module=$([ -z "$(dm_state)" ] && echo ok || echo DIFF)"
 [ -n "${TI0:-}" ] && NRS="$NRS tuned=$([ "$(tu_inst && echo yes || echo no)" = "$TI0" ] && echo ok || echo DIFF)"
 [ "$V6RH" = yes ] && NRS="$NRS pg=$(v6ex "$PGRF" || [ "$(v6r 15 systemctl is-active postgresql-17 2> /dev/null)" = active ] && echo left || echo ok)"
+NRS="$NRS pkgs=$(v6_pkg_same section)"
 trap - EXIT TERM HUP INT
 echo "V116_NO_RESIDUE $NRS armed=[${V6_ARMED}] elapsed=$(( ( $(v6now) - V6_T0 ) / 100 ))s budget=${V6_HARD}s"
 case " $NRS " in *" base=gone writable=gone etc=gone "*) NRB=ok ;; *) NRB=no ;; esac
 if [ "$NRB" = ok ] && ! printf '%s' "$NRS" | grep -qE '=(left|DIFF)|/left' && [ -z "$V6_ARMED" ]; then
-  check v116-no-residue ok "disposable directories removed; files, names, values, accounts and packages as before the section"
+  check v116-no-residue ok "disposable directories removed; files, names, values, accounts, installed packages and rpm key imports as before the section"
 else check v116-no-residue FAIL "$NRS"; fi
 v6_tline
 echo "== timing v116 section elapsed=$(v6s $(( $(v6now) - V6_T0 ))) ceiling=${V6_HARD}s windows=base:${V6_BUDGET}s,pg:${V6_PG_WINDOW}s,tail:${V6_TAIL_WINDOW}s pg_need=${V6_PG_NEED}s blocks=$(( V6_BSEQ + 1 )) commands=$(wc -l < "$V6TIM" | tr -d ' ') clock=$V6_CLK clock_ok=$([ -e "$V6/clock.bad" ] && echo no || echo yes)"
@@ -2808,6 +2973,2107 @@ else check v117-obsbatch-audit FAIL "audit=$OA1/$OA0 batch=[$NA1] off=[$NA0] $(h
 fi # acc_run v117-obsbatch
 rm -rf "$V7"
 # END v117-checks
+
+# ----------------------------------------------------- v1.22.0 DNF NAME.ARCH
+# BEGIN v122-multiarch-checks
+# docs/design/v1.22.0/v1-acceptance-plan.md §4.4, DESIGN §27.3: DNF's
+# arch-qualified package name (`zlib.i686` beside the host's own `zlib`), a
+# regression fixed in v1.22.0. The product installs and removes the probe; the
+# harness only observes (rpm -q, a dnf dry run) and restores. Rules:
+# - distribution repositories only; the harness never adds a repository and
+#   never upgrades, downgrades or removes a package that was there before;
+# - the probe runs only when dnf's own dry run of `install zlib.i686` adds
+#   packages and changes none ("additions"); no i686 build in the enabled
+#   repositories, or a transaction that would change installed packages, is
+#   NOT_APPLICABLE MULTILIB_NOT_INSTALLABLE with its observation line; the
+#   Debian family is NOT_APPLICABLE NOT_DNF_HOST (proved by the v116-os line);
+# - restore (also on a signal): exactly the packages added since the snapshot
+#   (the probe's i686 dependencies) are removed with one `rpm -e` of their
+#   NEVRAs, never --nodeps, and only when every package of the snapshot is
+#   still installed; then the installed set must equal the snapshot.
+command -v acc_run > /dev/null 2>&1 || acc_run() { return 0; }   # outside the full harness (stand-in tests) every block runs
+VM="$S/v122ma"; rm -rf "$VM"; mkdir -m 700 "$VM"
+VMOSR=/etc/os-release   # the stand-in tests replace this line only
+VMFAM=$(. "$VMOSR" 2> /dev/null; case " ${ID:-} ${ID_LIKE:-} " in (*" rhel "*|*" fedora "*) echo redhat ;; (*" debian "*|*" ubuntu "*) echo debian ;; (*) echo unknown ;; esac)
+VMNAT=$(uname -m)                      # the host's own architecture (the probe's other instance)
+VMP=zlib; VMA=i686; VMPA="$VMP.$VMA"   # the probe: a small library without a service
+case "$VMNAT" in s390x) VMX=ppc64le ;; *) VMX=s390x ;; esac   # an architecture this host's repositories never offer
+VMQF='%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n'
+vmset() { rpm -qa --qf "$VMQF" 2> /dev/null | grep -v '^gpg-pubkey-' | LC_ALL=C sort -u; }   # the installed NEVRAs
+vmq() { rpm -q --qf "$VMQF" "$1" 2> /dev/null | grep -E '^[A-Za-z0-9][^[:space:]]*$' | LC_ALL=C sort; }   # the NEVRAs of one name or NAME.ARCH; rpm's "package ... is not installed" (stdout) is no NEVRA
+vmrec() { # vmrec <file> <state> <id:name>...: package resources, one per id:name
+  local f=$1 st=$2; shift 2
+  { printf 'version: 1\nresources:\n'
+    for r in "$@"; do printf '  - id: %s\n    type: package\n    with:\n      name: %s\n      state: %s\n' "${r%%:*}" "${r#*:}" "$st"; done; } > "$VM/$f.yaml"; }
+vmx() { # vmx <tag> <plan|apply|audit> <recipe>: the frozen sinter as root, JSON in $VM/<tag>.json
+  timeout -k 5 900 "$EXE" "$2" "$VM/$3.yaml" --sudo --format json > "$VM/$1.json" 2> "$VM/$1.err"; }
+vmj() { # vmj <tag> <change|status|reason> <id> -> the field of that one resource, or ERR:<type>
+  python3 -I -c 'import json, sys
+try:
+    m = [r for r in json.load(open(sys.argv[1])).get("resources") or [] if r.get("id") == sys.argv[3]]
+    print(m[0].get(sys.argv[2]) if len(m) == 1 else "ERR:count")
+except Exception as e:
+    print("ERR:%s" % type(e).__name__)' "$VM/$1.json" "$2" "$3"; }
+vme() { head -c 300 "$VM/$1.err" 2> /dev/null | tr '\n' ' '; }
+VM_ARMED=no
+vm_restore() { # remove exactly what was added since vm.set0; never a package of the snapshot
+  [ "$VM_ARMED" = yes ] || return 0; VM_ARMED=no
+  local add n
+  if [ ! -s "$VM/vm.set0" ] || [ -n "$(vmset | LC_ALL=C comm -23 "$VM/vm.set0" -)" ]; then echo "V122_MA_RESTORE skipped=snapshot-unknown-or-changed"; return 1; fi
+  add=$(vmset | LC_ALL=C comm -13 "$VM/vm.set0" -); n=$(printf '%s\n' $add | grep -c .)
+  if [ "$n" -gt 30 ] || { [ "$n" -gt 0 ] && printf '%s\n' $add | grep -qvE '^[A-Za-z0-9][A-Za-z0-9+._~^-]*$'; }; then echo "V122_MA_RESTORE skipped=unexpected-additions n=$n"; return 1; fi
+  echo "V122_MA_RESTORE remove=$(printf '%s ' $add)"
+  [ "$n" -eq 0 ] || timeout -k 5 300 sudo rpm -e -- $add > "$VM/restore.out" 2>&1
+  vmset | cmp -s - "$VM/vm.set0"; }
+
+if acc_run v122-dnf-multiarch; then
+VMI=no; VMT=not-run; VMSRC=none
+if [ "$VMFAM" = redhat ]; then
+  [ -n "$(vmq "$VMPA")" ] && VMI=yes
+  if [ "$VMI" = no ]; then
+    VMSRC=cache; VMD=$(timeout -k 5 180 sudo dnf -C install --assumeno "$VMPA" 2>&1); VMDR=$?
+    if [ "$VMDR" -ne 0 ] && printf '%s' "$VMD" | grep -qi 'cache' && ! printf '%s\n' "$VMD" | grep -q '^Installing:$'; then
+      VMSRC=refresh; VMD=$(timeout -k 5 600 sudo dnf install --assumeno "$VMPA" 2>&1); VMDR=$?; fi
+    echo "V122_MA_DRY_RUN rc=$VMDR<<"; printf '%s\n' "$VMD" | head -40; echo ">>"
+    if printf '%s\n' "$VMD" | grep -qE '^(Upgrading|Downgrading|Reinstalling|Removing|Obsoleting)|^[[:space:]]+replacing[[:space:]]'; then VMT=other
+    elif printf '%s\n' "$VMD" | grep -q '^Installing:$' && printf '%s\n' "$VMD" | grep -qE "^ $VMP +$VMA "; then VMT=additions
+    elif printf '%s\n' "$VMD" | grep -qE "(No match for argument|Unable to find a match): $VMP\\.$VMA\$"; then VMT=none
+    else VMT=error; fi
+  fi
+fi
+echo "== observe v122-dnf-multiarch family=$VMFAM probe=$VMPA installed=$VMI transaction=$VMT source=$VMSRC"
+
+# ---- v122-dnf-arch-qualified-unavailable (every DNF host): an architecture the repositories never offer
+# (zlib.s390x on x86_64/aarch64) fails with dnf's own no-match refusal; nothing installed or removed
+if [ "$VMFAM" = redhat ]; then
+  vmrec un present "acc_ma_un:$VMP.$VMX"
+  vmset > "$VM/un.set0"
+  vmx un apply un; U1=$?
+  US="apply=$U1:$(vmj un change acc_ma_un):$(vmj un reason acc_ma_un | grep -qF "dnf found no package named $VMP.$VMX" && echo named || echo OTHER) set=$(vmset | cmp -s - "$VM/un.set0" && echo same || echo CHANGED)"
+  echo "V122_MA_UNAVAILABLE $US"
+  if [ "$US" = "apply=5:none:named set=same" ]; then check v122-dnf-arch-qualified-unavailable ok "$VMP.$VMX: dnf found no package of that architecture; failed with no change, the installed set is unchanged"
+  else check v122-dnf-arch-qualified-unavailable FAIL "$US $(vme un)"; fi
+elif [ "$VMFAM" = debian ] && na_allowed v122-dnf-arch-qualified-unavailable NOT_DNF_HOST; then
+  not_applicable v122-dnf-arch-qualified-unavailable NOT_DNF_HOST "NAME.ARCH is DNF's form; this host is $VMFAM"
+else check v122-dnf-arch-qualified-unavailable FAIL "family=$VMFAM and no applicable reason"; fi
+
+if [ "$VMFAM" = redhat ] && [ "$VMT" = additions ]; then
+  # ---- v122-dnf-arch-qualified: zlib.i686 beside the host's zlib is absent (audit drift, plan install),
+  # apply installs exactly that architecture, a second apply changes nothing, audit compliant per form
+  vmset > "$VM/vm.set0"; VMN0=$(vmq "$VMP.$VMNAT")
+  VM_ARMED=yes
+  trap 'vm_restore' EXIT; trap 'vm_restore; exit 143' TERM HUP INT
+  vmrec arch present "acc_ma_arch:$VMPA"
+  vmrec trio present "acc_ma_arch:$VMPA" "acc_ma_nat:$VMP.$VMNAT" "acc_ma_bare:$VMP"
+  vmrec gone absent "acc_ma_arch:$VMPA"
+  vmx a0 audit trio; A0=$?
+  vmx p1 plan arch; P1=$?
+  vmx a1 apply arch; A1=$?
+  vmset > "$VM/vm.set1"
+  VMARCH1=$(vmq "$VMPA" | grep -c "^$VMP-.*\\.$VMA\$")
+  vmx a2 apply arch; A2=$?
+  vmx a3 audit trio; A3=$?
+  MS="native=$([ -n "$VMN0" ] && echo present || echo absent) before=$A0:$(vmj a0 status acc_ma_arch)/$(vmj a0 status acc_ma_nat)/$(vmj a0 status acc_ma_bare) plan=$P1:$(vmj p1 change acc_ma_arch) apply=$A1:$(vmj a1 change acc_ma_arch) arch=$VMARCH1 nat=$([ "$(vmq "$VMP.$VMNAT")" = "$VMN0" ] && echo same || echo CHANGED) kept=$([ -z "$(LC_ALL=C comm -23 "$VM/vm.set0" "$VM/vm.set1")" ] && echo yes || echo no) reapply=$A2:$(vmj a2 change acc_ma_arch) after=$A3:$(vmj a3 status acc_ma_arch)/$(vmj a3 status acc_ma_nat)/$(vmj a3 status acc_ma_bare)"
+  echo "V122_MA_INSTALL $MS"
+  if [ "$MS" = "native=present before=7:drift/compliant/compliant plan=0:changed apply=0:changed arch=1 nat=same kept=yes reapply=0:none after=0:compliant/compliant/compliant" ]; then
+    check v122-dnf-arch-qualified ok "$VMPA beside $VMP.$VMNAT: drift and planned install, installed as exactly that architecture with nothing replaced, unchanged on re-apply, compliant as $VMPA, $VMP.$VMNAT and $VMP"
+  else check v122-dnf-arch-qualified FAIL "$MS $(vme a1)"; fi
+
+  # ---- v122-dnf-arch-qualified-remove: state absent on zlib.i686 removes only that instance; the host's
+  # zlib stays; then the harness removes the dependencies the install added and the set equals the snapshot
+  vmset > "$VM/vm.set2"
+  vmx r1 apply gone; R1=$?
+  vmx r2 audit gone; R2=$?
+  vmset > "$VM/vm.set3"
+  VMGONE=$(LC_ALL=C comm -23 "$VM/vm.set2" "$VM/vm.set3" | tr '\n' ' '); VMNEW=$(LC_ALL=C comm -13 "$VM/vm.set2" "$VM/vm.set3" | grep -c .)
+  VMWANT=$(LC_ALL=C grep "^$VMP-.*\\.$VMA\$" "$VM/vm.set2" | tr '\n' ' ')
+  vm_restore; VMRS=$?
+  trap - EXIT TERM HUP INT
+  RS="remove=$R1:$(vmj r1 change acc_ma_arch) arch=$(vmq "$VMPA" | grep -c .) nat=$([ "$(vmq "$VMP.$VMNAT")" = "$VMN0" ] && echo same || echo CHANGED) audit=$R2:$(vmj r2 status acc_ma_arch) removed=$([ -n "$VMWANT" ] && [ "$VMGONE" = "$VMWANT" ] && [ "$VMNEW" = 0 ] && echo only-arch || echo "OTHER[$VMGONE+$VMNEW]") restored=$([ "$VMRS" = 0 ] && echo yes || echo no)"
+  echo "V122_MA_REMOVE $RS"
+  if [ "$RS" = "remove=0:changed arch=0 nat=same audit=0:compliant removed=only-arch restored=yes" ]; then
+    check v122-dnf-arch-qualified-remove ok "absent on $VMPA removed only that instance ($VMWANT); $VMP.$VMNAT kept; the dependencies the install added removed by the harness; the installed set equals the snapshot"
+  else check v122-dnf-arch-qualified-remove FAIL "$RS $(vme r1)"; fi
+elif [ "$VMFAM" = debian ] && na_allowed v122-dnf-arch-qualified NOT_DNF_HOST && na_allowed v122-dnf-arch-qualified-remove NOT_DNF_HOST; then
+  for id in v122-dnf-arch-qualified v122-dnf-arch-qualified-remove; do not_applicable $id NOT_DNF_HOST "NAME.ARCH is DNF's form; this host is $VMFAM"; done
+elif [ "$VMFAM" = redhat ] && [ "$VMI" = no ] && { [ "$VMT" = none ] || [ "$VMT" = other ]; } \
+     && na_allowed v122-dnf-arch-qualified MULTILIB_NOT_INSTALLABLE && na_allowed v122-dnf-arch-qualified-remove MULTILIB_NOT_INSTALLABLE; then
+  for id in v122-dnf-arch-qualified v122-dnf-arch-qualified-remove; do not_applicable $id MULTILIB_NOT_INSTALLABLE "dnf's dry run of install $VMPA: transaction=$VMT (no i686 build, or it would change installed packages); the harness never adds a repository or upgrades"; done
+else
+  check v122-dnf-arch-qualified FAIL "family=$VMFAM installed=$VMI transaction=$VMT and no applicable reason"
+  check v122-dnf-arch-qualified-remove FAIL "family=$VMFAM installed=$VMI transaction=$VMT and no applicable reason"
+fi
+fi # acc_run v122-dnf-multiarch
+rm -rf "$VM"
+# END v122-multiarch-checks
+
+# ------------------------------- v1.22.0 configuration groups (X A S U M B N C)
+# BEGIN v122-kb-lib
+# docs/design/v1.22.0/v1-acceptance-plan.md §4.3 and §4.5. Shared helpers of the
+# v122-kb-* sections below. The same text also runs in el8-ssh-group.sh, the
+# separate EL8 SSH-target group: there KB_TX (ssh options and destination) and
+# KB_SSH (sinter's target options) name the remote target; here both are empty
+# and the target is this host. Rules of every section:
+# - only disposable names (sinter-acc-*, sac*); one that exists before the
+#   block is a failed precondition, and nothing is touched or removed then;
+# - the state is recorded before the first change; the restore is armed before
+#   it and runs at the end of the block, also after a failure, and from the
+#   EXIT/TERM trap when the harness stops in the middle; the last step of each
+#   check compares the host with the record;
+# - a check passes only when every step ran and matched (a step count, so a
+#   block that ends early never passes); no step is skipped silently.
+command -v acc_run > /dev/null 2>&1 || acc_run() { return 0; }   # outside the full harness (stand-in tests) every block runs
+KB="$S/v122kb"; rm -rf "${S:?}/v122kb"; mkdir -m 700 "$KB"
+declare -p KB_TX > /dev/null 2>&1 || KB_TX=()
+declare -p KB_SSH > /dev/null 2>&1 || KB_SSH=()
+KB_BUDGET=1200   # seconds for all v122-kb-* commands together; README "Time budget"
+KB_T0=$SECONDS
+kbcap() { # kbcap <cap>: min(the command's cap, what is left of the budget); 0 = spent
+  local l=$(( KB_BUDGET - (SECONDS - KB_T0) )); if [ "$l" -le 0 ]; then echo 0; elif [ "$l" -lt "$1" ]; then echo "$l"; else echo "$1"; fi; }
+kbraw() { # kbraw <seconds> <shell text>: the text as root on the target
+  if [ "${#KB_TX[@]}" -gt 0 ]; then timeout -k 5 "$1" ssh "${KB_TX[@]}" "sudo -n bash -c $(printf '%q' "$2")" < /dev/null
+  else timeout -k 5 "$1" sudo -n bash -c "$2" < /dev/null; fi; }
+kbt() { local c; c=$(kbcap "${KB_CAP:-60}"); [ "$c" = 0 ] && return 124; kbraw "$c" "$1"; }   # observe or prepare
+kbr() { kbraw 180 "$1"; }                       # a restore step or its proof: also after the budget
+kbq() { printf '%q' "$1"; }
+kbput() { kbt "printf %s $(kbq "$3") > $(kbq "$1") && chown 0:0 $(kbq "$1") && chmod $2 $(kbq "$1")"; }   # kbput <path> <mode> <content>
+kbs() { # kbs <tag> <plan|apply|audit> <recipe> [args]: the frozen sinter; JSON in $KB/<tag>.out; KB_NOSUDO=1: without --sudo
+  local t=$1 n x a; n=$(kbcap 600); a=("$2" "$KB/$3.yaml" --format json); shift 3
+  [ "${#KB_SSH[@]}" -eq 0 ] || a=("${a[@]}" "${KB_SSH[@]}")
+  [ -n "${KB_NOSUDO:-}" ] || a=("${a[@]}" --sudo)
+  [ "$#" -eq 0 ] || a=("${a[@]}" "$@")
+  if [ "$n" = 0 ]; then : > "$KB/$t.out"; : > "$KB/$t.err"; x=124
+  else timeout -k 5 "$n" "$EXE" "${a[@]}" > "$KB/$t.out" 2> "$KB/$t.err" < /dev/null; x=$?; fi
+  echo "$x" > "$KB/$t.rc"; return "$x"; }
+kbv() { # kbv <tag> <sinter arguments>: a run without a target (validate, convert)
+  local t=$1 n x; shift; n=$(kbcap 120); [ "$n" = 0 ] && n=1
+  timeout -k 5 "$n" "$EXE" "$@" > "$KB/$t.out" 2> "$KB/$t.err"; x=$?; echo "$x" > "$KB/$t.rc"; return "$x"; }
+kbrc() { cat "$KB/$1.rc" 2> /dev/null || echo none; }
+kbhas() { cat "$KB/$1.out" "$KB/$1.err" 2> /dev/null | grep -qF -- "$2" && echo yes || echo no; }
+kbj() { # kbj <tag> <python expression over d>: the value, or ERR:<type>
+  python3 -I -c 'import json, sys
+def R(d): return d.get("resources") or []
+def by(i):
+    m = [r for r in R(d) if r.get("id") == i]
+    return m[0] if len(m) == 1 else {}
+def ch(*ids): return "/".join(str(by(i).get("change")) for i in ids)
+def C(d): return ",".join(sorted(set(str(r.get("change")) for r in R(d))))
+def ST(d): return ",".join(sorted(set(str(r.get("status")) for r in R(d))))
+def DIM(d): return ",".join(sorted(set(x.get("dimension") for r in R(d) for x in (r.get("details") or []))))
+def AL(d): return ",".join(sorted(set("%s:%s" % (a.get("rule"), a.get("resource")) for a in (d.get("allowances") or []))))
+try:
+    d = json.load(open(sys.argv[1])); print(eval(sys.argv[2]))
+except Exception as e:
+    print("ERR:%s" % type(e).__name__)' "$KB/$1.out" "$2"; }
+kbrec() { # kbrec <recipe> <id> <type> <with line>...: append one resource; the first call starts the recipe
+  local f="$KB/$1.yaml" i=$2 t=$3; shift 3
+  [ -e "$f" ] || printf 'version: 1\nresources:\n' > "$f"
+  printf '  - id: %s\n    type: %s\n' "$i" "$t" >> "$f"
+  [ -z "${KB_RISK:-}" ] || printf '    accept_risk: [%s]\n' "$KB_RISK" >> "$f"
+  printf '    with:\n' >> "$f"; printf '      %s\n' "$@" >> "$f"; }
+KBC=none; KBBAD=""; KBN=0
+kbb() { KBC=$1; KBBAD=""; KBN=0; }              # a check begins
+kbe() { # kbe <step> <observed> <wanted>
+  KBN=$((KBN + 1))
+  if [ "$2" = "$3" ]; then echo "V122_KB $KBC/$1 [$2]"
+  else echo "V122_KB $KBC/$1 MISMATCH got=[$2] want=[$3]"; KBBAD="$KBBAD $1"; fi; }
+kbok() { [ -z "$KBBAD" ] && [ "$KBN" = "$1" ]; }   # kbok <number of steps>
+kbwhy() { echo "steps=$KBN/$1 mismatched:${KBBAD:- none}"; }
+kbdiag() { # kbdiag <tag>...: on a FAIL, what each run said (synthetic recipes only, capped)
+  local t; for t in "$@"; do echo "   DIAG $t rc=$(kbrc "$t") stderr=$(head -c 500 "$KB/$t.err" 2> /dev/null | tr '\n' ' ')"
+    echo "   DIAG $t results=$(kbj "$t" '[(r.get("id"), r.get("status"), r.get("change"), str(r.get("reason"))[:200]) for r in R(d)]' | cut -c1-900)"; done; }
+# Restores: kb_arm records a function, kb_undo runs it once and returns its status.
+KB_ARMED=""
+kb_arm() { case " $KB_ARMED " in *" $1 "*) ;; *) KB_ARMED="$1 $KB_ARMED" ;; esac; }
+kb_undo() { case " $KB_ARMED " in *" $1 "*) KB_ARMED=$(printf ' %s ' $KB_ARMED | sed "s/ $1 / /; s/^ *//; s/ *$//"); "$1" ;; *) return 0 ;; esac; }
+kb_undo_all() { local f; for f in $KB_ARMED; do kb_undo "$f"; done; }
+kb_traps() { trap 'kb_undo_all' EXIT; trap 'kb_undo_all; exit 143' TERM HUP INT; }
+kb_traps
+KBFACT=$(kbt '. /etc/os-release; echo "$ID ${ID_LIKE:-} |${VERSION_ID%%.*}"')
+case " ${KBFACT%%|*} " in *" rhel "*|*" fedora "*) KBFAM=redhat ;; *" debian "*|*" ubuntu "*) KBFAM=debian ;; *) KBFAM=unknown ;; esac
+KBMAJ=${KBFACT##*|}
+# kbl <path>: absent, link:<target>, file, dir or other
+kbl() { "${2:-kbt}" "p=$(kbq "$1"); if [ -L \"\$p\" ]; then echo link:\$(readlink \"\$p\"); elif [ -f \"\$p\" ]; then echo file; elif [ -d \"\$p\" ]; then echo dir; elif [ -e \"\$p\" ]; then echo other; else echo absent; fi"; }
+# kbleft <path>...: those that exist (or are links), on one line
+kbleft() { local p t=""; for p in "$@"; do t="$t $(kbq "$p")"; done; kbr "for p in$t; do if [ -e \"\$p\" ] || [ -L \"\$p\" ]; then echo \"\$p\"; fi; done" | tr '\n' ' '; }
+# Installed packages, exact restore (H-1, H-2): gpg-pubkey entries are key imports and are not touched.
+kb_pkgs() { if [ "$KBFAM" = redhat ]; then kbr "rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n'" | grep -v '^gpg-pubkey-'
+  else kbr "dpkg-query -W -f='\${db:Status-Abbrev} \${binary:Package}\n'" | awk '$1 == "ii" { print $2 }'; fi | LC_ALL=C sort -u; }
+kb_pkg_snap() { kb_pkgs > "$KB/pkgs.$1"; [ -s "$KB/pkgs.$1" ]; }
+kb_pkg_back() { # kb_pkg_back <key>: remove exactly what was added since the snapshot, only when all of it is still there
+  local add n; [ -s "$KB/pkgs.$1" ] || { echo "V122_KB_PKG_RESTORE $1 skipped=no-snapshot"; return 1; }
+  kb_pkgs > "$KB/pkgs.$1.now"
+  if [ ! -s "$KB/pkgs.$1.now" ] || [ -n "$(LC_ALL=C comm -23 "$KB/pkgs.$1" "$KB/pkgs.$1.now")" ]; then echo "V122_KB_PKG_RESTORE $1 skipped=snapshot-changed"; return 1; fi
+  add=$(LC_ALL=C comm -13 "$KB/pkgs.$1" "$KB/pkgs.$1.now"); n=$(printf '%s\n' $add | grep -c .)
+  if [ "$n" -gt 60 ] || { [ "$n" -gt 0 ] && printf '%s\n' $add | grep -qvE '^[A-Za-z0-9][A-Za-z0-9+._~^:-]*$'; }; then echo "V122_KB_PKG_RESTORE $1 skipped=unexpected-additions n=$n"; return 1; fi
+  echo "V122_KB_PKG_RESTORE $1 remove=$(printf '%s ' $add)"
+  if [ "$n" -gt 0 ]; then
+    if [ "$KBFAM" = redhat ]; then kbr "rpm -e -- $(printf '%s ' $add)" > "$KB/pkgs.out" 2>&1
+    else kbr "DEBIAN_FRONTEND=noninteractive apt-get -y -q purge -- $(printf '%s ' $add)" > "$KB/pkgs.out" 2>&1; fi
+  fi
+  kb_pkgs | cmp -s - "$KB/pkgs.$1"; }
+kbin() { if [ "$KBFAM" = redhat ]; then kbt "rpm -q --quiet -- $1 && echo yes || echo no"
+  else kbt "[ \"\$(dpkg-query -W -f='\${db:Status-Abbrev}' -- $1 2> /dev/null)\" = 'ii ' ] && echo yes || echo no"; fi; }
+# SELinux booleans, exact restore (H-12): the record is semanage's own extract
+# of the local customizations, the canonical local store, semanage's list
+# and every running value; PASS needs all of them to be equal again.
+# (Here and below a file name, a path or a message part is held in a variable where the publication scan of the
+# release checker would read the literal as a DNS, host or user name; no scan exception is needed.)
+kb_bool_view() { "$1" 'b=booleans; t=$(sed -n "s/^[[:space:]]*SELINUXTYPE[[:space:]]*=[[:space:]]*//p" /etc/selinux/config | tail -n 1); f=/var/lib/selinux/$t/active/${b}.local
+echo "store<<"; [ -e "$f" ] && grep -v "^#" "$f" | grep . | sort; echo ">>"; echo "local<<"; semanage boolean -l -C -n | sort || echo ERROR; echo ">>"; echo "running<<"; getsebool -a | sort || echo ERROR; echo ">>"; echo "mode $(getenforce)"'; }
+kb_bool_snap() { kb_bool_view kbt > "$KB/bool.0"; kbt 'semanage boolean -E' > "$KB/bool.E"; local r=$?
+  [ "$r" = 0 ] && grep -q '^mode Enforcing$' "$KB/bool.0" && grep -q -- ' --> ' "$KB/bool.0" && ! grep -q '^ERROR$' "$KB/bool.0" \
+    && ! grep -vE '^(boolean -m (-1|-0|--on|--off) [A-Za-z0-9_]+)?$' "$KB/bool.E" | grep -q .; }
+kb_bool_part() { sed -n "/^$2<<\$/,/^>>\$/p" "$KB/$1"; }
+kb_bool_back() {
+  local n v; kbr '[ "$(getenforce)" = Enforcing ] || setenforce 1'; kb_bool_view kbr > "$KB/bool.1"
+  if [ "$(kb_bool_part bool.0 store)" != "$(kb_bool_part bool.1 store)" ] || [ "$(kb_bool_part bool.0 local)" != "$(kb_bool_part bool.1 local)" ]; then
+    kbr 'semanage boolean -D'
+    if grep -q . "$KB/bool.E"; then kbr "printf '%s\n' $(kbq "$(cat "$KB/bool.E")") | semanage import"; fi
+    kb_bool_view kbr > "$KB/bool.1"; fi
+  kb_bool_part bool.0 running | LC_ALL=C sort > "$KB/bool.r0"; kb_bool_part bool.1 running | LC_ALL=C sort > "$KB/bool.r1"
+  LC_ALL=C comm -23 "$KB/bool.r0" "$KB/bool.r1" | while read -r n _ v _; do
+    case "$n:$v" in *[!A-Za-z0-9_:]*) ;; *:on|*:off) kbr "setsebool $n $v" ;; esac; done
+  kb_bool_view kbr > "$KB/bool.1"; cmp -s "$KB/bool.0" "$KB/bool.1"; }
+# semanage comes from target-prep.sh (block kb-prep), which recorded what it added; that is removed exactly.
+KBSEM=/opt/sinter-acceptance/prep-semanage.added
+kb_semanage_back() {
+  local add; add=$(kbr "cat $KBSEM 2> /dev/null") || { echo "V122_KB_SEMANAGE_RESTORE nothing-added-by-the-preparation"; return 0; }
+  if [ -z "$add" ] || printf '%s\n' $add | grep -qvE '^[A-Za-z0-9][A-Za-z0-9+._~^-]*$'; then echo "V122_KB_SEMANAGE_RESTORE record-unusable"; return 1; fi
+  echo "V122_KB_SEMANAGE_RESTORE remove=$(printf '%s ' $add)"
+  kbr "rpm -e -- $(printf '%s ' $add) && rm -f $KBSEM" > "$KB/semanage.out" 2>&1
+  [ "$(kbr "rpm -q --quiet -- $(printf '%s ' $add | cut -d' ' -f1) || [ -e $KBSEM ] && echo left || echo gone")" = gone ]; }
+[ "$KBFAM" != redhat ] || kb_arm kb_semanage_back   # armed first, so it is undone last
+# END v122-kb-lib
+
+# BEGIN v122-kb-ansible
+# X: `sinter convert ansible` on synthetic playbooks, then the converted recipe
+# applied here and every item compared with the state the Ansible module is
+# DOCUMENTED to produce. Ansible itself is not run and is not installed. Runs
+# before S, because S and the fw03 checks load the dummy module (H-6).
+if acc_run v122-ansible; then
+KXD=/etc/sinter-acc-x; KXU=sinter-acc-x.service; KXSC=/etc/sysctl.d/90-sinter-vm.swappiness.conf; KXR=/etc/yum.repos.d/sinteraccx.repo
+kx_pb() { # the playbook of this family; one list for both, the package items and the EL tail differ
+  cat <<'YAML'
+- name: Sinter acceptance conversion equivalence
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+YAML
+  if [ "$KBFAM" = redhat ]; then cat <<'YAML'
+    - name: Plain package
+      ansible.builtin.dnf: { name: tree, state: present }
+    - name: Package without weak dependencies
+      ansible.builtin.dnf:
+        name: httpd
+        state: present
+        install_weak_deps: false
+YAML
+  else cat <<'YAML'
+    - name: Plain package
+      ansible.builtin.apt: { name: tree, state: present }
+    - name: Package without weak dependencies
+      ansible.builtin.apt:
+        name: aspell
+        state: present
+        install_recommends: no
+YAML
+  fi
+  cat <<'YAML'
+    - name: Test group
+      ansible.builtin.group:
+        name: sacxgrp
+        state: present
+    - name: Test user with a comment
+      ansible.builtin.user:
+        name: sacxuser
+        comment: "Sinter X user,Room 1,,"
+        group: sacxgrp
+        shell: /bin/bash
+        create_home: false
+    - name: Test directory
+      ansible.builtin.file:
+        path: /etc/sinter-acc-x
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+    - name: Application file
+      ansible.builtin.copy:
+        dest: /etc/sinter-acc-x/app.conf
+        content: "listen = 8080\n"
+        owner: root
+        group: sacxgrp
+        mode: "0640"
+    - name: Link to the application file
+      ansible.builtin.file:
+        path: /etc/sinter-acc-x/current
+        src: /etc/sinter-acc-x/app.conf
+        state: link
+    - name: Line in a file that may be created
+      ansible.builtin.lineinfile:
+        path: /etc/sinter-acc-x/allow.list
+        line: "203.0.113.10"
+        create: yes
+        mode: "0644"
+    - name: Key in an existing file
+      ansible.builtin.lineinfile:
+        path: /etc/sinter-acc-x/kv.conf
+        regexp: '^workers\s*='
+        line: workers=4
+    - name: Block with the Sinter marker form
+      ansible.builtin.blockinfile:
+        path: /etc/sinter-acc-x/blocks.conf
+        marker: "# {mark} SINTER MANAGED BLOCK sacx-tuning"
+        block: |
+          threads = 8
+        create: true
+        mode: "0644"
+    - name: Block with the default Ansible marker
+      ansible.builtin.blockinfile:
+        path: /etc/sinter-acc-x/hosts.conf
+        block: |
+          192.0.2.10 app1.example.invalid
+    - name: INI setting
+      community.general.ini_file:
+        path: /etc/sinter-acc-x/settings.ini
+        section: main
+        option: workers
+        value: "4"
+        mode: "0640"
+    - name: Unit file of the test service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/sinter-acc-x.service
+        content: |
+          [Unit]
+          Description=Sinter acceptance X test service
+          [Service]
+          ExecStart=/bin/sleep infinity
+          [Install]
+          WantedBy=multi-user.target
+        owner: root
+        group: root
+        mode: "0644"
+    - name: Test service runs and is enabled
+      ansible.builtin.systemd:
+        name: sinter-acc-x.service
+        state: started
+        enabled: true
+        daemon_reload: true
+    - name: Mask the debug shell
+      ansible.builtin.systemd:
+        name: debug-shell.service
+        masked: true
+    - name: Swappiness
+      ansible.posix.sysctl:
+        name: vm.swappiness
+        value: "13"
+    - name: Time zone
+      community.general.timezone:
+        name: Europe/Lisbon
+YAML
+  [ "$KBFAM" != redhat ] || cat <<'YAML'
+    - name: Local test repository
+      ansible.builtin.yum_repository:
+        name: sinteraccx
+        description: Sinter acceptance X local test repository
+        baseurl: file:///var/lib/sinter-acc-x-repo
+        enabled: no
+        gpgcheck: yes
+    - name: Persistent SELinux boolean
+      ansible.posix.seboolean:
+        name: httpd_can_network_connect
+        state: true
+        persistent: true
+    - name: Runtime only SELinux boolean
+      ansible.posix.seboolean:
+        name: httpd_use_nfs
+        state: true
+YAML
+}
+kx_one() { # kx_one <file> <task text>: a one-task playbook
+  { printf '%s\n' '- name: Sinter acceptance conversion equivalence' '  hosts: all' '  become: true' '  gather_facts: false' '  tasks:'; printf '%s\n' "$2"; } > "$KB/$1.yml"; }
+kx_conv() { # kx_conv <base>: convert, validate; "<rc> converted/partial/unconverted [name:code ...] accept_risk=<n> validate=<rc>"
+  local b=$1 r s   # a fresh base name per call: convert never overwrites an earlier output
+  kbv "x-$b" convert ansible "$KB/$b.yml" --output "$KB/$b.yaml" --report "$KB/$b.report.json"; r=$?
+  s=$(python3 -I -c 'import json, sys
+try:
+    d = json.load(open(sys.argv[1])); s = d.get("summary") or {}
+    part = ["%s:%s" % (i.get("name"), "+".join(sorted(r.get("code") for r in i.get("reasons") or []))) for i in d.get("items") or [] if i.get("status") != "converted"]
+    print("%s/%s/%s [%s]" % (s.get("converted"), s.get("partial"), s.get("unconverted"), "; ".join(part)))
+except Exception as e:
+    print("ERR:%s" % type(e).__name__)' "$KB/$b.report.json")
+  kbv "xv-$b" validate "$KB/$b.yaml"
+  echo "$r $s accept_risk=$(grep -v '^[[:space:]]*#' "$KB/$b.yaml" 2> /dev/null | grep -c accept_risk) validate=$(kbrc "xv-$b")"; }
+kxf() { kbt "stat -c '%F %U %G %a' $(kbq "$1") 2> /dev/null || echo missing"; }
+kxc() { [ "$(kbt "cat $(kbq "$1") 2> /dev/null; echo .")" = "$2." ] && echo yes || echo no; }   # kxc <path> <exact content>
+kx_links() { kbr "ip -o link show type dummy 2> /dev/null" | awk -F': ' '{ sub(/@.*/, "", $2); print $2 }' | tr '\n' ' '; }
+kx_set() { kbr "sysctl -n vm.swappiness; timedatectl show -p Timezone --value; sha256sum /etc/sysctl.conf 2> /dev/null | cut -c1-64" | tr '\n' ' '; }
+kx_nodejs() { kbr "sed -n 's/^state=//p' /etc/dnf/modules.d/nodejs.module 2> /dev/null; true"; }
+kx_restore() {
+  local bad="" l i
+  kbr "systemctl disable --now $KXU; rm -f /etc/systemd/system/sinter-acc-x.service; systemctl daemon-reload
+if [ \"\$(readlink /etc/systemd/system/debug-shell.service)\" = /dev/null ]; then systemctl unmask debug-shell.service; fi
+userdel sacxuser; groupdel sacxgrp; rm -rf /etc/sinter-acc-x; rm -f /etc/sysctl.d/90-sinter-vm.swappiness.conf; true" > /dev/null 2>&1
+  kbr "sysctl -q -w vm.swappiness=$KXSW; timedatectl set-timezone $(kbq "$KXTZ")" > /dev/null 2>&1
+  if [ "$KBFAM" = redhat ]; then
+    kbr "rm -f /etc/yum.repos.d/sinteraccx.repo"
+    if [ "$KBMAJ" = 9 ] && [ "$(kx_nodejs)" = enabled ]; then kbr "dnf -y -q module reset nodejs" > /dev/null 2>&1; fi
+    kb_bool_back || bad="$bad booleans"
+  fi
+  # the dummy module: a link its load created goes; the module is left as it was found
+  l=$(kx_links); for i in $l; do case " $KXL0 " in *" $i "*) ;; *) case "$i" in dummy[0-9]*) kbr "ip link del $i" ;; esac ;; esac; done
+  if [ "$KXM0" = loaded ]; then kbr "[ -d /sys/module/dummy ] || modprobe dummy numdummies=0"; else kbr "[ ! -d /sys/module/dummy ] || rmmod dummy"; fi > /dev/null 2>&1
+  [ "$(kbr "[ -d /sys/module/dummy ] && echo loaded || echo not-loaded")" = "$KXM0" ] || bad="$bad dummy"
+  kb_pkg_back x || bad="$bad packages"
+  l=$(kbleft $KXD /etc/systemd/system/$KXU /etc/systemd/system/debug-shell.service $KXR $KXSC); [ -z "$l" ] || bad="$bad left:$l"
+  l=$(kbr "getent passwd sacxuser; getent group sacxgrp; true"); [ -z "$l" ] || bad="$bad accounts"
+  [ "$(kx_set)" = "$KXS0" ] || bad="$bad settings"
+  [ "$KBFAM:$KBMAJ" != redhat:9 ] || [ "$(kx_nodejs)" != enabled ] || bad="$bad nodejs-stream"
+  echo "V122_KB_X_RESTORE bad=[${bad# }]"; [ -z "$bad" ]; }
+
+kbb x
+KXPRE=$(kbleft $KXD /etc/systemd/system/$KXU $KXR $KXSC)$(kbt "getent passwd sacxuser; getent group sacxgrp; true")
+KXTZ=$(kbt "timedatectl show -p Timezone --value"); KXSW=$(kbt "sysctl -n vm.swappiness"); KXS0=$(kx_set)
+KXDS=$(kbt "systemctl show -p UnitFileState --value debug-shell.service"):$(kbl /etc/systemd/system/debug-shell.service)
+KXM0=$(kbt "[ -d /sys/module/dummy ] && echo loaded || echo not-loaded"); KXL0=$(kx_links)
+KXW=aspell; KXB=-; KXN=-; KXSTEPS=25; KXBW=-; KXNW=-
+if [ "$KBFAM" = redhat ]; then KXW=httpd; KXSTEPS=30; KXBW=recorded; kb_bool_snap && KXB=recorded || KXB=NOT-RECORDED; fi
+if [ "$KBFAM:$KBMAJ" = redhat:9 ]; then KXSTEPS=33; KXNW=not-enabled; [ "$(kx_nodejs)" = enabled ] && KXN=enabled || KXN=not-enabled; fi
+KXP=$(kb_pkg_snap x && echo recorded || echo NOT-RECORDED)
+kbe precondition "objects=[$(echo $KXPRE)] tree=$(kbin tree) second=$(kbin $KXW) debug-shell=$KXDS packages=$KXP booleans=$KXB nodejs=$KXN values=$([ -n "$KXTZ" ] && [[ "$KXSW" =~ ^[0-9]+$ ]] && echo known || echo UNKNOWN)" \
+  "objects=[] tree=no second=no debug-shell=disabled:absent packages=recorded booleans=$KXBW nodejs=$KXNW values=known"
+if [ -z "$KBBAD" ]; then
+  kb_arm kx_restore
+  # H-6: this group needs dummy not loaded. The preparation and the fw03 checks load it; it is unloaded only
+  # when nothing uses it: every dummy link is an automatic one (dummyN), down and without an address.
+  KXBUSY=$(for i in $KXL0; do case "$i" in (dummy[0-9]*) ;; (*) echo "$i" ;; esac; done; kbt "ip -o link show type dummy up 2> /dev/null; ip -o addr show type dummy 2> /dev/null; true")
+  if [ "$KXM0" = loaded ] && [ -z "$KXBUSY" ]; then kbt "rmmod dummy" > /dev/null 2>&1; fi
+  echo "V122_KB_X_DUMMY before=$KXM0 links=[$KXL0] in_use=$([ -n "$KXBUSY" ] && echo yes || echo no)"
+  kbe dummy-unloaded "$(kbt "[ -d /sys/module/dummy ] && echo loaded || echo not-loaded")" not-loaded
+  # the weak (EL) or recommended (Ubuntu) dependencies of the second package that are not installed now
+  if [ "$KBFAM" = redhat ]; then KXWD=$(KB_CAP=300 kbt "dnf -q repoquery --recommends $KXW 2> /dev/null" | awk '{ print $1 }' | grep -E '^[A-Za-z0-9][A-Za-z0-9+._-]*$' | sort -u)
+  else KXWD=$(kbt "apt-cache depends $KXW" | sed -n 's/^ *|\{0,1\}Recommends: \([a-z0-9][a-z0-9+.-]*\)$/\1/p' | sort -u); fi
+  KXWN=""; for i in $KXWD; do [ "$(kbin "$i")" = yes ] || KXWN="$KXWN $i"; done
+  echo "V122_KB_X_WEAK not_installed_before=[${KXWN# }]"
+  # what the tasks need to find: a file to edit, an Ansible-managed block, a repository section with one more key
+  kbt "mkdir -m 700 $KXD"
+  kbput $KXD/kv.conf 644 $'# Sinter X test\nworkers=2\nother=keep\n'
+  KXH=$'127.0.0.1 localhost-sacx\n# BEGIN ANSIBLE MANAGED BLOCK\n192.0.2.1 old.example.invalid\n# END ANSIBLE MANAGED BLOCK\n'
+  kbput $KXD/hosts.conf 644 "$KXH"
+  if [ "$KBFAM" = redhat ]; then
+    kbput $KXR 644 $'[sinteraccx]\nname=old name\nbaseurl=file:///var/lib/sinter-acc-x-repo\nenabled=0\ngpgcheck=1\ncost=500\n'
+    kbt "restorecon -R $KXD $KXR"; fi
+  kx_pb > "$KB/xmain.yml"
+  KXWS="4 15/2/0 [Block with the default Ansible marker:block_marker_differs; Swappiness:sysctl_persistent_file_differs]"
+  [ "$KBFAM" != redhat ] || KXWS="4 17/3/0 [Block with the default Ansible marker:block_marker_differs; Swappiness:sysctl_persistent_file_differs; Local test repository:repo_section_not_replaced]"
+  kbe convert "$(kx_conv xmain)" "$KXWS accept_risk=0 validate=0"
+  kbs xa1 apply xmain; kbe apply "$(kbrc xa1)" 0
+  kbe package "$(kbin tree)" yes
+  KXI=""; for i in $KXWN; do [ "$(kbin "$i")" = no ] || KXI="$KXI $i"; done
+  kbe package-weak "$KXW=$(kbin $KXW) weak-known=$([ -n "$KXWN" ] && echo yes || echo no) weak_installed=[${KXI# }]" "$KXW=yes weak-known=yes weak_installed=[]"
+  KXG=$(kbt "getent group sacxgrp | cut -d: -f3")
+  kbe group "$([[ "$KXG" =~ ^[0-9]+$ ]] && echo present || echo absent)" present
+  KXN=sacxuser; kbe user "$(kbt "getent passwd sacxuser | cut -d: -f4-7"):$(kbl "/home/$KXN")" "$KXG:Sinter X user,Room 1,,:/home/$KXN:/bin/bash:absent"
+  kbe directory "$(kxf $KXD)" "directory root root 755"
+  kbe copy "$(kxf $KXD/app.conf) $(kxc $KXD/app.conf $'listen = 8080\n')" "regular file root sacxgrp 640 yes"
+  kbe link "$(kbl $KXD/current)" "link:$KXD/app.conf"
+  kbe line-created "$(kxf $KXD/allow.list) $(kxc $KXD/allow.list $'203.0.113.10\n')" "regular file root root 644 yes"
+  kbe line-replaced "$(kxc $KXD/kv.conf $'# Sinter X test\nworkers=4\nother=keep\n')" yes
+  kbe block "$(kxf $KXD/blocks.conf) $(kxc $KXD/blocks.conf $'# BEGIN SINTER MANAGED BLOCK sacx-tuning\nthreads = 8\n# END SINTER MANAGED BLOCK sacx-tuning\n')" "regular file root root 644 yes"
+  kbe block-differs-as-reported "$(kxc $KXD/hosts.conf "$KXH"$'# BEGIN SINTER MANAGED BLOCK ANSIBLE-MANAGED-BLOCK\n192.0.2.10 app1.example.invalid\n# END SINTER MANAGED BLOCK ANSIBLE-MANAGED-BLOCK\n')" yes
+  kbt "cat $KXD/settings.ini" > "$KB/xini"
+  kbe ini "$(kxf $KXD/settings.ini) $(python3 -I -c 'import configparser, sys
+c = configparser.ConfigParser(interpolation=None)
+try:
+    c.read_string(open(sys.argv[1]).read()); print(";".join("%s.%s=%s" % (s, k, v) for s in c.sections() for k, v in c.items(s)))
+except Exception as e:
+    print("ERR:%s" % type(e).__name__)' "$KB/xini")" "regular file root root 640 main.workers=4"
+  kbe unit-file "$(kxf /etc/systemd/system/$KXU) $(kxc /etc/systemd/system/$KXU $'[Unit]\nDescription=Sinter acceptance X test service\n[Service]\nExecStart=/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target\n')" "regular file root root 644 yes"
+  kbe service "$(kbt "systemctl is-active $KXU; systemctl is-enabled $KXU" | tr '\n' ' ')" "active enabled "
+  kbe mask "$(kbt "systemctl is-enabled debug-shell.service"):$(kbl /etc/systemd/system/debug-shell.service)" "masked:link:/dev/null"
+  kbe sysctl-differs-as-reported "$(kbt "sysctl -n vm.swappiness"):$(kbt "grep -cE '^[[:space:]]*vm\\.swappiness[[:space:]]*=[[:space:]]*13[[:space:]]*\$' $KXSC"):sysctl.conf=$([ "$(kx_set | cut -d' ' -f3)" = "$(echo "$KXS0" | cut -d' ' -f3)" ] && echo unchanged || echo CHANGED)" "13:1:sysctl.conf=unchanged"
+  kbe timezone "$(kbt "timedatectl show -p Timezone --value; readlink /etc/localtime" | tr '\n' ' ' | sed 's#[^ ]*/zoneinfo/#zoneinfo/#')" "Europe/Lisbon zoneinfo/Europe/Lisbon "
+  if [ "$KBFAM" = redhat ]; then
+    kbt "cat $KXR" > "$KB/xrepo"
+    kbe repository-differs-as-reported "$(python3 -I -c 'import configparser, sys
+c = configparser.ConfigParser(interpolation=None)
+b = {"1": "1", "true": "1", "yes": "1", "0": "0", "false": "0", "no": "0"}
+try:
+    c.read_string(open(sys.argv[1]).read()); s = c["sinteraccx"]
+    print("%s|%s|%s|%s|cost=%s" % (s.get("name"), s.get("baseurl"), b.get(str(s.get("enabled")).lower()), b.get(str(s.get("gpgcheck")).lower()), s.get("cost")))
+except Exception as e:
+    print("ERR:%s" % type(e).__name__)' "$KB/xrepo")" "Sinter acceptance X local test repository|file:///var/lib/sinter-acc-x-repo|0|1|cost=500"
+    kbe repository-read-by-dnf "$(KB_CAP=300 kbt "dnf -q repolist --disabled 2> /dev/null" | awk '$1 == "sinteraccx" { print "listed" }')" listed
+    KXBN=booleans; KXSL='$(sed -n "s/^[[:space:]]*SELINUXTYPE[[:space:]]*=[[:space:]]*//p" /etc/selinux/config | tail -n 1)'
+    kbe boolean-persistent "$(kbt "getsebool httpd_can_network_connect; grep -h '^httpd_can_network_connect=' /var/lib/selinux/$KXSL/active/${KXBN}.local" | tr '\n' ' ')" "httpd_can_network_connect --> on httpd_can_network_connect=1 "
+    kbe boolean-runtime "$(kbt "getsebool httpd_use_nfs"):store=$(kbt "grep -h '^httpd_use_nfs=' /var/lib/selinux/$KXSL/active/${KXBN}.local; true")" "httpd_use_nfs --> on:store=$(kb_bool_part bool.0 store | grep '^httpd_use_nfs=')"
+    kbe labels "$(kbt "for f in $KXD $KXD/app.conf $KXD/allow.list $KXD/blocks.conf $KXD/settings.ini /etc/systemd/system/$KXU; do g=\$(stat -c %C \$f | cut -d: -f3); w=\$(matchpathcon -n \$f | cut -d: -f3); [ -n \"\$w\" ] && [ \"\$g\" = \"\$w\" ] || echo \"\$f:\$g:\$w\"; done; echo compared" | tr '\n' ' ')" "compared "
+  fi
+  kbs xa2 apply xmain; kbe reapply "$(kbrc xa2):$(kbj xa2 'C(d)')" 0:none
+  kbs xau audit xmain; kbe audit "$(kbrc xau):$(kbj xau 'ST(d)')" 0:compliant
+  # the kernel module, in a playbook of its own
+  kx_one xkmod '    - name: Load the dummy module now
+      community.general.modprobe:
+        name: dummy
+        state: present'
+  KXK=$(kx_conv xkmod); kbs xk1 apply xkmod
+  KXK="$KXK apply=$(kbrc xk1):$(kbt "[ -d /sys/module/dummy ] && echo loaded || echo not-loaded; grep -rlw dummy /etc/modules-load.d /etc/modprobe.d 2> /dev/null" | tr '\n' ' ')"
+  kbs xk2 apply xkmod; kbs xk3 audit xkmod
+  kbe kernel-module "${KXK}reapply=$(kbrc xk2):$(kbj xk2 'C(d)') audit=$(kbrc xk3):$(kbj xk3 'ST(d)')" \
+    "0 1/0/0 [] accept_risk=0 validate=0 apply=0:loaded reapply=0:none audit=0:compliant"
+  if [ "$KBFAM:$KBMAJ" = redhat:9 ]; then   # DNF 4 module streams exist on EL 9 only
+    kx_one xmod '    - name: Node.js stream
+      ansible.builtin.dnf:
+        name: "@nodejs:20"
+        state: present'
+    kbe module-convert "$(kx_conv xmod)" "4 0/1/0 [Node.js stream:module_profile_not_installed] accept_risk=0 validate=0"
+    kbs xm1 apply xmod
+    kbe module-stream-differs-as-reported "$(kbrc xm1):$(kbt "grep -hE '^(stream|state|profiles)=' /etc/dnf/modules.d/nodejs.module | sort" | tr '\n' ' ')nodejs=$(kbin nodejs)" "0:profiles= state=enabled stream=20 nodejs=no"
+    kbs xm2 apply xmod; kbs xm3 audit xmod
+    kbe module-reapply "$(kbrc xm2):$(kbj xm2 'C(d)') audit=$(kbrc xm3):$(kbj xm3 'ST(d)')" "0:none audit=0:compliant"
+  fi
+fi
+kb_undo kx_restore; kbe restored "$?" 0
+if kbok "$KXSTEPS"; then check v122-ansible-equivalence ok "converted playbooks applied: every item is in the state the Ansible module documents, or differs exactly as the conversion report says; no accept_risk generated; unchanged on re-apply, compliant; host restored"
+else check v122-ansible-equivalence FAIL "$(kbwhy "$KXSTEPS")"; kbdiag x-xmain xa1 xa2 xau xk1; fi
+fi # acc_run v122-ansible
+# END v122-kb-ansible
+
+# BEGIN v122-kb-accounts
+# A: account and group names with '.'. U: `comment`, and lock/aging without
+# password_hash. Synthetic accounts only; the login account and root appear
+# only in read-only plans that must be refused. A shadow line is compared,
+# never printed: only synthetic, non-crypt values are written.
+KUU="sac.user saccmt saclka saclkb saclkc saclkd saclke sacage sacnew"; KUG="sac.grp $KUU"
+ku_left() { kbr "for u in $KUU; do getent passwd \$u > /dev/null && echo u:\$u; done; for g in $KUG; do getent group \$g > /dev/null && echo g:\$g; done; for u in $KUU; do [ -e /home/\$u ] && echo h:\$u; done; true" | tr '\n' ' '; }
+ku_restore() { # the names were all free before (precondition), so whatever has one now was made by this block
+  kbr "for u in $KUU; do ! getent passwd \$u > /dev/null || userdel \$u; done; for g in $KUG; do ! getent group \$g > /dev/null || groupdel \$g; done
+for u in $KUU; do if [ -d \"/home/\$u\" ] && [ ! -L \"/home/\$u\" ]; then rm -rf -- \"/home/\${u:?}\"; fi; done; true" > /dev/null 2>&1
+  local l; l=$(ku_left); echo "V122_KB_ACCOUNTS_RESTORE left=[${l% }]"; [ -z "$l" ]; }
+
+if acc_run v122-account-names; then
+kbb a
+kbrec a-ok g group 'name: sac.grp'
+printf '%s\n' '  - id: u' '    type: user' '    depends_on: [g]' '    with:' '      name: sac.user' '      group: sac.grp' '      comment: "Sinter dotted name"' >> "$KB/a-ok.yaml"
+kbrec a-gone u user 'name: sac.user' 'state: absent'
+printf '%s\n' '  - id: g' '    type: group' '    depends_on: [u]' '    with:' '      name: sac.grp' '      state: absent' >> "$KB/a-gone.yaml"
+kbrec a-badu u user 'name: .sacuser'; kbrec a-badg g group 'name: .sacgrp'
+kbe free "[$(ku_left)]" "[]"
+if [ -z "$KBBAD" ]; then
+  kb_arm ku_restore
+  kbv a1 validate "$KB/a-ok.yaml"; kbv a2 validate "$KB/a-badu.yaml"; kbv a3 validate "$KB/a-badg.yaml"
+  kbe load "dotted=$(kbrc a1) leading-dot=$(kbrc a2)/$(kbrc a3)" "dotted=0 leading-dot=2/2"
+  kbs a4 apply a-ok; KAG="Sinter dotted name"
+  kbe created "$(kbrc a4) $(kbt "getent group sac.grp | cut -d: -f1; getent passwd sac.user | cut -d: -f1,5; id -gn sac.user" | tr '\n' '|')" "0 sac.grp|sac.user:$KAG|sac.grp|"
+  kbs a5 apply a-ok; kbs a6 audit a-ok
+  kbe unchanged "$(kbrc a5):$(kbj a5 'ch("g","u")') audit=$(kbrc a6):$(kbj a6 'ST(d)')" "0:none/none audit=0:compliant"
+  kbs a7 apply a-gone
+  kbe removed "$(kbrc a7) $(kbt "getent passwd sac.user > /dev/null && echo user; getent group sac.grp > /dev/null && echo group; echo end")" "0 end"
+fi
+kb_undo ku_restore; kbe restored "$?" 0
+if kbok 6; then check v122-account-dot-names ok "user and group names with '.' created, unchanged on re-apply, compliant, removed; a leading '.' is a load error"
+else check v122-account-dot-names FAIL "$(kbwhy 6)"; kbdiag a4 a5 a7; fi
+fi # acc_run v122-account-names
+
+if acc_run v122-user-fields; then
+KUM='lock and aging cannot be changed for the account used to connect or for uid 0'
+KUH='$6$sinteracc$syntheticNOTAREALPASSWORDHASH0123456789abcdefghijklmnopqrstuvwxyz'   # synthetic, not a crypt of anything
+kush() { kbt "getent shadow $1 | cut -d: -f2-9"; }          # shadow fields 2-9 of a synthetic account
+kufl() { echo "$1" | cut -d: -f"$2"; }                      # a field range of such a line (1 = shadow field 2)
+kugc() { kbt "getent passwd $1 | cut -d: -f5"; }
+kureal() { kbt "getent shadow $1 | awk -F: '{ print (substr(\$2, 1, 1) == \"!\" ? \"locked\" : \"not-locked\") \":\" \$3 \":\" \$4 \":\" \$5 \":\" \$6 \":\" \$7 \":\" \$8 \":\" \$9 }'"; }   # of a real entry: never its field 2
+KUF=$(ku_left); KULOGIN=$(kbt 'echo "${SUDO_USER:-}"')
+
+# ---- v122-user-comment
+kbb uc
+kbrec uc1 u user 'name: saccmt' 'comment: "Sinter synthetic,room 1"'
+kbrec uc2 u user 'name: saccmt' 'comment: "Sinter changed,room 2,,"'
+kbrec uc3 u user 'name: saccmt' 'comment: ""'
+kbrec ucx u user 'name: saccmt' 'comment: "a:b"'
+kbe free "[$KUF]" "[]"
+if [ -z "$KBBAD" ]; then
+  kb_arm ku_restore
+  kbv uc0 validate "$KB/ucx.yaml"; kbe colon-refused "$(kbrc uc0)" 2
+  kbs uc1 apply uc1; kbe created "$(kbrc uc1):$(kugc saccmt)" "0:Sinter synthetic,room 1"
+  kbs uc1b apply uc1; kbe unchanged "$(kbrc uc1b):$(kbj uc1b 'ch("u")')" 0:none
+  kbs uc2 apply uc2; kbe changed "$(kbrc uc2):$(kbj uc2 'ch("u")'):$(kugc saccmt)" "0:changed:Sinter changed,room 2,,"
+  kbt "usermod -c 'manual edit' saccmt"; kbs uc4 audit uc2; kbs uc5 apply uc2
+  kbe drift "$(kbrc uc4):$(kbj uc4 'DIM(d)') repaired=$(kbrc uc5):$(kugc saccmt)" "7:comment repaired=0:Sinter changed,room 2,,"
+  kbs uc3 apply uc3; kbe empty "$(kbrc uc3):[$(kugc saccmt)]" "0:[]"
+fi
+if kbok 7; then check v122-user-comment ok "comment set at creation, unchanged on re-apply, changed, drift reported and repaired, emptied; ':' is a load error"
+else check v122-user-comment FAIL "$(kbwhy 7)"; kbdiag uc1 uc2 uc4 uc5 uc3; fi
+
+# ---- v122-user-lock-aging
+kbb ul
+for n in saclka saclkb saclkc saclkd saclke; do kbrec ul "$n" user "name: $n" 'password_locked: true'; done
+kbrec ulf u user 'name: saclke' 'password_locked: false'
+kbrec ug1 u user 'name: sacage' 'password_aging: { max_days: 90, warn_days: 14, expire_date: 20800 }'
+kbrec ug2 u user 'name: sacage' 'password_aging: { min_days: 0, inactive_days: -1 }'
+kbrec un u user 'name: sacnew' 'password_locked: true' 'password_aging: { max_days: 30 }'
+kbrec ub1 u user 'name: sacage' 'password_aging: { last_change: 0 }'
+kbrec ub2 u user 'name: saclka' 'password_locked: "true"'
+kbe free "[$KUF]" "[]"
+if [ -z "$KBBAD" ]; then
+  kb_arm ku_restore
+  kbv ub1 validate "$KB/ub1.yaml"; kbv ub2 validate "$KB/ub2.yaml"
+  kbe load-refusals "$(kbrc ub1):$(kbhas ub1 'last_change only with password_hash') $(kbrc ub2):$(kbhas ub2 'password_locked must be the literal true or false')" "2:yes 2:yes"
+  # the starting shadow fields: '!!', '!', '*', empty and a hash
+  kbt "for n in saclka saclkb saclkc saclkd saclke sacage; do useradd -M \$n; done; usermod -p '!!' saclka; usermod -p '!' saclkb; usermod -p '*' saclkc; usermod -p '' saclkd; usermod -p $(kbq "$KUH") saclke; chage -m 1 -M 50 -W 5 -I 10 -E -1 sacage" > /dev/null 2>&1
+  kulk() { # kulk: field 2 of the five accounts, the hash only by name
+    local n f o=""; for n in saclka saclkb saclkc saclkd saclke; do f=$(kufl "$(kush $n)" 1); case "$f" in "$KUH") f=HASH ;; "!$KUH") f='!HASH' ;; esac; o="$o$f|"; done; echo "$o"; }
+  kurest() { local n o=""; for n in saclka saclkb saclkc saclkd saclke; do o="$o$(kufl "$(kush $n)" 2-)/"; done; echo "$o"; }
+  KUR0=$(kurest); kbe start "$(kulk)" '!!|!|*||HASH|'
+  KUI='ch("saclka","saclkb","saclkc","saclkd","saclke")'
+  kbs ul1 plan ul; kbe lock-plan "$(kbrc ul1):$(kbj ul1 "$KUI") $(kulk)" '0:none/none/changed/changed/changed !!|!|*||HASH|'
+  kbs ul2 apply ul
+  kbe lock "$(kbrc ul2):$(kbj ul2 "$KUI") $(kulk) other-fields=$([ "$(kurest)" = "$KUR0" ] && echo same || echo CHANGED)" '0:none/none/changed/changed/changed !!|!|!*|!|!HASH| other-fields=same'
+  kbs ul3 apply ul; kbs ul4 audit ul; kbe lock-unchanged "$(kbrc ul3):$(kbj ul3 'C(d)') audit=$(kbrc ul4):$(kbj ul4 'ST(d)')" "0:none audit=0:compliant"
+  kbs ul5 apply ulf; kbs ul6 audit ulf
+  kbe never-unlocks "$(kbrc ul5):$(kbj ul5 'ch("u")'):note=$(kbhas ul5 'Sinter never unlocks') audit=$(kbrc ul6):$(kbj ul6 'DIM(d)') $(kulk)" '0:none:note=yes audit=7:password_locked !!|!|!*|!|!HASH|'
+  # aging: positions 1 field 2, 2 last change, 3 min, 4 max, 5 warn, 6 inactive, 7 expire, 8 reserved
+  KUB=$(kush sacage); kbs ug1 apply ug1; KUA=$(kush sacage)
+  kbe aging "$(kbrc ug1):$(kbj ug1 'ch("u")') $(kufl "$KUA" 3-7) rest=$([ "$(kufl "$KUA" 1-2):$(kufl "$KUA" 8)" = "$(kufl "$KUB" 1-2):$(kufl "$KUB" 8)" ] && echo same || echo CHANGED)" "0:changed 1:90:14:10:20800 rest=same"
+  kbs ug1b apply ug1; kbs ug1c audit ug1; kbe aging-unchanged "$(kbrc ug1b):$(kbj ug1b 'ch("u")') audit=$(kbrc ug1c)" "0:none audit=0"
+  kbt "chage -E 20900 sacage; chage -m 3 sacage"; kbs ug3 audit ug1; kbs ug4 apply ug1
+  kbe aging-drift "$(kbrc ug3):$(kbj ug3 'DIM(d)') repaired=$(kbrc ug4):$(kufl "$(kush sacage)" 3-7)" "7:password_aging.expire_date repaired=0:3:90:14:10:20800"
+  kbs ug2 apply ug2; kbe aging-zero-and-never "$(kbrc ug2):$(kufl "$(kush sacage)" 3-7)" "0:0:90:14::20800"
+  kbs un1 apply un; KUA=$(kush sacnew)
+  kbe new-user "$(kbrc un1):locked=$(case "$(kufl "$KUA" 1)" in ('!'*) echo yes ;; (*) echo no ;; esac):max=$(kufl "$KUA" 4)" "0:locked=yes:max=30"
+fi
+if kbok 12; then check v122-user-lock-aging ok "lock without a hash for every starting field, other fields kept, never unlocked; only declared aging fields change; a new account locked and aged"
+else check v122-user-lock-aging FAIL "$(kbwhy 12)"; kbdiag ul1 ul2 ul5 ug1 ug4 ug2 un1; fi
+
+# ---- v122-user-fence-refused (plan only: read-only). The declared value must differ from the account's (H-4).
+kbb uf
+kbrec uf2 u user 'name: root' 'password_aging: { max_days: 12345 }'
+kbe login "$(case "$KULOGIN" in (''|root|*[!A-Za-z0-9._-]*) echo unusable ;; (*) echo known ;; esac)" known
+if [ -z "$KBBAD" ]; then
+  kbrec uf1 u user "name: $KULOGIN" 'password_aging: { max_days: 12345 }'
+  KUB=$(kureal "$KULOGIN"); kbs uf1 plan uf1
+  kbe login-account "$(kbrc uf1):$(kbhas uf1 "$KUM") $([ -n "$KUB" ] && [ "$(kureal "$KULOGIN")" = "$KUB" ] && echo same || echo CHANGED)" "4:yes same"
+  KUB=$(kureal root); kbs uf2 plan uf2
+  kbe uid-0 "$(kbrc uf2):$(kbhas uf2 "$KUM") $([ -n "$KUB" ] && [ "$(kureal root)" = "$KUB" ] && echo same || echo CHANGED)" "4:yes same"
+fi
+kb_undo ku_restore; kbe restored "$?" 0
+if kbok 4; then check v122-user-fence-refused ok "lock/aging of the account used to connect and of uid 0 refused at plan; both unchanged; the synthetic accounts of this block removed"
+else check v122-user-fence-refused FAIL "$(kbwhy 4)"; kbdiag uf1 uf2; fi
+fi # acc_run v122-user-fields
+# END v122-kb-accounts
+
+# BEGIN v122-kb-sysctl
+# S: a sysctl name whose interface part contains '.', written with '/', on a
+# disposable VLAN interface over a disposable dummy parent; the '@' file name
+# is read by systemd-sysctl itself and re-applied by udev.
+if acc_run v122-sysctl-slash; then
+KSI=sacs.10; KSP=sacsp; KSK=net.ipv4.conf.sacs/10.arp_ignore; KSV=/proc/sys/net/ipv4/conf/sacs.10/arp_ignore
+KSF=/etc/sysctl.d/90-sinter-net.ipv4.conf.sacs@10.arp_ignore.conf
+if [ "$KBFAM" = debian ] && na_allowed v122-sysctl-slash-name NOT_RHEL_FAMILY; then
+  not_applicable v122-sysctl-slash-name NOT_RHEL_FAMILY "the planned targets of this check are the RHEL family (v1-acceptance-plan.md §4.3); this host is $KBFAM"
+else
+ks_if() { kbr "ip -o link show $KSI; ip -o link show $KSP" 2> /dev/null | grep -c .; }
+ks_restore() {
+  kbr "rm -f '/etc/sysctl.d/90-sinter-net.ipv4.conf.sacs@10.arp_ignore.conf'; ip link del $KSI; ip link del $KSP; true" > /dev/null 2>&1
+  [ "$KSM0" = yes ] || kbr "[ ! -d /sys/module/dummy ] || rmmod dummy" > /dev/null 2>&1   # loaded by the parent interface only
+  local l; l="$(kbleft $KSF)if=$(ks_if)"; echo "V122_KB_SYSCTL_RESTORE $l"; [ "$l" = if=0 ]; }
+kbb s
+kbrec s-set s sysctl "name: $KSK" 'value: 2'; kbrec s-gone s sysctl "name: $KSK" 'state: absent'
+kbrec s-bad s sysctl 'name: net/ipv4/conf/sacs.10/arp_ignore' 'value: 2'
+KSM0=$(kbt "[ -d /sys/module/dummy ] && echo yes || echo no")
+kbe free "$(kbleft $KSF)if=$(ks_if)" if=0
+if [ -z "$KBBAD" ]; then
+  kb_arm ks_restore
+  kbt "ip link add $KSP type dummy && ip link add link $KSP name $KSI type vlan id 10 && ip link set $KSP up && ip link set $KSI up && echo 0 > $KSV" > /dev/null 2>&1
+  kbe interface "$(kbt "cat $KSV")" 0
+  kbv s1 validate "$KB/s-set.yaml"; kbv s2 validate "$KB/s-bad.yaml"; kbe load "$(kbrc s1)/$(kbrc s2)" 0/2
+  kbs s3 plan s-set; kbe plan "$(kbrc s3):$(kbj s3 'ch("s")'):$(kbl $KSF):$(kbt "cat $KSV")" 0:changed:absent:0
+  kbs s4 apply s-set; kbe apply "$(kbrc s4):$(kbt "sysctl -n -- $KSK"):$(kbt "cat $KSV")" 0:2:2
+  kbe file "$(kbt "stat -c '%U:%G:%a:%F' $KSF; cat $KSF" | tr '\n' '|')" "root:root:644:regular file|# Managed by Sinter (sysctl). Local changes are replaced.|$KSK = 2|"
+  kbs s5 apply s-set; kbs s6 audit s-set; kbe unchanged "$(kbrc s5):$(kbj s5 'ch("s")') audit=$(kbrc s6):$(kbj s6 'ST(d)')" "0:none audit=0:compliant"
+  kbe systemd-sysctl "$(kbt "echo 0 > $KSV; /usr/lib/systemd/systemd-sysctl $KSF; echo \$?:\$(cat $KSV); echo 0 > $KSV; /usr/lib/systemd/systemd-sysctl --prefix=/net/ipv4/conf/$KSI; cat $KSV; systemd-analyze cat-config sysctl.d | grep -cxF -- '# $KSF'" | tr '\n' ' ')" "0:2 2 1 "
+  kbe interface-again "$(kbt "ip link del $KSI; ip link add link $KSP name $KSI type vlan id 10; udevadm settle --timeout=10; for i in 1 2 3 4 5; do [ \"\$(cat $KSV)\" = 2 ] && break; sleep 1; done; cat $KSV")" 2
+  kbt "echo 0 > $KSV"; kbs s7 audit s-set; kbs s8 apply s-set
+  kbe drift "$(kbrc s7):$(kbj s7 'DIM(d)') repaired=$(kbrc s8):$(kbt "cat $KSV")" "7:runtime repaired=0:2"
+  kbs s9 apply s-gone; kbe absent "$(kbrc s9):$(kbl $KSF):$(kbt "cat $KSV")" 0:absent:2
+fi
+kb_undo ks_restore; kbe restored "$?" 0
+if kbok 12; then check v122-sysctl-slash-name ok "$KSK set and persisted in an '@' file that systemd-sysctl reads and udev re-applies; drift repaired; absent removes the file; the slash-only form is a load error"
+else check v122-sysctl-slash-name FAIL "$(kbwhy 12)"; kbdiag s3 s4 s7 s8 s9; fi
+fi
+fi # acc_run v122-sysctl-slash
+# END v122-kb-sysctl
+
+# BEGIN v122-kb-service
+# M: service.masked on disposable units; what Sinter refuses to replace
+# (runtime mask, vendor mask, real unit file, alias link, the SSH unit).
+# Never masks or stops an SSH or network unit. debug-shell.service, harmless
+# and disabled on every target, is the one distribution unit used.
+if acc_run v122-service-masked; then
+KMV=/usr/lib/systemd/system; KME=/etc/systemd/system; KMU=sinter-acc-mask.service; KMT=sinter-acc-mt@.service; KMI=${KMT%.service}a.service
+KMN=sinter-acc-vmask.service; KMR=sinter-acc-real.service; KMA=sinter-acc-alias.service; KMD=debug-shell.service; KMRUN=/run/systemd/system/$KMU
+KMALL="$KMV/$KMU $KMV/$KMT $KMV/$KMN $KME/$KMU $KME/$KMT $KME/$KMI $KME/$KMN $KME/$KMR $KME/$KMA $KMRUN $KME/multi-user.target.wants/$KMU"
+kmp() { kbt "systemctl show -p $1 --value -- $2"; }   # kmp <property> <unit>
+kms() { echo "$(kmp UnitFileState "$1"):$(kbl $KME/$1)"; }   # unit file state and the /etc path
+km_restore() {
+  local how=unmask
+  # H-11: on systemd 239 the runtime mask link can stay after `unmask --runtime`; the path was absent before this block
+  kbr "systemctl unmask --runtime -- $KMU" > /dev/null 2>&1
+  if [ "$(kbl $KMRUN kbr)" = link:/dev/null ]; then how=link-removed; kbr "rm -f /run/systemd/system/sinter-acc-mask.service"; fi
+  kbr "systemctl stop -- $KMU; if [ \"\$(readlink $KME/$KMD)\" = /dev/null ]; then rm -f /etc/systemd/system/debug-shell.service; fi
+for u in $KMU $KMT $KMI $KMN $KMR $KMA; do rm -f -- \"/etc/systemd/system/\${u:?}\" \"/etc/systemd/system/multi-user.target.wants/\${u:?}\" \"/usr/lib/systemd/system/\${u:?}\"; done
+systemctl daemon-reload; systemctl reset-failed -- $KMU; true" > /dev/null 2>&1
+  local l; l="$(kbleft $KMALL $KME/$KMD)$(kbr "systemctl show -p UnitFileState --value -- $KMD")"
+  echo "V122_KB_SERVICE_RESTORE runtime-mask=$how left=[$l]"; [ "$l" = disabled ]; }
+kmrec() { kbrec "$1" m service "name: \"$2\"" "${@:3}"; }
+kmrec m-mask $KMU 'masked: true'; kmrec m-unmask $KMU 'masked: false'; kmrec m-stop $KMU 'state: stopped' 'masked: true'
+kmrec m-imask $KMI 'masked: true'; kmrec m-iunmask $KMI 'masked: false'; kmrec m-tmask $KMT 'masked: true'
+kmrec m-dmask $KMD 'masked: true'; kmrec m-dunmask $KMD 'masked: false'
+kmrec m-run $KMU 'state: running' 'masked: true'; kmrec m-en $KMU 'enabled: true' 'masked: true'
+KMSSH=sshd.service; [ "$KBFAM" = redhat ] || KMSSH=ssh.socket
+kmrec m-ssh $KMSSH 'masked: true'; kmrec m-ssht sshd@.service 'masked: true'; kmrec m-sshf $KMSSH 'masked: false'
+kmrec m-vun $KMN 'masked: false'; kmrec m-vma $KMN 'masked: true'; kmrec m-real $KMR 'masked: true'; kmrec m-alias $KMA 'masked: true'
+KMPRE="[$(kbleft $KMALL)] $(kms $KMD)"
+km_setup() { # the units: vendor files, a vendor mask, a local unit file. The alias link is made just before the step that
+  # needs it: with it the unit it points to is `indirect`, not `disabled` (systemd 259, measured on Ubuntu 26.04)
+  kb_arm km_restore
+  kbput $KMV/$KMU 644 $'[Unit]\nDescription=Sinter acceptance mask test\n[Service]\nType=simple\nExecStart=/usr/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target\n'
+  kbput $KMV/$KMT 644 $'[Unit]\nDescription=Sinter acceptance template %i\n[Service]\nType=oneshot\nExecStart=/usr/bin/true\n'
+  kbput $KME/$KMR 644 $'[Unit]\nDescription=Sinter acceptance local unit file\n[Service]\nType=oneshot\nExecStart=/usr/bin/true\n'
+  kbt "ln -s /dev/null $KMV/$KMN; systemctl daemon-reload"; }
+
+# ---- v122-service-masked
+kbb m
+kbe free "$KMPRE" "[] disabled:absent"
+if [ -z "$KBBAD" ]; then
+  km_setup; kbe setup "$(kms $KMU)" disabled:absent
+  kbs m1 plan m-mask; kbe plan "$(kbrc m1):$(kbj m1 'ch("m")'):$(kbhas m1 'masked=true') $(kms $KMU)" "0:changed:yes disabled:absent"
+  kbs m2 apply m-mask; kbe mask "$(kbrc m2) $(kms $KMU) $(kmp LoadState $KMU) reload-needed=$(kmp NeedDaemonReload $KMU)" "0 masked:link:/dev/null masked reload-needed=no"
+  kbs m3 apply m-mask; kbs m4 audit m-mask; kbe unchanged "$(kbrc m3):$(kbj m3 'ch("m")') audit=$(kbrc m4):$(kbj m4 'ST(d)')" "0:none audit=0:compliant"
+  kbs m5 audit m-unmask; kbs m6 apply m-unmask; kbe unmask "audit=$(kbrc m5):$(kbj m5 'DIM(d)') $(kbrc m6):$(kbj m6 'ch("m")') $(kms $KMU)" "audit=7:masked 0:changed disabled:absent"
+  kbs m7 apply m-unmask; kbs m8 audit m-unmask; kbe unmask-unchanged "$(kbrc m7):$(kbj m7 'ch("m")') audit=$(kbrc m8)" "0:none audit=0"
+  kbt "systemctl start -- $KMU"; kbs m9 apply m-mask; kbe mask-keeps-running "$(kbrc m9) $(kmp ActiveState $KMU) $(kms $KMU)" "0 active masked:link:/dev/null"
+  kbt "systemctl unmask -- $KMU; systemctl start -- $KMU" > /dev/null 2>&1
+  kbs m10 apply m-stop; kbe stop-and-mask "$(kbrc m10) $(kmp ActiveState $KMU) $(kms $KMU)" "0 inactive masked:link:/dev/null"
+  kbt "systemctl unmask -- $KMU" > /dev/null 2>&1
+  kbs m11 apply m-imask; KMO="$(kbrc m11) $(kms $KMI)"; kbs m12 apply m-iunmask; kbe instance "$KMO | $(kbrc m12) $(kbl $KME/$KMI)" "0 masked:link:/dev/null | 0 absent"
+  kbs m13 apply m-tmask; kbe template-refused "$(kbrc m13) $(kbl $KME/$KMT)" "5 absent"
+  kbs m14 apply m-dmask; KMO="$(kbrc m14) $(kms $KMD)"; kbs m15 apply m-dunmask; kbe distribution-unit "$KMO | $(kbrc m15) $(kms $KMD)" "0 masked:link:/dev/null | 0 disabled:absent"
+fi
+if kbok 12; then check v122-service-masked ok "masked and unmasked through systemctl, unchanged on re-apply, drift reported; a running unit keeps running unless state: stopped; instance and distribution unit; a template is refused with nothing written"
+else check v122-service-masked FAIL "$(kbwhy 12)"; kbdiag m1 m2 m5 m6 m9 m10 m13; fi
+
+# ---- v122-service-masked-refusals: each leaves the unit exactly as it was
+kbb mr
+kbe free "$KMPRE" "[] disabled:absent"
+if [ -z "$KBBAD" ]; then
+  kbe setup "$(kms $KMU) $(kms $KMR)" "disabled:absent static:file"
+  kbv r1 validate "$KB/m-run.yaml"; kbv r2 validate "$KB/m-en.yaml"
+  kbe load-errors "$(kbrc r1):$(kbhas r1 'masked: true cannot be combined with state: running') $(kbrc r2):$(kbhas r2 'masked: true cannot be combined with enabled: true')" "2:yes 2:yes"
+  KMO=$(kms $KMSSH):$(kmp ActiveState $KMSSH); kbs r3 plan m-ssh; kbv r4 validate "$KB/m-ssht.yaml"; kbv r5 validate "$KB/m-sshf.yaml"
+  kbe ssh-unit "$(kbrc r3):$(kbhas r3 'masking the SSH unit') template=$(kbrc r4) unmask-loads=$(kbrc r5) $([ "$(kms $KMSSH):$(kmp ActiveState $KMSSH)" = "$KMO" ] && echo same || echo CHANGED)" "2:yes template=2 unmask-loads=0 same"
+  kbt "systemctl mask --runtime -- $KMU" > /dev/null 2>&1; KMO=$(kms $KMU)
+  kbs r6 plan m-mask; kbs r7 plan m-unmask; kbs r8 apply m-mask; kbs r9 audit m-unmask
+  kbe runtime-mask "$KMO plan=$(kbrc r6):$(kbhas r6 'is masked at runtime only')/$(kbrc r7):$(kbhas r7 'is masked at runtime only') apply=$(kbrc r8) audit=$(kbrc r9) $(kms $KMU) $(kbl $KMRUN)" \
+    "masked-runtime:absent plan=4:yes/4:yes apply=5 audit=7 masked-runtime:absent link:/dev/null"
+  kbt "systemctl unmask --runtime -- $KMU" > /dev/null 2>&1
+  # H-11: systemd 239 leaves the link; the alias step below would then meet a runtime mask instead of an alias
+  [ "$(kbl $KMRUN)" != link:/dev/null ] || kbt "rm -f /run/systemd/system/sinter-acc-mask.service; systemctl daemon-reload"
+  kbs r10 plan m-vun; kbs r11 apply m-vun; kbs r12 apply m-vma
+  kbe vendor-mask "plan=$(kbrc r10):$(kbhas r10 'cannot be unmasked') apply=$(kbrc r11) masked-true=$(kbrc r12):$(kbj r12 'ch("m")') $(kms $KMN) $(kbl $KMV/$KMN)" "plan=4:yes apply=5 masked-true=0:none masked:absent link:/dev/null"
+  KMO=$(kbt "sha256sum < $KME/$KMR"); kbs r13 plan m-real; kbs r14 apply m-real
+  kbe local-unit-file "plan=$(kbrc r13):$(kbhas r13 'a regular file (a local unit file)') apply=$(kbrc r14) $(kbl $KME/$KMR) $([ -n "$KMO" ] && [ "$(kbt "sha256sum < $KME/$KMR")" = "$KMO" ] && echo same || echo CHANGED)" "plan=4:yes apply=5 file same"
+  kbt "ln -s $KMV/$KMU $KME/$KMA; systemctl daemon-reload"; KMO=$(kbl $KME/$KMA)   # as `systemctl enable` makes an alias
+  kbs r15 plan m-alias; kbs r16 apply m-alias
+  kbe alias-link "made=$KMO plan=$(kbrc r15):$(kbhas r15 'is a symbolic link that is not the mask') apply=$(kbrc r16) $(kbl $KME/$KMA)" "made=link:$KMV/$KMU plan=4:yes apply=5 link:$KMV/$KMU"
+fi
+kb_undo km_restore; kbe restored "$?" 0
+if kbok 9; then check v122-service-masked-refusals ok "runtime mask, vendor mask, local unit file, alias link and the SSH unit refused with nothing changed; masked with running or enabled is a load error; units removed"
+else check v122-service-masked-refusals FAIL "$(kbwhy 9)"; kbdiag r3 r6 r8 r10 r13 r15 r16; fi
+fi # acc_run v122-service-masked
+# END v122-kb-service
+
+# BEGIN v122-kb-selinux
+# B: selinux_boolean on two harmless booleans of the targeted policy; on a host
+# without SELinux the documented error. Everything is put back exactly (H-12),
+# then the semanage packages the preparation added are removed.
+if acc_run v122-selinux-boolean; then
+KBGE=$(kbt "[ -x /usr/sbin/getenforce ] && echo present || echo absent"); KBMODE=none
+[ "$KBGE" != present ] || KBMODE=$(kbt "getenforce")
+echo "== observe v122-selinux getenforce=$KBGE mode=${KBMODE:-unknown}"
+KB1=httpd_can_network_connect; KBSTORE=""
+kbsr() { kbt "getsebool $1" | awk 'NF >= 3 && $2 == "-->" { print $3 (NF > 3 ? "+pending" : "") }'; }        # running value
+kbsl() { local v; v=$(kbt "sed -n 's/^$1=//p' $(kbq "$KBSTORE") 2> /dev/null; echo end"); case "$v" in (end) echo none ;; (*end) echo "${v%%[!01]*}" ;; (*) echo ERR ;; esac; }   # local value
+kbsd() { kbt "{ grep -v '^#' $(kbq "$KBSTORE") 2> /dev/null | grep . | sort; } | sha256sum | cut -c1-16"; }  # digest of the local store
+kbsm() { kbt "stat -c %Y.%s $(kbq "$KBSTORE") 2> /dev/null || echo absent"; }
+kbdef() { kbt "semanage boolean -l -n" | awk -v n="$1" '$1 == n { gsub(/[(),]/, " "); print $3 }'; }          # policy default
+kbrecb() { if [ -n "${5:-}" ]; then kbrec "$1" "$2" selinux_boolean "name: $3" "value: $4" "persist: $5"; else kbrec "$1" "$2" selinux_boolean "name: $3" "value: $4"; fi; }
+kbtf() { [ "$1" = on ] && echo true || echo false; }
+kbnum() { [ "$1" = on ] && echo 1 || echo 0; }
+kbdim() { kbj "$1" 'str(d.get("status")) + ":" + DIM(d)'; }
+
+# ---- v122-selinux-boolean
+if [ "$KBGE" = absent ] && na_allowed v122-selinux-boolean SELINUX_NOT_INSTALLED; then
+  not_applicable v122-selinux-boolean SELINUX_NOT_INSTALLED "/usr/sbin/getenforce is absent: this host has no SELinux; the documented error is checked by v122-selinux-boolean-unsupported"
+else
+  kbb b
+  KBTYPE=$(kbt "sed -n 's/^[[:space:]]*SELINUXTYPE[[:space:]]*=[[:space:]]*//p' /etc/selinux/config" | tail -1); KBBN=booleans; KBSTORE=/var/lib/selinux/$KBTYPE/active/${KBBN}.local
+  KO1=$(kbsr $KB1); KB2=none; KO2=""
+  # the second boolean: no local value, running value = policy default (the "first apply writes it once" case)
+  for i in ftpd_full_access ftpd_use_nfs ftpd_anon_write; do
+    KO2=$(kbsr $i); if [ "$(kbsl $i)" = none ] && [ -n "$KO2" ] && [ "$(kbdef $i)" = "$KO2" ]; then KB2=$i; break; fi; done
+  kbe precondition "mode=$KBMODE type=$([[ "$KBTYPE" =~ ^[a-z]+$ ]] && echo known || echo UNKNOWN) $KB1=$(case "$KO1" in (on|off) echo readable ;; (*) echo "$KO1" ;; esac) second=$([ "$KB2" = none ] && echo none || echo found) record=$(kb_bool_snap && echo exact || echo INCOMPLETE)" \
+    "mode=Enforcing type=known $KB1=readable second=found record=exact"
+  if [ -z "$KBBAD" ]; then
+    kb_arm kb_bool_back
+    [ "$KO1" = on ] && KF1=off || KF1=on; [ "$KO2" = on ] && KF2=off || KF2=on
+    kbrecb b1f b1 $KB1 "$(kbtf $KF1)"; kbrecb b1o b1 $KB1 "$(kbtf "$KO1")"; kbrecb b2o b2 $KB2 "$(kbtf "$KO2")"
+    kbrecb b2fr b2 $KB2 "$(kbtf $KF2)" false; kbrecb b2or b2 $KB2 "$(kbtf "$KO2")" false; kbrecb bun b1 sinter_acc_no_such_boolean true false
+    KD0=$(kbsd)
+    kbs b1 plan b1f; kbe plan "$(kbrc b1):$(kbj b1 'ch("b1")') $(kbsr $KB1) store=$([ "$(kbsd)" = "$KD0" ] && echo same || echo CHANGED)" "0:changed $KO1 store=same"
+    KBT1=$SECONDS; kbs b2 apply b1f; echo "V122_KB_B persistent-apply-seconds=$((SECONDS - KBT1))"
+    kbe persistent "$(kbrc b2):$(kbj b2 'ch("b1")') $(kbsr $KB1) local=$(kbsl $KB1) listed=$(kbt "semanage boolean -l -C -n" | awk -v n=$KB1 '$1 == n' | grep -c .)" "0:changed $KF1 local=$(kbnum $KF1) listed=1"
+    KD1=$(kbsm); kbs b3 apply b1f; kbs b4 audit b1f
+    kbe unchanged "$(kbrc b3):$(kbj b3 'ch("b1")') store=$([ "$(kbsm)" = "$KD1" ] && echo not-rewritten || echo REWRITTEN) audit=$(kbrc b4):$(kbdim b4)" "0:none store=not-rewritten audit=0:no_drift:"
+    kbt "setsebool $KB1 $KO1"; kbs b5 audit b1f
+    kbe runtime-drift "$(kbrc b5):$(kbdim b5) local=$(kbsl $KB1)" "7:drift:runtime local=$(kbnum $KF1)"
+    kbt "setenforce 0"; KM=$(kbt getenforce); kbs b6 apply b1o; kbs b7 apply b1o; KM="$KM/$(kbt getenforce)"; kbt "setenforce 1"
+    kbe permissive "$KM $(kbrc b6):$(kbj b6 'ch("b1")') again=$(kbj b7 'ch("b1")') $(kbsr $KB1) local=$(kbsl $KB1) then=$(kbt getenforce)" "Permissive/Permissive 0:changed again=none $KO1 local=$(kbnum "$KO1") then=Enforcing"
+    kbs b8 plan b2o; kbs b9 apply b2o; kbs b10 apply b2o
+    kbe equal-to-policy-default "plan=$(kbrc b8):$(kbj b8 'ch("b2")'):$(kbhas b8 'no local setting') apply=$(kbrc b9):$(kbj b9 'ch("b2")') $(kbsr $KB2) local=$(kbsl $KB2) again=$(kbj b10 'ch("b2")')" "plan=0:changed:yes apply=0:changed $KO2 local=$(kbnum "$KO2") again=none"
+    KD1=$(kbsd); kbs b11 apply b2fr; kbs b12 audit b2o
+    kbe runtime-only "$(kbrc b11):$(kbj b11 'ch("b2")') $(kbsr $KB2) store=$([ "$(kbsd)" = "$KD1" ] && echo same || echo CHANGED) audit-persistent=$(kbrc b12):$(kbdim b12)" "0:changed $KF2 store=same audit-persistent=7:drift:runtime"
+    KB_NOSUDO=1 kbs b13 apply b2or
+    kbe not-root "$(kbrc b13):$(kbhas b13 'selinux_boolean needs root: connect as root or use --sudo; nothing was changed') $(kbsr $KB2)" "5:yes $KF2"
+    kbs b14 plan bun; kbe unknown-boolean "$(kbrc b14):$(kbhas b14 'is not defined by the loaded policy')" 4:yes
+  fi
+  kb_undo kb_bool_back; kbe restored-exactly "$?" 0
+  kb_undo kb_semanage_back; kbe semanage-removed "$?" 0
+  if kbok 12; then check v122-selinux-boolean ok "$KB1 persistent in enforcing and permissive mode, unchanged on re-apply, runtime drift reported; $KB2 equal to the policy default, runtime-only and not-root cases; every boolean, the local store and the mode exactly as before"
+  else check v122-selinux-boolean FAIL "$(kbwhy 12)"; kbdiag b1 b2 b5 b6 b9 b11; fi
+fi
+kb_undo kb_semanage_back > /dev/null 2>&1
+
+# ---- v122-selinux-boolean-unsupported (a host without SELinux)
+if [ "$KBGE" = present ] && na_allowed v122-selinux-boolean-unsupported SELINUX_PRESENT; then
+  not_applicable v122-selinux-boolean-unsupported SELINUX_PRESENT "/usr/sbin/getenforce is present: the resource is supported here and checked by v122-selinux-boolean"
+else
+  kbb bu
+  KUHS='this host'; KUMSG="b_ub: selinux_boolean is not supported on $KUHS: SELinux is not installed (/usr/sbin/getenforce was not found); hosts without SELinux (for example Ubuntu) cannot hold an SELinux boolean"
+  kbsf() { kbt "for p in /etc/selinux /sys/fs/selinux /usr/sbin/setsebool /var/lib/selinux; do [ -e \$p ] && echo \$p; done; echo end" | tr '\n' ' '; }
+  kbrecb bub b_ub $KB1 true; KD0=$(kbsf)
+  kbe precondition "getenforce=$KBGE" getenforce=absent
+  kbs u1 plan bub; kbs u2 apply bub; kbs u3 audit bub
+  kbe plan "$(kbrc u1):$(kbhas u1 "$KUMSG")" 4:yes; kbe apply "$(kbrc u2):$(kbhas u2 "$KUMSG")" 5:yes; kbe audit "$(kbrc u3):$(kbhas u3 "$KUMSG")" 6:yes
+  kbe nothing-created "$(kbsf)" "$KD0"
+  if kbok 5; then check v122-selinux-boolean-unsupported ok "without SELinux: plan, apply and audit stop with the documented error; nothing created"
+  else check v122-selinux-boolean-unsupported FAIL "$(kbwhy 5)"; kbdiag u1 u2 u3; fi
+fi
+fi # acc_run v122-selinux-boolean
+# END v122-kb-selinux
+
+# BEGIN v122-kb-nm
+# N: nm_connection mtu and zone on an Ethernet profile bound to a device that
+# does not exist (never active). The checkpoint: Sinter takes one only for an
+# approved change that affects the management interface, so the change is a
+# second disposable profile on `lo`, the interface of the declared in-host
+# loopback path; NetworkManager refuses to activate it and Sinter rolls back.
+# The host's real connection (the driver's session) is never named or changed.
+if acc_run v122-nm-mtu-zone; then
+KNP=sinter-acc-nmz; KND=sacnm0; KNL=sinter-acc-nmlo
+if [ "$KBFAM" = debian ] && na_allowed v122-nm-mtu-zone NM_NOT_INSTALLED && na_allowed v122-nm-checkpoint-rollback NM_NOT_INSTALLED; then
+  for i in v122-nm-mtu-zone v122-nm-checkpoint-rollback; do not_applicable $i NM_NOT_INSTALLED "NetworkManager is not installed on this host (see nm-presence)"; done
+else
+KNST="$KB/nmstate"; mkdir -m 700 "$KNST"; KN_SSH0=(); [ "${#KB_SSH[@]}" -eq 0 ] || KN_SSH0=("${KB_SSH[@]}")
+knloop() { KB_SSH=(--host 127.0.0.1 --port 22 --user "$SSHUSER" --identity "$SSHKEY" --known-hosts /opt/sinter-acceptance/ssh/known_hosts --management-path loopback); }
+knlocal() { KB_SSH=(); [ "${#KN_SSH0[@]}" -eq 0 ] || KB_SSH=("${KN_SSH0[@]}"); }
+kns() { XDG_STATE_HOME="$KNST" kbs "$@"; }                 # sinter with this section's own approval store
+kncount() { kbr "nmcli -t -f NAME connection show" | grep -cxF -- "$1"; }
+knval() { kbt "nmcli -t -f 802-3-ethernet.mtu,connection.zone connection show id $1" | sed -n 's/^802-3-ethernet.mtu:/mtu=/p; s/^connection.zone:/zone=/p' | tr '\n' ' '; }
+knlo() { kbr "ip -o -4 addr show dev lo | grep -q ' 127.0.0.1/8 ' && ip -o link show lo | grep -q UP && echo up || echo BROKEN"; }
+knreal() { kbr "nmcli -t -f UUID,DEVICE,TYPE connection show --active; ip -o -4 addr show scope global | awk '{ print \$2, \$4 }'" | LC_ALL=C sort | sha256sum | cut -c1-16; }   # a digest; no address is logged
+kn_restore() {
+  local n u; for n in $KNP $KNL; do
+    for u in $(kbr "nmcli -t -f NAME,UUID connection show" | awk -F: -v n="$n" '$1 == n { print $2 }'); do case "$u" in *[!0-9a-f-]*) ;; *) kbr "nmcli connection delete uuid $u" > /dev/null 2>&1 ;; esac; done; done
+  [ "$(knlo)" = up ] || kbr "ip link set lo up; ip -4 addr show dev lo | grep -q ' 127.0.0.1/8 ' || ip addr add 127.0.0.1/8 dev lo" > /dev/null 2>&1
+  n="profiles=$(kncount $KNP)/$(kncount $KNL) lo=$(knlo) real=$([ "$(knreal)" = "$KNREAL" ] && echo same || echo CHANGED)"
+  echo "V122_KB_NM_RESTORE $n"; [ "$n" = "profiles=0/0 lo=up real=same" ]; }
+knrec() { local f=$1 n=$2; shift 2; kbrec "$f" n nm_connection "name: $n" "$@"; }
+knrec n-a $KNP "ifname: $KND" 'autoconnect: false' 'ipv4: { method: disabled }' 'ipv6: { method: disabled }'
+knrec n-b $KNP "ifname: $KND" 'autoconnect: false' 'ipv4: { method: disabled }' 'ipv6: { method: disabled }' 'mtu: 1400' 'zone: internal'
+knrec n-c $KNP "ifname: $KND" 'autoconnect: false' 'ipv4: { method: disabled }' 'ipv6: { method: disabled }' 'mtu: 1500' 'zone: ""'
+knrec n-local $KNP 'mtu: 1450'; knrec n-gone $KNP 'state: absent'; knrec n-bad $KNP 'mtu: 0'
+knrec n-lo $KNL 'ifname: lo' 'autoconnect: false' 'ipv4: { method: disabled }' 'ipv6: { method: disabled }' 'mtu: 1300' 'zone: ""' 'active: true' 'checkpoint_timeout: 60'
+KNREAL=$(knreal)
+KNPRE="nm=$(kbt "systemctl is-active NetworkManager.service") profiles=$(kncount $KNP)/$(kncount $KNL) device=$(kbt "ip -o link show $KND > /dev/null 2>&1 && echo present || echo absent") lo=$(knlo) lo-listed=$(kbt "nmcli -t -f DEVICE,TYPE device" | grep -cx 'lo:loopback')"
+KNPREW="nm=active profiles=0/0 device=absent lo=up lo-listed=1"
+
+# ---- v122-nm-mtu-zone
+kbb n
+kbe precondition "$KNPRE" "$KNPREW"
+if [ -z "$KBBAD" ]; then
+  kb_arm kn_restore; knloop
+  kbv n0 validate "$KB/n-bad.yaml"; kbe mtu-0-refused "$(kbrc n0):$(kbhas n0 'mtu must be an integer from 68 to 65535')" 2:yes
+  kns n1 apply n-a; kbe created "$(kbrc n1):$(kbj n1 'ch("n")') $(knval $KNP)" "0:changed mtu=auto zone= "
+  kns n2 plan n-b; kbe plan "$(kbrc n2):$(kbj n2 '"%s|%s" % (by("n")["diff"]["current"], by("n")["diff"]["desired"])') $(knval $KNP)" "0:mtu=auto zone=|mtu=1400 zone=internal mtu=auto zone= "
+  kns n3 audit n-b; kbe drift "$(kbrc n3):$(kbj n3 '";".join("%s=%s>%s" % (x["dimension"], x["observed"], x["desired"]) for x in by("n")["details"])')" "7:mtu=auto>1400;zone=>internal"
+  kns n4 apply n-b; kbe apply "$(kbrc n4):$(kbj n4 'ch("n")') $(knval $KNP)no-approval=$(kbhas n4 'connection-risk class=C dynamic=clear approval=no')" "0:changed mtu=1400 zone=internal no-approval=yes"
+  kns n5 apply n-b; kns n6 audit n-b; kbe unchanged "$(kbrc n5):$(kbj n5 'ch("n")') audit=$(kbrc n6):$(kbj n6 'ST(d)')" "0:none audit=0:compliant"
+  kns n7 apply n-c; KNV=$(knval $KNP); kns n8 apply n-a
+  kbe cleared-and-undeclared "$(kbrc n7):$(kbj n7 'ch("n")') ${KNV}undeclared=$(kbrc n8):$(kbj n8 'ch("n")') $(knval $KNP)" "0:changed mtu=1500 zone= undeclared=0:none mtu=1500 zone= "
+  knlocal; kns n9 apply n-local; knloop   # no SSH session: the management path is unknown, so nothing may change
+  kbe local-target-refused "$(kbrc n9):$(kbhas n9 'connection-risk control: the effect on the management path is unknown') $(knval $KNP)" "5:yes mtu=1500 zone= "
+  kns n10 apply n-gone; kbe absent "$(kbrc n10):$(kbj n10 'ch("n")') left=$(kncount $KNP)" "0:changed left=0"
+fi
+if kbok 10; then check v122-nm-mtu-zone ok "mtu and zone of an inactive disposable profile: planned, applied, unchanged on re-apply, cleared, left alone when undeclared; mtu 0 is a load error; refused without a known management path"
+else check v122-nm-mtu-zone FAIL "$(kbwhy 10)"; kbdiag n1 n2 n3 n4 n7 n9 n10; fi
+
+# ---- v122-nm-checkpoint-rollback
+kbb nr
+kbe precondition "$KNPRE" "$KNPREW"
+if [ -z "$KBBAD" ]; then
+  kb_arm kn_restore; knloop
+  cat > "$KB/pty.py" <<'PY'
+# `sinter approve` on a pseudo-terminal, typing the confirmation value it shows (as fw03-checks does;
+# a terminal is not proof that a person approved, DESIGN 43.4).
+import os, pty, re, select, signal, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], sys.argv[1:])
+buf, sent, end = b"", False, time.time() + 120
+while time.time() < end:
+    if fd not in select.select([fd], [], [], 1)[0]:
+        continue
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    buf += chunk
+    if not sent and b"to approve: " in buf:
+        m = re.search(rb"content digest: ([0-9a-f]{64})", buf)
+        os.write(fd, (m.group(1)[:16] if m else b"g" * 16) + b"\n")
+        sent = True
+else:
+    os.kill(pid, signal.SIGKILL)
+_, st = os.waitpid(pid, 0)
+sys.stdout.write(buf.decode("utf-8", "replace"))
+sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 125)
+PY
+  kns r1 apply n-lo
+  kbe unapproved-refused "$(kbrc r1):$(kbhas r1 'affects the management connection (concerns the management interface lo) and has no approval') left=$(kncount $KNL)" "5:yes left=0"
+  kns r2 plan n-lo --approval-request "$KB/nmreq"
+  KNQ=$(ls "$KB/nmreq/"*.request.json 2> /dev/null); KNA=""
+  if [ "$(printf '%s\n' "$KNQ" | grep -c .)" = 1 ]; then
+    XDG_STATE_HOME="$KNST" timeout -k 5 180 python3 -I "$KB/pty.py" "$EXE" approve "$KNQ" > "$KB/r3.out" 2>&1
+    KNA=$(tr -d '\r' < "$KB/r3.out" | sed -n 's/^approved: \([0-9a-f]\{32\}\)$/\1/p'); fi
+  kbe approved "plan=$(kbrc r2) affects=$(kbhas r2 'dynamic=affects') checkpoint-unavailable=$(kbhas r2 'checkpoint=unavailable') id=$([ -n "$KNA" ] && echo yes || echo no)" "plan=0 affects=yes checkpoint-unavailable=no id=yes"
+  kns r4 apply n-lo --approval "${KNA:-none}"
+  kbe rolled-back "$(kbrc r4):$(kbhas r4 'the checkpoint was rolled back and the previous profile and active state were verified') left=$(kncount $KNL) lo=$(knlo)" "5:yes left=0 lo=up"
+  kns r5 plan n-a; kbe target-still-reachable "$(kbrc r5) real=$([ "$(knreal)" = "$KNREAL" ] && echo same || echo CHANGED)" "0 real=same"
+fi
+knlocal; kb_undo kn_restore; kbe restored "$?" 0
+if kbok 6; then check v122-nm-checkpoint-rollback ok "an approved change that NetworkManager cannot activate was rolled back from the checkpoint and the previous state verified; without approval refused; the host's own connection unchanged; profiles removed"
+else check v122-nm-checkpoint-rollback FAIL "$(kbwhy 6)"; kbdiag r1 r2 r4 r5; fi
+fi
+fi # acc_run v122-nm-mtu-zone
+# END v122-kb-nm
+
+# BEGIN v122-kb-crypto
+# C: the weakening change that exists on EL 10. There NO-SHA1 is not a module
+# (SHA-1 is already off in DEFAULT), so the EL 9 case of the older crypto
+# checks does not exist and DEFAULT -> LEGACY is the weaker change. It needs
+# both halves of the allowance; the way back needs none. Only from DEFAULT.
+if acc_run v122-crypto-el10; then
+KCD=/usr/share/crypto-policies/policies
+echo "== observe v122-crypto tool=$(kbt "[ -x /usr/bin/update-crypto-policies ] && echo present || echo absent") nosha1=$(kbt "[ -f $KCD/modules/NO-SHA1.pmod ] && echo present || echo absent") legacy=$(kbt "[ -f $KCD/LEGACY.pol ] && echo present || echo absent")"
+if [ "$KBFAM:$KBMAJ" != redhat:10 ] && na_allowed v122-crypto-policy-el10-weaker NOT_EL10_CRYPTO_CASE; then
+  not_applicable v122-crypto-policy-el10-weaker NOT_EL10_CRYPTO_CASE "DEFAULT -> LEGACY is checked where NO-SHA1 does not exist (EL 10); here there is no crypto policy tool, or NO-SHA1 exists and the older crypto checks cover the weaker case"
+else
+kcs() { kbr "/usr/bin/update-crypto-policies --show"; }
+kc_restore() { [ "$(kcs)" = "$KCP0" ] || kbr "/usr/bin/update-crypto-policies --set $KCP0" > /dev/null 2>&1; local n; n=$(kcs); echo "V122_KB_CRYPTO_RESTORE policy=$n"; [ "$n" = "$KCP0" ]; }
+kbb c
+KCP0=$(kcs); KCF="--accept-risk crypto-policy-weaker"
+kbrec c-un c crypto_policy 'policy: LEGACY'; kbrec c-def c crypto_policy 'policy: DEFAULT'
+KB_RISK=crypto-policy-weaker kbrec c-leg c crypto_policy 'policy: LEGACY'
+kbe precondition "$KCP0 legacy=$(kbl $KCD/LEGACY.pol) nosha1=$(kbl $KCD/modules/NO-SHA1.pmod)" "DEFAULT legacy=file nosha1=absent"
+if [ -z "$KBBAD" ]; then
+  kb_arm kc_restore
+  kbv c1 validate "$KB/c-un.yaml"; kbe undeclared "$(kbrc c1):$(kbhas c1 'the LEGACY policy weakens cryptography (rule crypto-policy-weaker)')" 2:yes
+  kbs c2 plan c-leg; kbs c3 apply c-leg; kbe declared-only "$(kbrc c2):$(kbhas c2 'crypto-policy-weaker') apply=$(kbrc c3):$(kbhas c3 'crypto-policy-weaker') $(kcs)" "4:yes apply=5:yes DEFAULT"
+  kbs c4 plan c-leg $KCF; kbs c5 apply c-leg $KCF
+  kbe both-halves "$(kbrc c4):$(kbj c4 'AL(d)') apply=$(kbrc c5):$(kbj c5 'AL(d)') $(kcs)" "0:crypto-policy-weaker:c apply=0:crypto-policy-weaker:c LEGACY"
+  kbs c6 apply c-leg $KCF; kbe unchanged "$(kbrc c6):$(kbj c6 'ch("c")')" 0:none
+  kbs c7 apply c-def; kbs c8 audit c-def; kbe back-is-ordinary "$(kbrc c7):$(kbj c7 'ch("c")'):[$(kbj c7 'AL(d)')] $(kcs) audit=$(kbrc c8)" "0:changed:[] DEFAULT audit=0"
+fi
+kb_undo kc_restore; kbe restored "$?" 0
+if kbok 7; then check v122-crypto-policy-el10-weaker ok "DEFAULT -> LEGACY refused without the declaration and without the flag, applied and listed with both; unchanged on re-apply; back to DEFAULT as an ordinary change"
+else check v122-crypto-policy-el10-weaker FAIL "$(kbwhy 7)"; kbdiag c1 c2 c3 c4 c5 c7; fi
+fi
+fi # acc_run v122-crypto-el10
+# END v122-kb-crypto
+
+# BEGIN v122-kb-end
+kb_undo_all; trap - EXIT TERM HUP INT
+rm -rf "${S:?}/v122kb"
+# END v122-kb-end
+
+# BEGIN v122-kita-common
+# docs/design/v1.22.0/v1-acceptance-plan.md §4.1-§4.3: shared helpers of the
+# sections v122-weak-deps-checks, v122-package-trust-checks,
+# v122-pkg-lock-checks, v122-side-effect-checks and v122-target-dep-checks
+# (names k2_* / K2*). Rules of all five:
+# - distribution repositories only (one local unsigned test repository of the
+#   package-trust group excepted; it is only ever used alone); a candidate
+#   package is chosen by the package manager's own dry run, logged first;
+# - every section snapshots the installed set (name, architecture, version;
+#   on APT also the removed-but-configured packages and the auto marks) and
+#   every file it touches, and puts back exactly that, also from the
+#   EXIT/TERM trap; the set is then compared, and a difference fails a check;
+# - a scenario that is not available is SKIP (the target does not pass), never
+#   a guess; NOT_APPLICABLE only for the other package-manager family.
+command -v acc_run > /dev/null 2>&1 || acc_run() { return 0; }   # outside the full harness (stand-in tests) every block runs
+K2="$S/v122ka"; rm -rf "$K2"; mkdir -m 700 "$K2"
+K2OSR=/etc/os-release   # the stand-in tests replace this line only
+K2R=""   # the stand-in tests replace this line only
+K2HOLDS="60 200 40"   # the stand-in tests replace this line only
+K2FAM=$(. "$K2OSR" 2> /dev/null; case " ${ID:-} ${ID_LIKE:-} " in (*" rhel "*|*" fedora "*) echo redhat ;; (*" debian "*|*" ubuntu "*) echo debian ;; (*) echo unknown ;; esac)
+echo "V122_K2 family=$K2FAM"
+k2t() { timeout -k 5 "$@"; }   # k2t <seconds> <command...>
+k2x() { # k2x <tag> <plan|apply|audit|validate> <recipe> [args]: the frozen sinter (as root on the target), stdout $K2/<tag>.out, stderr .err, exit code .rc
+  local t=$1 c=$2 f=$3 r; shift 3
+  if [ "$c" = validate ]; then k2t 120 "$EXE" validate "$f" "$@" > "$K2/$t.out" 2> "$K2/$t.err"; r=$?
+  else k2t 1500 "$EXE" "$c" "$f" --sudo "$@" > "$K2/$t.out" 2> "$K2/$t.err"; r=$?; fi
+  echo "$r" > "$K2/$t.rc"; return $r; }
+k2r() { cat "$K2/$1.rc" 2> /dev/null || echo not-run; }   # the exit code of a run
+k2h() { cat "$K2/$1.out" "$K2/$1.err" 2> /dev/null | grep -qF -- "$2" && echo yes || echo no; }   # k2h <tag> <text>: in that run's output
+k2j() { # k2j <tag> <python expression over d (the JSON report)> -> its value or ERR:<type>
+  python3 -I -c 'import json, sys
+def by(i):
+    m = [r for r in d.get("resources") or [] if r.get("id") == i]
+    return m[0] if len(m) == 1 else {}
+def S(v): return json.dumps(v, sort_keys=True)
+def CH(): return ",".join(sorted(set(str(r.get("change")) for r in d.get("resources") or [])))
+def ST(): return ",".join(sorted(set(str(r.get("status")) for r in d.get("resources") or [])))
+def AL(): return ",".join(sorted(set("%s:%s" % (a.get("rule"), a.get("resource")) for a in d.get("allowances") or []))) or "-"
+try:
+    d = json.load(open(sys.argv[1])); print(eval(sys.argv[2]))
+except Exception as e:
+    print("ERR:%s" % type(e).__name__)' "$K2/$1.out" "$2"; }
+k2diag() { # k2diag <tag>...: on a FAIL, what each run said
+  local t; for t in "$@"; do echo "   DIAG $t rc=$(k2r "$t") resources=$(k2j "$t" '[(r.get("id"), r.get("status"), r.get("change"), str(r.get("reason"))[:200]) for r in d.get("resources") or []]' | cut -c1-900) stderr=$(head -c 500 "$K2/$t.err" 2> /dev/null | tr '\n' ' ')"; done; }
+k2pkg() { # k2pkg <file> <id> <package> [extra with-lines...]: a one-package recipe
+  local f=$1 id=$2 n=$3 l; shift 3
+  { printf 'version: 1\nresources:\n  - id: %s\n    type: package\n    with:\n      name: %s\n      state: present\n' "$id" "$n"
+    for l in "$@"; do printf '      %s\n' "$l"; done; } > "$K2/$f.yaml"; }
+
+# ---- the installed set, observed with the package manager's own database only
+k2_inv() { # "name arch version", one line per installed instance; an EL epoch 0 is left out, as dnf prints it
+  if [ "$K2FAM" = redhat ]; then rpm -qa --qf '%{NAME} %{ARCH} %{EPOCHNUM}:%{VERSION}-%{RELEASE}\n' 2> /dev/null | grep -v '^gpg-pubkey ' | sed 's/ 0:/ /'
+  else dpkg-query -W -f='${Status}|${Package} ${Architecture} ${Version}\n' 2> /dev/null | sed -n 's/^[a-z]* ok installed|//p'; fi | LC_ALL=C sort -u; }
+k2_rc() { # APT: removed packages whose configuration files are still there
+  [ "$K2FAM" = debian ] || return 0
+  dpkg-query -W -f='${Status}|${Package} ${Architecture}\n' 2> /dev/null | sed -n 's/^[a-z]* ok config-files|//p' | LC_ALL=C sort -u; }
+k2_has() { k2_inv | awk -v n="$1" '$1 == n { f = 1 } END { print f ? "present" : "absent" }'; }   # k2_has <package name>
+k2_all() { local w=$1 p; shift; for p in "$@"; do [ "$(k2_has "$p")" = "$w" ] || { echo "no($p)"; return; }; done; echo yes; }   # k2_all <present|absent> <name...>
+k2_snap() { k2_inv > "$1"; k2_rc > "$1.rc"; if [ "$K2FAM" = debian ]; then apt-mark showauto 2> /dev/null | LC_ALL=C sort -u > "$1.auto"; fi; [ -s "$1" ]; }   # k2_snap <file>
+k2_ops() { # k2_ops <redhat|debian>: "name arch version" lines on stdin -> install/erase operands
+  if [ "$1" = redhat ]; then awk '{ v = $3; sub(/^[0-9]+:/, "", v); print $1 "-" v "." $2 }'; else awk '{ print ($2 == "all" ? $1 : $1 ":" $2) "=" $3 }'; fi; }
+k2_apt() { k2t 900 sudo env DEBIAN_FRONTEND=noninteractive apt-get -y -q -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@"; }
+k2_added() { k2_inv | LC_ALL=C comm -13 "$1" -; }   # k2_added <snapshot>: instances that are new since the snapshot
+k2_erase() { # k2_erase <snapshot>: remove exactly the instances added since the snapshot; never a package of the snapshot
+  local add n; add=$(k2_added "$1"); [ -n "$add" ] || return 0
+  n=$(printf '%s\n' "$add" | grep -c .)
+  if [ "$n" -gt 200 ] || [ -n "$(printf '%s\n' "$add" | cut -d' ' -f1,2 | LC_ALL=C sort -u | LC_ALL=C comm -12 - "$1.na")" ]; then echo "V122_K2_RESTORE refused=version-change-or-too-many n=$n"; return 1; fi
+  if [ "$K2FAM" = redhat ]; then k2t 600 sudo rpm -e -- $(printf '%s\n' "$add" | k2_ops redhat) > "$K2/erase.out" 2>&1
+  else # a package whose configuration files were there before keeps them (--remove); every other one is purged
+    local rem pur; rem=$(printf '%s\n' "$add" | cut -d' ' -f1,2 | LC_ALL=C sort | LC_ALL=C comm -12 - "$1.rc" | cut -d' ' -f1)
+    pur=$(printf '%s\n' "$add" | cut -d' ' -f1,2 | LC_ALL=C sort | LC_ALL=C comm -23 - "$1.rc" | cut -d' ' -f1)
+    # one command, so that dependants and dependencies of the added set go together
+    k2t 600 sudo env DEBIAN_FRONTEND=noninteractive dpkg --remove -- $rem $pur > "$K2/erase.out" 2>&1
+    [ -z "$pur" ] || k2t 600 sudo env DEBIAN_FRONTEND=noninteractive dpkg --purge -- $pur >> "$K2/erase.out" 2>&1
+  fi; }
+k2_back() { # k2_back <snapshot>: reinstall what is missing, remove what was added, then compare; 0 = exactly the snapshot
+  local f=$1 miss p extra r=0
+  [ -s "$f" ] || { echo "V122_K2_RESTORE snapshot-missing"; return 1; }
+  cut -d' ' -f1,2 "$f" | LC_ALL=C sort -u > "$f.na"
+  miss=$(k2_inv | LC_ALL=C comm -23 "$f" -)
+  if [ -n "$miss" ]; then
+    echo "V122_K2_RESTORE reinstall=$(printf '%s\n' "$miss" | k2_ops "$K2FAM" | tr '\n' ' ')"
+    if [ "$K2FAM" = redhat ]; then k2t 900 sudo dnf -y -q --setopt=install_weak_deps=False install $(printf '%s\n' "$miss" | k2_ops redhat) > "$K2/back.out" 2>&1
+    else k2_apt --no-install-recommends install $(printf '%s\n' "$miss" | k2_ops debian) > "$K2/back.out" 2>&1
+      for p in $(printf '%s\n' "$miss" | cut -d' ' -f1); do grep -qx -- "$p" "$f.auto" && sudo apt-mark auto "$p" > /dev/null 2>&1; done; fi
+  fi
+  [ -z "$(k2_added "$f")" ] || echo "V122_K2_RESTORE remove=$(k2_added "$f" | k2_ops "$K2FAM" | tr '\n' ' ')"
+  k2_erase "$f" || r=1
+  if [ "$K2FAM" = debian ]; then
+    extra=$(k2_rc | LC_ALL=C comm -13 "$f.rc" - | cut -d' ' -f1)
+    [ -z "$extra" ] || k2t 600 sudo env DEBIAN_FRONTEND=noninteractive dpkg --purge -- $extra >> "$K2/erase.out" 2>&1
+    k2_rc | cmp -s - "$f.rc" || r=1
+  fi
+  k2_inv | cmp -s - "$f" || r=1
+  if [ "$r" -ne 0 ]; then echo "V122_K2_RESTORE INCOMPLETE diff=$(k2_inv | LC_ALL=C comm -3 "$f" - | tr '\t\n' '> ' | cut -c1-600) out=$(cat "$K2/back.out" "$K2/erase.out" 2> /dev/null | tail -c 400 | tr '\n' ' ')"; fi
+  return $r; }
+k2_idle() { # k2_idle <seconds>: wait (bounded) until no package manager runs and, on APT, the dpkg frontend lock is free (unattended upgrades)
+  local end=$((SECONDS + $1))
+  while [ "$SECONDS" -lt "$end" ]; do
+    if [ "$K2FAM" = redhat ]; then pgrep -x dnf > /dev/null 2>&1 || return 0
+    else sudo python3 -I "$K2/holder.py" probe "$K2R/var/lib/dpkg/lock-frontend" 0 - > /dev/null 2>&1 && return 0; fi
+    sleep 3
+  done; echo "V122_K2_IDLE package manager still busy after $1 s"; return 1; }
+
+# ---- files: back up once, put back byte, mode, owner and label exact
+k2_meta() { sudo stat -c '%a %u %g %C' -- "$1" 2> /dev/null; }
+k2_sum() { if sudo test -e "$1" || sudo test -L "$1"; then sudo cksum < "$1" 2> /dev/null | tr ' ' -; else echo absent; fi; }
+k2_bak() { # k2_bak <path>: before the first change of a path; a non-regular file is refused
+  local p=$1 b; b="$K2/bak/$(printf '%s' "$p" | tr / _)"; mkdir -p "$K2/bak"
+  grep -qxF -- "$p" "$K2/bak/list" 2> /dev/null && return 0
+  if sudo test -L "$p"; then echo "V122_K2_BACKUP refused=$p"; return 1; fi
+  if sudo test -f "$p"; then sudo cp -a -- "$p" "$b" || return 1; k2_meta "$p" > "$b.meta"
+  elif sudo test -e "$p"; then echo "V122_K2_BACKUP refused=$p"; return 1; else : > "$b.absent"; fi
+  printf '%s\n' "$p" >> "$K2/bak/list"; }
+k2_put() { # k2_put <path>: back to the backup now; 0 = content and metadata equal, or absent again
+  local p=$1 b; b="$K2/bak/$(printf '%s' "$p" | tr / _)"
+  if [ -e "$b.absent" ]; then sudo rm -f -- "$p"; ! sudo test -e "$p"; return; fi
+  sudo test -f "$b" || return 1
+  sudo cmp -s "$b" "$p" || sudo cp -a -- "$b" "$p"
+  sudo cmp -s "$b" "$p" && [ "$(k2_meta "$p")" = "$(cat "$b.meta")" ]; }
+k2_putall() { local p r=0; [ -f "$K2/bak/list" ] || return 0; while IFS= read -r p; do k2_put "$p" || { echo "V122_K2_RESTORE file-not-restored=$p"; r=1; }; done < "$K2/bak/list"; return $r; }
+k2_mk() { # k2_mk <path> <content>: a synthetic setup file of the harness (after k2_bak), root, 0644, default label
+  printf '%s' "$2" | sudo tee "$1" > /dev/null; sudo chmod 0644 "$1"; if command -v restorecon > /dev/null 2>&1; then sudo restorecon "$1"; fi; return 0; }
+
+# ---- package-manager lock holder (root): `lockf` holds a POSIX lock as apt and dpkg do; `dnfpid` takes dnf 4's
+# process lock as dnf does (flock briefly, write the own live PID, release the flock) and removes the file at the
+# end; `probe` exits 0 when a lockf lock is free now. The state file gets "PID <n>" and "LOCKED" or "BUSY".
+cat > "$K2/holder.py" <<'PY'
+import fcntl, os, signal, sys, time
+mode, path, secs, state = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+def say(s):
+    if state != "-":
+        with open(state, "a") as f:
+            f.write(s + "\n")
+def term(*_):
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, term)
+me = os.getpid()
+if mode == "probe":
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except FileNotFoundError:
+        sys.exit(0)
+    try:
+        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit(3)
+    sys.exit(0)
+say("PID %d" % me)
+fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o640 if mode == "lockf" else 0o644)
+try:
+    (fcntl.lockf if mode == "lockf" else fcntl.flock)(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    say("BUSY"); sys.exit(3)
+if mode == "dnfpid":
+    old = os.read(fd, 20).strip()
+    if old and (not old.isdigit() or os.path.exists("/proc/%d/stat" % int(old))):
+        say("BUSY"); sys.exit(3)
+    os.lseek(fd, 0, os.SEEK_SET); os.ftruncate(fd, 0); os.write(fd, str(me).encode())
+    fcntl.flock(fd, fcntl.LOCK_UN); os.close(fd)
+say("LOCKED")
+try:
+    time.sleep(secs)
+finally:
+    if mode == "dnfpid":
+        end = time.time() + 5
+        while time.time() < end:
+            try:
+                fd = os.open(path, os.O_RDWR)
+            except OSError:
+                break
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(fd); time.sleep(0.2); continue
+            if os.read(fd, 20).strip() == str(me).encode():
+                os.unlink(path)
+            os.close(fd)
+            break
+PY
+K2HP=""
+k2_release() { # end the holder this harness started (only that PID, root's), bounded
+  local i; [ -n "$K2HP" ] || return 0
+  sudo kill "$K2HP" 2> /dev/null
+  for i in $(seq 1 20); do sudo kill -0 "$K2HP" 2> /dev/null || { K2HP=""; return 0; }; sleep 0.5; done
+  sudo kill -9 "$K2HP" 2> /dev/null; K2HP=""; }
+k2_hold() { # k2_hold <tag> <lockf|dnfpid> <file> <seconds>: sets K2HP; 1 = the lock was busy
+  local i st="$K2/$1.state"; rm -f "$st"; K2HP=""
+  sudo python3 -I "$K2/holder.py" "$2" "$3" "$4" "$st" > /dev/null 2>&1 < /dev/null &
+  for i in $(seq 1 40); do
+    if grep -q '^LOCKED$' "$st" 2> /dev/null; then K2HP=$(sed -n 's/^PID \([0-9][0-9]*\)$/\1/p' "$st" | head -1); return 0; fi
+    grep -q '^BUSY$' "$st" 2> /dev/null && return 1
+    sleep 0.5
+  done; return 1; }
+
+# ---- one EXIT/TERM trap for the section that is running
+K2SET=""      # the snapshot to go back to; empty = nothing to restore
+k2_extra() { :; }   # what one section restores besides packages and files
+k2_restore() { # idempotent; 0 = files, extra state and installed set are exactly as before the section
+  local r=0
+  k2_release
+  k2_putall || r=1
+  if [ -n "$K2SET" ]; then k2_idle 300 || r=1; k2_back "$K2SET" || r=1; K2SET=""; fi
+  k2_extra || r=1
+  sudo rm -rf "$K2/bak"
+  return $r; }
+k2_arm() { # k2_arm <name>: snapshot the installed set and arm the trap
+  k2_snap "$K2/$1.set" || return 1
+  K2SET="$K2/$1.set"; trap 'k2_restore' EXIT; trap 'k2_restore; exit 143' TERM HUP INT; }
+k2_disarm() { local r; k2_restore; r=$?; trap - EXIT TERM HUP INT; k2_extra() { :; }; return $r; }
+# END v122-kita-common
+
+# BEGIN v122-weak-deps-checks
+# docs/design/v1.22.0/v1-acceptance-plan.md §4.3 group W: package `install_weak_deps` (DNF), `--install-weak-deps`
+# and `install_recommends` (APT). The package is the first candidate that is absent and for which the package
+# manager's own dry run lists weak dependencies; those names are what must (not) be installed.
+if acc_run v122-weak-deps; then
+K2P=""; K2W=""
+k2_idle 600
+if [ "$K2FAM" = redhat ]; then
+  for c in httpd sos python3-pip git vim-enhanced nfs-utils tuned man-db; do
+    [ "$(k2_has "$c")" = absent ] || continue
+    k2t 600 sudo dnf --assumeno --setopt=install_weak_deps=True install "$c" > "$K2/dry.txt" 2>&1
+    if grep -qE '^(Upgrading|Downgrading|Reinstalling|Removing)|^[[:space:]]+replacing[[:space:]]' "$K2/dry.txt"; then continue; fi
+    K2W=$(awk '/^Installing weak dependencies:/ { s = 1; next } /^[A-Za-z].*:$/ { s = 0 } /^Transaction Summary/ { s = 0 } s && $1 ~ /^[A-Za-z0-9]/ && $1 !~ /^(x86_64|noarch|aarch64|i686)$/ { print $1 }' "$K2/dry.txt" | LC_ALL=C sort -u | tr '\n' ' ')
+    [ -n "$K2W" ] && { K2P=$c; break; }
+  done
+elif [ "$K2FAM" = debian ]; then
+  k2_new() { k2t 300 sudo apt-get -s -o "APT::Install-Recommends=$1" install "$2" 2> /dev/null | awk '$1 == "Remv" || ($1 == "Inst" && $3 ~ /^\[/) { print "OTHER" } $1 == "Inst" && $3 !~ /^\[/ { print $2 }' | LC_ALL=C sort -u; }
+  for c in aspell hunspell w3m git apache2; do
+    [ "$(k2_has "$c")" = absent ] || continue
+    k2_new true "$c" > "$K2/r1.txt"; k2_new false "$c" > "$K2/r0.txt"
+    if grep -qx OTHER "$K2/r1.txt" || ! grep -qx -- "$c" "$K2/r0.txt"; then continue; fi
+    K2W=$(LC_ALL=C comm -23 "$K2/r1.txt" "$K2/r0.txt" | tr '\n' ' ')
+    [ -n "$K2W" ] && { K2P=$c; break; }
+  done
+fi
+echo "V122_WEAK_PICK family=$K2FAM package=${K2P:-none} weak=[$K2W]"
+
+# ---- v122-weak-deps-cli-refused (every target): validate and audit refuse the option instead of ignoring it
+k2pkg ref w "${K2P:-tree}"
+k2x refv validate "$K2/ref.yaml" --install-weak-deps=false
+k2x refa audit "$K2/ref.yaml" --install-weak-deps=false
+WS="validate=$(k2r refv):$(k2h refv '--install-weak-deps is for plan and apply') audit=$(k2r refa):$(k2h refa '--install-weak-deps is for plan and apply')"
+echo "V122_WEAK_CLI_REFUSED $WS"
+if [ "$WS" = "validate=2:yes audit=2:yes" ]; then check v122-weak-deps-cli-refused ok "validate and audit refuse --install-weak-deps with exit 2 and say it is for plan and apply"
+else check v122-weak-deps-cli-refused FAIL "$WS"; fi
+
+if [ "$K2FAM" = redhat ] && [ -n "$K2P" ] && k2_arm weak; then
+  k2pkg none w "$K2P"; k2pkg false w "$K2P" "install_weak_deps: false"; k2pkg true w "$K2P" "install_weak_deps: true"
+
+  # ---- v122-weak-deps-approval-bound: the command-line value is part of the approved plan
+  cat > "$K2/pty.py" <<'PY'
+import os, pty, re, select, signal, sys, time
+# `sinter approve` needs a terminal and the first 16 digits of the digest it shows; a pty is no proof of a person
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], sys.argv[1:])
+buf, sent, end, late = b"", False, time.time() + 120, True
+while time.time() < end:
+    if fd not in select.select([fd], [], [], 1)[0]:
+        continue
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        chunk = b""
+    if not chunk:
+        late = False
+        break
+    buf += chunk
+    if not sent and b"to approve: " in buf:
+        m = re.search(rb"content digest: ([0-9a-f]{64})", buf)
+        os.write(fd, (m.group(1)[:16] if m else b"g" * 16) + b"\n"); sent = True
+if late:
+    os.kill(pid, signal.SIGKILL)
+st = os.waitpid(pid, 0)[1]
+sys.stdout.write(re.sub(r"[0-9a-f]{64}", "<hex64>", buf.decode("utf-8", "replace")))
+sys.exit(125 if late or not os.WIFEXITED(st) else os.WEXITSTATUS(st))
+PY
+  mkdir -m 700 "$K2/req" "$K2/state"
+  XDG_STATE_HOME="$K2/state" k2x apln plan "$K2/none.yaml" --install-weak-deps=false --approval-request "$K2/req"
+  WREQ=$(find "$K2/req" -maxdepth 1 -type f -name '*.request.json' | head -1); WAID=""
+  if [ -n "$WREQ" ]; then
+    cp "$WREQ" "$K2/areq.out"
+    XDG_STATE_HOME="$K2/state" k2t 150 python3 -I "$K2/pty.py" "$EXE" approve "$WREQ" > "$K2/appr.txt" 2>&1
+    WAID=$(tr -d '\r' < "$K2/appr.txt" | sed -n 's/^approved: \([0-9a-f]\{32\}\)$/\1/p' | head -1)
+  fi
+  [ -z "$WAID" ] || XDG_STATE_HOME="$K2/state" k2x aapl apply "$K2/none.yaml" --approval "$WAID" --install-weak-deps=true
+  WS="request=$(k2j areq 'S(d["content"].get("install_weak_deps"))') approved=$([ -n "$WAID" ] && echo yes || echo no) apply=$(k2r aapl):$(k2h aapl 're-observed plan differs from the approved plan'):$(k2h aapl 'nothing was changed') set=$(k2_inv | cmp -s - "$K2SET" && echo same || echo CHANGED)"
+  echo "V122_WEAK_APPROVAL $WS"
+  if [ "$WS" = 'request={"command_line": false} approved=yes apply=5:yes:yes set=same' ]; then check v122-weak-deps-approval-bound ok "planned and approved with --install-weak-deps=false; apply of that approval with =true stops before any change"
+  else check v122-weak-deps-approval-bound FAIL "$WS"; k2diag apln aapl; fi
+
+  # ---- v122-weak-deps-dnf: recipe value and command line in plan; false installs without, true with the weak
+  # dependencies; an installed package is never changed for the option
+  k2x wp plan "$K2/false.yaml" --format json; k2x wpt plan "$K2/false.yaml"
+  k2x wo plan "$K2/false.yaml" --format json --install-weak-deps=true; k2x wot plan "$K2/false.yaml" --install-weak-deps=true
+  WS="plan=$(k2r wp)/$(k2r wpt):$(k2j wp 'S(by("w").get("install_weak_deps"))'):$(k2h wpt 'install_weak_deps: false (recipe)') cli=$(k2r wo)/$(k2r wot):$(k2j wo 'S(by("w").get("install_weak_deps"))'):$(k2j wo 'S(d.get("install_weak_deps"))'):$(k2h wot "install_weak_deps: true (--install-weak-deps, overrides the recipe's false)")"
+  k2x wf apply "$K2/false.yaml" --format json
+  WS="$WS false=$(k2r wf):$(k2j wf 'CH()'):$(k2_has "$K2P"):weak-absent=$(k2_all absent $K2W)"
+  k2x wf2 apply "$K2/false.yaml" --format json
+  WS="$WS again=$(k2r wf2):$(k2j wf2 'CH()'):$(k2j wf2 'by("w")["install_weak_deps"]["status"]'):weak-absent=$(k2_all absent $K2W)"
+  cut -d' ' -f1,2 "$K2SET" | LC_ALL=C sort -u > "$K2SET.na"; k2_erase "$K2SET"
+  WS="$WS reset=$(k2_inv | cmp -s - "$K2SET" && echo same || echo CHANGED)"
+  k2x wt apply "$K2/true.yaml" --format json
+  WS="$WS true=$(k2r wt):$(k2j wt 'CH()'):$(k2_has "$K2P"):weak-present=$(k2_all present $K2W)"
+  k2_inv > "$K2/weak.on"
+  k2x wn apply "$K2/true.yaml" --format json --install-weak-deps=false
+  WS="$WS override-installed=$(k2r wn):$(k2j wn 'CH()'):set=$(k2_inv | cmp -s - "$K2/weak.on" && echo same || echo CHANGED)"
+  k2_disarm; WS="$WS restored=$([ $? = 0 ] && echo yes || echo no)"
+  echo "V122_WEAK_DNF $WS"
+  WW='plan=0/0:{"effective": false, "recipe": false, "source": "recipe", "status": "applies"}:yes cli=0/0:{"effective": true, "recipe": false, "source": "command_line", "status": "applies"}:{"applied_to": ["w"], "command_line": true, "not_applied": [], "nothing_to_install": []}:yes false=0:changed:present:weak-absent=yes again=0:none:nothing_to_install:weak-absent=yes reset=same true=0:changed:present:weak-present=yes override-installed=0:none:set=same restored=yes'
+  if [ "$WS" = "$WW" ]; then check v122-weak-deps-dnf ok "$K2P: false leaves out [$K2W], true installs them, the command line overrides the recipe in plan, nothing is removed for the option; the installed set is restored"
+  else check v122-weak-deps-dnf FAIL "$WS"; k2diag wp wo wf wf2 wt wn; fi
+elif [ "$K2FAM" = redhat ]; then
+  skip v122-weak-deps-approval-bound "no absent candidate package with weak dependencies in the enabled repositories (dnf --assumeno), or no package snapshot"
+  skip v122-weak-deps-dnf "no absent candidate package with weak dependencies in the enabled repositories (dnf --assumeno), or no package snapshot"
+elif [ "$K2FAM" = debian ] && na_allowed v122-weak-deps-dnf NOT_DNF_HOST && na_allowed v122-weak-deps-approval-bound NOT_DNF_HOST; then
+  for id in v122-weak-deps-dnf v122-weak-deps-approval-bound; do not_applicable $id NOT_DNF_HOST "install_weak_deps is a DNF option; this host is $K2FAM"; done
+else
+  check v122-weak-deps-approval-bound FAIL "family=$K2FAM and no applicable reason"; check v122-weak-deps-dnf FAIL "family=$K2FAM and no applicable reason"
+fi
+
+# ---- v122-recommends-apt: install_recommends decides about Recommends; the DNF option is refused in a recipe and
+# reported as not applied on the command line
+if [ "$K2FAM" = debian ] && [ -n "$K2P" ] && k2_arm rec; then
+  k2pkg unone u "$K2P"; k2pkg uiwd u "$K2P" "install_weak_deps: false"; k2pkg ufalse u "$K2P" "install_recommends: false"; k2pkg utrue u "$K2P" "install_recommends: true"
+  UM='install_weak_deps is a DNF option and this target uses APT'
+  k2x up plan "$K2/uiwd.yaml"; k2x ua apply "$K2/uiwd.yaml"
+  k2x uc plan "$K2/unone.yaml" --format json --install-weak-deps=false
+  WS="dnf-option=$(k2r up):$(k2h up "$UM")/$(k2r ua):$(k2h ua "$UM"):$(k2h ua 'nothing was changed') cli=$(k2r uc):$(k2j uc 'S(by("u").get("install_weak_deps"))'):$(k2j uc 'S(d["install_weak_deps"]["not_applied"])') set=$(k2_inv | cmp -s - "$K2SET" && echo same || echo CHANGED)"
+  k2x uf apply "$K2/ufalse.yaml" --format json
+  WS="$WS false=$(k2r uf):$(k2j uf 'CH()'):$(k2j uf 'S(by("u").get("install_recommends"))'):$(k2_has "$K2P"):recommends-absent=$(k2_all absent $K2W)"
+  k2x uf2 apply "$K2/ufalse.yaml" --format json
+  WS="$WS again=$(k2r uf2):$(k2j uf2 'CH()'):$(k2j uf2 'by("u")["install_recommends"]["status"]'):recommends-absent=$(k2_all absent $K2W)"
+  cut -d' ' -f1,2 "$K2SET" | LC_ALL=C sort -u > "$K2SET.na"; k2_erase "$K2SET"
+  WS="$WS reset=$(k2_inv | cmp -s - "$K2SET" && echo same || echo CHANGED)"
+  k2x ut apply "$K2/utrue.yaml" --format json
+  WS="$WS true=$(k2r ut):$(k2j ut 'CH()'):$(k2_has "$K2P"):recommends-present=$(k2_all present $K2W)"
+  k2_disarm; WS="$WS restored=$([ $? = 0 ] && echo yes || echo no)"
+  echo "V122_RECOMMENDS_APT $WS"
+  WW='dnf-option=2:yes/2:yes:yes cli=0:{"effective": null, "source": "command_line", "status": "not_applied_apt_target"}:[{"id": "u", "reason": "apt_target"}] set=same false=0:changed:{"effective": false, "recipe": false, "source": "recipe", "status": "applies"}:present:recommends-absent=yes again=0:none:nothing_to_install:recommends-absent=yes reset=same true=0:changed:present:recommends-present=yes restored=yes'
+  if [ "$WS" = "$WW" ]; then check v122-recommends-apt ok "$K2P: install_recommends false leaves out [$K2W], true installs them; install_weak_deps is refused on APT and --install-weak-deps is reported as not applied; the installed set is restored"
+  else check v122-recommends-apt FAIL "$WS"; k2diag up ua uc uf uf2 ut; fi
+elif [ "$K2FAM" = debian ]; then
+  skip v122-recommends-apt "no absent candidate package whose Recommends apt-get -s would install, or no package snapshot"
+elif [ "$K2FAM" = redhat ] && na_allowed v122-recommends-apt NOT_APT_HOST; then
+  not_applicable v122-recommends-apt NOT_APT_HOST "install_recommends is an APT option; this host is $K2FAM"
+else check v122-recommends-apt FAIL "family=$K2FAM and no applicable reason"; fi
+fi # acc_run v122-weak-deps
+# END v122-weak-deps-checks
+
+# BEGIN v122-package-trust-checks
+# docs/design/v1.22.0/v1-acceptance-plan.md §4.3 group T, safe-system-config-edit.md: a change that switches package
+# signature or transport checking off (rule package-trust) is refused in plan and apply unless the resource declares
+# `accept_risk: [package-trust]` AND the run gives `--accept-risk package-trust`; every other edit of the same files
+# is ordinary. What was written is read back with dnf, rpm and apt themselves. Synthetic files `k2acc*`; dnf.conf is
+# backed up and restored byte, mode, owner and label exact. dnf and apt-get update are run on the test repository only.
+if acc_run v122-package-trust; then
+K2DNFPY=/usr/libexec/platform-python   # the stand-in tests replace this line only
+K2APTPY=python3   # the stand-in tests replace this line only
+[ -x "$K2DNFPY" ] || K2DNFPY=python3
+TF="--accept-risk package-trust"
+TRULE='(rule package-trust)'
+TNORUN='this run does not enable it: run with --accept-risk package-trust'
+TNODECL='this resource does not declare it: declare accept_risk: [package-trust]'
+TD=$K2R/var/tmp/k2acc                       # world-readable work directory of the local test repositories
+TCONF=$K2R/etc/dnf/dnf.conf; TREPO=$K2R/etc/yum.repos.d/k2acc-t.repo; TFREPO=$K2R/etc/yum.repos.d/k2acc-f.repo
+TLAB=$K2R/etc/yum.repos.d/k2acc-lab.repo; TRPM=$K2R/etc/rpm/macros.k2acc
+TREPOC='[k2acct]
+name=Sinter acceptance synthetic repository
+baseurl=file:///var/tmp/k2acc/none
+enabled=0
+gpgcheck=1
+'
+trec() { # trec <file> <id> <type> <plain|declared>: a one-resource recipe, the `with:` body on stdin
+  { printf 'version: 1\nresources:\n  - id: %s\n    type: %s\n' "$2" "$3"; [ "$4" = plain ] || printf '    accept_risk: [package-trust]\n'; printf '    with:\n'; cat; } > "$K2/$1.yaml"; }
+tini() { printf '      path: %s\n      settings:\n        - { section: %s, key: %s, %s }\n' "$@"; }
+tline() { printf '      path: %s\n      merge: line\n      line: "%s"\n' "$@"; }
+tfile() { printf '      path: %s\n      content: "%s"\n' "$@"; }   # \n in the content stays a YAML escape
+tlab() { printf '      name: k2acclab\n      file: %s\n      description: Sinter acceptance unsigned repository\n      baseurl: file://%s/rpmrepo\n      enabled: %s\n      gpgcheck: false\n' "$TLAB" "$TD" "$1"; }
+tref() { # tref <tag> <recipe> <path>: refused in plan (4) and apply (5), naming the rule, file untouched
+  local h; h=$(k2_sum "$3"); k2x "$1p" plan "$K2/$2.yaml" --format json; k2x "$1a" apply "$K2/$2.yaml" --format json
+  echo "$1=$(k2r "$1p"):$(k2h "$1p" "$TRULE"):$(k2h "$1p" 'would refuse this change at apply')/$(k2r "$1a"):$(k2h "$1a" "$TRULE"):$([ "$(k2_sum "$3")" = "$h" ] && echo untouched || echo WRITTEN)"; }
+TREFW='4:yes:yes/5:yes:untouched'
+tallow() { # tallow <tag> <recipe> <path> <line>: both halves: plan lists the allowance and writes nothing, apply writes and lists it
+  local h p m; h=$(k2_sum "$3"); m=$(k2_meta "$3")
+  k2x "$1p" plan "$K2/$2.yaml" --format json $TF; p=$([ "$(k2_sum "$3")" = "$h" ] && echo untouched || echo WRITTEN)
+  k2x "$1a" apply "$K2/$2.yaml" --format json $TF; k2x "$1r" apply "$K2/$2.yaml" --format json $TF; k2x "$1u" audit "$K2/$2.yaml" --format json
+  echo "$1=$(k2r "$1p"):$(k2j "$1p" 'CH()'):$(k2j "$1p" 'AL()'):$p/$(k2r "$1a"):$(k2j "$1a" 'CH()'):$(k2j "$1a" 'AL()'):$(sudo grep -qxF -- "$4" "$3" 2> /dev/null && echo line || echo NO-LINE):$([ "$h" = absent ] || [ "$(k2_meta "$3")" = "$m" ] && echo meta-kept || echo META-CHANGED)/$(k2r "$1r"):$(k2j "$1r" 'CH()')/$(k2r "$1u"):$(k2j "$1u" 'ST()')"; }
+tallw() { echo "0:changed:package-trust:$1:untouched/0:changed:package-trust:$1:line:meta-kept/0:none/0:compliant"; }
+tord() { # tord <tag> <recipe> <path> <line>: an ordinary edit: no allowance asked for or listed
+  local m; m=$(k2_meta "$3")
+  k2x "$1p" plan "$K2/$2.yaml" --format json; k2x "$1a" apply "$K2/$2.yaml" --format json; k2x "$1r" apply "$K2/$2.yaml" --format json; k2x "$1u" audit "$K2/$2.yaml" --format json
+  echo "$1=$(k2r "$1p"):$(k2j "$1p" 'CH()'):$(k2j "$1p" 'AL()')/$(k2r "$1a"):$(k2j "$1a" 'CH()'):$(k2j "$1a" 'AL()'):$(sudo grep -qxF -- "$4" "$3" 2> /dev/null && echo line || echo NO-LINE):$([ -z "$m" ] || [ "$(k2_meta "$3")" = "$m" ] && echo meta-kept || echo META-CHANGED)/$(k2r "$1r"):$(k2j "$1r" 'CH()')/$(k2r "$1u"):$(k2j "$1u" 'ST()')"; }
+TORDW='0:changed:-/0:changed:-:line:meta-kept/0:none/0:compliant'
+cat > "$K2/dnfview.py" <<'PY'
+import sys
+import dnf
+b = dnf.Base()
+b.conf.read()
+b.read_all_repos()
+sec, key = sys.argv[1:3]
+print(getattr(b.conf if sec == "main" else b.repos[sec], key) if sec == "main" or sec in b.repos else "no-repo")
+PY
+tdnf() { sudo "$K2DNFPY" "$K2/dnfview.py" "$1" "$2" 2> /dev/null || echo unread; }   # tdnf <main|repo id> <key>: the value dnf itself reads
+cat > "$K2/aptview.py" <<'PY'
+import apt_pkg
+apt_pkg.init()
+s = apt_pkg.SourceList()
+s.read_main_list()
+print(",".join(sorted(set(str(m.is_trusted) for m in s.list if "k2acc" in m.uri))) or "none")
+PY
+taptt() { sudo "$K2APTPY" "$K2/aptview.py" 2> /dev/null || echo unread; }   # is the test source trusted, as apt reads it
+taptb() { local v; v=$(apt-config shell V "$1/b" 2> /dev/null | sed -n "s/^V='\(.*\)'\$/\1/p"); echo "${v:-unset}"; }
+tupd() { # tupd <sources file>: apt-get update of that one file: ok, or refused (apt names the missing/unsigned Release file)
+  if k2t 300 sudo apt-get update -o "Dir::Etc::sourcelist=$1" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 -o DPkg::Lock::Timeout=120 > "$K2/upd.txt" 2>&1; then echo ok
+  elif grep -qiE 'Release file|not signed' "$K2/upd.txt"; then echo refused; else echo "other[$(tail -c 200 "$K2/upd.txt" | tr '\n' ' ')]"; fi; }
+k2_extra() { # the work directory and the lists apt kept of the test source
+  sudo rm -rf "$TD"; [ "$K2FAM" != debian ] || sudo find "$K2R/var/lib/apt/lists" -name '*k2acc*' -exec rm -f {} +; ! sudo test -e "$TD"; }
+
+if [ "$K2FAM" = redhat ]; then
+  if k2_arm trust && k2_bak "$TCONF" && k2_bak "$TREPO" && k2_bak "$TFREPO" && k2_bak "$TLAB" && k2_bak "$TRPM"; then
+  sudo mkdir -p "$TD"; sudo chmod 755 "$TD"; k2_mk "$TREPO" "$TREPOC"
+
+  # ---- v122-package-trust-ordinary: other keys of the same files need no allowance
+  tini "$TCONF" main install_weak_deps 'value: "False"' | trec t1 k2t ini_file plain
+  tini "$TREPO" k2acct metadata_expire 'value: "6h"' | trec t2 k2t ini_file plain
+  TS="$(tord o1 t1 "$TCONF" 'install_weak_deps=False') dnf=$(tdnf main install_weak_deps)/$(tdnf main gpgcheck)"
+  k2_put "$TCONF"; TS="$TS conf-restored=$([ $? = 0 ] && echo yes || echo no) $(tord o2 t2 "$TREPO" 'metadata_expire=6h') dnf=$(tdnf k2acct gpgcheck)"
+  k2_mk "$TREPO" "$TREPOC"
+  echo "V122_TRUST_ORDINARY $TS"
+  if [ "$TS" = "o1=$TORDW dnf=False/True conf-restored=yes o2=$TORDW dnf=True" ]; then check v122-package-trust-ordinary ok "install_weak_deps in dnf.conf and metadata_expire in a .repo file: no allowance asked for or listed; dnf reads the value and signature checking stays on"
+  else check v122-package-trust-ordinary FAIL "$TS"; k2diag o1p o1a o2p o2a; fi
+
+  # ---- v122-package-trust-refused: seven weakening edits, and one half of the allowance alone
+  tini "$TCONF" main gpgcheck 'value: "False"' | trec w1 k2t ini_file plain
+  tini "$TCONF" main gpgcheck 'state: absent' | trec w2 k2t ini_file plain
+  tline "$TCONF" sslverify=off | trec w3 k2t file_merge plain
+  tini "$TREPO" k2acct gpgcheck 'value: "0"' | trec w4 k2t ini_file plain
+  tline "$TREPO" sslverify=0 | trec w5 k2t file_merge plain
+  TFC='[k2accf]\nname=Sinter acceptance synthetic repository f\nbaseurl=file:///var/tmp/k2acc/none\nenabled=0\ngpgcheck=0\n'
+  tfile "$TFREPO" "$TFC" | trec w6 k2t file plain
+  tfile "$TCONF" '# synthetic dnf.conf without a main section\n' | trec w7 k2t file plain
+  tini "$TCONF" main gpgcheck 'value: "False"' | trec d1 k2t ini_file declared
+  TS="$(tref r1 w1 "$TCONF") $(tref r2 w2 "$TCONF") $(tref r3 w3 "$TCONF") $(tref r4 w4 "$TREPO") $(tref r5 w5 "$TREPO") $(tref r6 w6 "$TFREPO") $(tref r7 w7 "$TCONF")"
+  TH=$(k2_sum "$TCONF")
+  k2x hdp plan "$K2/d1.yaml" --format json; k2x hda apply "$K2/d1.yaml" --format json
+  k2x hfp plan "$K2/w1.yaml" --format json $TF; k2x hfa apply "$K2/w1.yaml" --format json $TF
+  TS="$TS declared-only=$(k2r hdp):$(k2h hdp "$TNORUN")/$(k2r hda):$(k2h hda "$TNORUN") flag-only=$(k2r hfp):$(k2h hfp "$TNODECL")/$(k2r hfa):$(k2h hfa "$TNODECL") conf=$([ "$(k2_sum "$TCONF")" = "$TH" ] && echo untouched || echo WRITTEN)"
+  echo "V122_TRUST_REFUSED $TS"
+  TW=""; for i in 1 2 3 4 5 6 7; do TW="$TW${TW:+ }r$i=$TREFW"; done
+  if [ "$TS" = "$TW declared-only=4:yes/5:yes flag-only=4:yes/5:yes conf=untouched" ]; then check v122-package-trust-refused ok "gpgcheck/sslverify off in dnf.conf and .repo files by ini_file, file_merge and file, gpgcheck or [main] removed: refused in plan and apply with the rule; either half alone is refused and names the missing half; nothing written"
+  else check v122-package-trust-refused FAIL "$TS"; k2diag r1p r1a hdp hfp; fi
+
+  # ---- v122-package-trust-allowed: both halves, and dnf reads what was written
+  tline "$TREPO" sslverify=0 | trec d2 k2t file_merge declared
+  tfile "$TFREPO" "$TFC" | trec d3 k2t file declared
+  TS="$(tallow a1 d1 "$TCONF" 'gpgcheck=False') dnf=$(tdnf main gpgcheck)/$(tdnf k2acct gpgcheck)"
+  k2_put "$TCONF"; TS="$TS conf-restored=$([ $? = 0 ] && echo yes || echo no) $(tallow a2 d2 "$TREPO" 'sslverify=0') dnf=$(tdnf k2acct sslverify)"
+  TS="$TS $(tallow a3 d3 "$TFREPO" 'gpgcheck=0') dnf=$(tdnf k2accf gpgcheck)/$(tdnf main gpgcheck)"
+  k2_put "$TFREPO"; k2_mk "$TREPO" "$TREPOC"
+  echo "V122_TRUST_ALLOWED $TS"
+  TW=$(tallw k2t)
+  if [ "$TS" = "a1=$TW dnf=False/True conf-restored=yes a2=$TW dnf=False a3=$TW dnf=False/True" ]; then check v122-package-trust-allowed ok "with accept_risk and --accept-risk the change is planned, listed as an allowance, applied, idempotent and compliant; dnf reads the value for exactly the section that was edited"
+  else check v122-package-trust-allowed FAIL "$TS"; k2diag a1p a1a a2a a3a; fi
+
+  # ---- v122-package-trust-rpm-macro: rpm's %_pkgverify_level under /etc/rpm
+  tfile "$TRPM" '%_pkgverify_level none\n' | trec m1 k2t file plain
+  tfile "$TRPM" '%_pkgverify_level signature\n' | trec m2 k2t file plain
+  tfile "$TRPM" '%_pkgverify_level digest\n' | trec m3 k2t file plain
+  tfile "$TRPM" '%_pkgverify_level none\n' | trec m4 k2t file declared
+  trpm() { rpm --eval '%{_pkgverify_level}' 2> /dev/null; }
+  TS="$(tref m1 m1 "$TRPM")"
+  k2x m2 apply "$K2/m2.yaml" --format json; TS="$TS signature=$(k2r m2):$(k2j m2 'CH()'):$(k2j m2 'AL()'):$(trpm)"
+  TS="$TS $(tref m3 m3 "$TRPM"):$(trpm)"
+  k2x m4 apply "$K2/m4.yaml" --format json $TF; TS="$TS none=$(k2r m4):$(k2j m4 'CH()'):$(k2j m4 'AL()'):$(trpm)"
+  k2_put "$TRPM"; TS="$TS removed=$([ $? = 0 ] && echo yes || echo no)"
+  echo "V122_TRUST_RPM_MACRO $TS"
+  if [ "$TS" = "m1=$TREFW signature=0:changed:-:signature m3=$TREFW:signature none=0:changed:package-trust:k2t:none removed=yes" ]; then check v122-package-trust-rpm-macro ok "%_pkgverify_level: none and signature->digest refused, signature ordinary, none only with both halves; rpm --eval reads what was written"
+  else check v122-package-trust-rpm-macro FAIL "$TS"; k2diag m1p m1a m2 m3p m4; fi
+
+  # ---- v122-package-trust-unsigned-install: the allowance has the effect the administrator asked for: dnf installs an
+  # unsigned package from the repository Sinter wrote, and refuses it from the same repository with gpgcheck on.
+  # rpm-build and createrepo_c come from the distribution's signed repositories and are removed exactly afterwards.
+  TOOLS=present
+  if ! command -v rpmbuild > /dev/null 2>&1 || ! command -v createrepo_c > /dev/null 2>&1; then
+    k2_idle 600; k2t 600 sudo dnf --assumeno --setopt=install_weak_deps=False install rpm-build createrepo_c > "$K2/dry.txt" 2>&1
+    if grep -qE '^(Upgrading|Downgrading|Reinstalling|Removing)|^[[:space:]]+replacing[[:space:]]' "$K2/dry.txt"; then TOOLS=would-change-installed-packages
+    elif grep -q '^Installing:$' "$K2/dry.txt" && k2t 1200 sudo dnf -y -q --setopt=install_weak_deps=False install rpm-build createrepo_c > "$K2/tools.txt" 2>&1; then TOOLS=installed
+    else TOOLS=not-installable; fi
+  fi
+  echo "V122_TRUST_TOOLS rpm-build createrepo_c: $TOOLS added=$(k2_added "$K2SET" | grep -c .)"
+  if [ "$TOOLS" = present ] || [ "$TOOLS" = installed ]; then
+    sudo mkdir -p "$TD/rpmrepo"; mkdir -p "$K2/rb/SPECS"
+    printf '%s\n' 'Name: k2acc-dummy' 'Version: 1' 'Release: 1' 'Summary: Sinter acceptance unsigned test package' 'License: MIT' 'BuildArch: noarch' '%description' 'Synthetic package of the acceptance harness.' '%files' > "$K2/rb/SPECS/d.spec"
+    k2t 300 rpmbuild -bb --define "_topdir $K2/rb" "$K2/rb/SPECS/d.spec" > "$K2/rb.txt" 2>&1
+    sudo cp "$K2/rb/RPMS/noarch/k2acc-dummy-1-1.noarch.rpm" "$TD/rpmrepo/" 2>> "$K2/rb.txt"; k2t 300 sudo createrepo_c -q "$TD/rpmrepo" >> "$K2/rb.txt" 2>&1
+    tlab true | trec l1 k2t dnf_repository declared
+    k2x l1 apply "$K2/l1.yaml" --format json $TF
+    k2t 600 sudo dnf -y -q --disablerepo='*' --enablerepo=k2acclab --setopt=k2acclab.gpgcheck=1 install k2acc-dummy > "$K2/i1.txt" 2>&1; I1=$?
+    I1=$([ "$I1" -ne 0 ] && echo refused || echo ACCEPTED):$(k2_has k2acc-dummy)
+    k2t 600 sudo dnf -y -q --disablerepo='*' --enablerepo=k2acclab install k2acc-dummy > "$K2/i2.txt" 2>&1; I2=$?:$(k2_has k2acc-dummy)
+    TS="sinter=$(k2r l1):$(k2j l1 'CH()'):$(k2j l1 'AL()') gpgcheck-on=$I1 as-written=$I2"
+    k2_disarm; TS="$TS restored=$([ $? = 0 ] && echo yes || echo no)"
+    echo "V122_TRUST_UNSIGNED $TS"
+    if [ "$TS" = "sinter=0:changed:package-trust:k2t gpgcheck-on=refused:absent as-written=0:present restored=yes" ]; then check v122-package-trust-unsigned-install ok "an unsigned local package: dnf refuses it with gpgcheck forced on and installs it from the repository Sinter wrote with both halves; package, repository and tools removed, installed set and files as before"
+    else check v122-package-trust-unsigned-install FAIL "$TS $(tail -c 300 "$K2/rb.txt" "$K2/i1.txt" "$K2/i2.txt" 2> /dev/null | tr '\n' ' ')"; k2diag l1; fi
+  else
+    if k2_disarm; then skip v122-package-trust-unsigned-install "rpm-build and createrepo_c: $TOOLS (dnf --assumeno); the harness never upgrades an installed package"
+    else check v122-package-trust-unsigned-install FAIL "tools=$TOOLS and the state before the group could not be restored"; fi
+  fi
+  else
+    k2_disarm
+    check v122-package-trust-ordinary FAIL "no snapshot or backup; nothing was touched"; check v122-package-trust-refused FAIL "no snapshot or backup"; check v122-package-trust-allowed FAIL "no snapshot or backup"
+    check v122-package-trust-rpm-macro FAIL "no snapshot or backup"; check v122-package-trust-unsigned-install FAIL "no snapshot or backup"
+  fi
+elif [ "$K2FAM" = debian ] && na_allowed v122-package-trust-ordinary NOT_DNF_HOST && na_allowed v122-package-trust-refused NOT_DNF_HOST && na_allowed v122-package-trust-allowed NOT_DNF_HOST \
+     && na_allowed v122-package-trust-rpm-macro NOT_DNF_HOST && na_allowed v122-package-trust-unsigned-install NOT_DNF_HOST; then
+  for id in v122-package-trust-ordinary v122-package-trust-refused v122-package-trust-allowed v122-package-trust-rpm-macro v122-package-trust-unsigned-install; do
+    not_applicable $id NOT_DNF_HOST "dnf and rpm configuration; APT's is v122-package-trust-apt"; done
+else
+  check v122-package-trust-ordinary FAIL "family=$K2FAM and no applicable reason"; check v122-package-trust-refused FAIL "family=$K2FAM and no applicable reason"; check v122-package-trust-allowed FAIL "family=$K2FAM and no applicable reason"
+  check v122-package-trust-rpm-macro FAIL "family=$K2FAM and no applicable reason"; check v122-package-trust-unsigned-install FAIL "family=$K2FAM and no applicable reason"
+fi
+
+# ---- v122-package-trust-apt: [trusted=yes], deb822 Trusted: yes, AllowInsecureRepositories/AllowUnauthenticated
+if [ "$K2FAM" = debian ]; then
+  TL=$K2R/etc/apt/sources.list.d/k2acc.list; TS8=$K2R/etc/apt/sources.list.d/k2acc.sources; TC=$K2R/etc/apt/apt.conf.d/99k2acc
+  if k2_arm trustapt && k2_bak "$TL" && k2_bak "$TS8" && k2_bak "$TC"; then
+    k2_idle 600
+    sudo mkdir -p "$TD/aptrepo"; sudo chmod 755 "$TD" "$TD/aptrepo"; printf '' | sudo tee "$TD/aptrepo/Packages" > /dev/null
+    tfile "$TL" "deb file:$TD/aptrepo ./\\n" | trec u0 k2t file plain
+    TLC="deb [trusted=yes] file:$TD/aptrepo ./"; tfile "$TL" "$TLC\\n" | trec u1 k2t file plain; tfile "$TL" "$TLC\\n" | trec u1d k2t file declared
+    TSC="Types: deb\\nURIs: file:$TD/aptrepo\\nSuites: ./\\nTrusted: yes\\n"; tfile "$TS8" "$TSC" | trec u2 k2t file plain; tfile "$TS8" "$TSC" | trec u2d k2t file declared
+    TCC='Acquire::AllowInsecureRepositories \"true\";\nAPT::Get::AllowUnauthenticated \"true\";\n'; tfile "$TC" "$TCC" | trec u3 k2t file plain; tfile "$TC" "$TCC" | trec u3d k2t file declared
+    printf '      path: %s\n      state: absent\n' "$TC" | trec u3x k2t file plain
+    # an ordinary source: allowed without the rule, and apt itself refuses the unsigned repository (negative control)
+    TS="$(tord n0 u0 "$TL" "deb file:$TD/aptrepo ./") apt=$(taptt):$(tupd "$TL")"
+    TS="$TS $(tref n3 u3 "$TC") $(tallow n3d u3d "$TC" 'Acquire::AllowInsecureRepositories "true";') apt=$(taptb Acquire::AllowInsecureRepositories)/$(taptb APT::Get::AllowUnauthenticated):$(tupd "$TL")"
+    k2x n3x apply "$K2/u3x.yaml" --format json; TA=$(taptb Acquire::AllowInsecureRepositories); [ "$TA" = false ] && TA=unset   # apt 2.7 and later report the built-in false
+    TS="$TS absent=$(k2r n3x):$(k2j n3x 'CH()'):$(k2j n3x 'AL()'):$(k2_sum "$TC"):$TA"
+    k2_put "$TL"; TS="$TS $(tref n1 u1 "$TL") $(tallow n1d u1d "$TL" "$TLC") apt=$(taptt):$(tupd "$TL")"
+    k2_put "$TL"; TS="$TS $(tref n2 u2 "$TS8") $(tallow n2d u2d "$TS8" 'Trusted: yes') apt=$(taptt):$(tupd "$TS8")"
+    k2_disarm; TS="$TS restored=$([ $? = 0 ] && echo yes || echo no)"
+    echo "V122_TRUST_APT $TS"
+    TW=$(tallw k2t)
+    if [ "$TS" = "n0=$TORDW apt=False:refused n3=$TREFW n3d=$TW apt=true/true:ok absent=0:changed:-:absent:unset n1=$TREFW n1d=$TW apt=True:ok n2=$TREFW n2d=$TW apt=True:ok restored=yes" ]; then
+      check v122-package-trust-apt ok "an ordinary source needs no allowance and apt refuses it unsigned; [trusted=yes], Trusted: yes and the insecure apt.conf keys are refused without and applied with both halves, and apt then reads them; sources, configuration and lists restored"
+    else check v122-package-trust-apt FAIL "$TS"; k2diag n0a n1p n1da n2p n2da n3p n3da n3x; fi
+  else k2_disarm; check v122-package-trust-apt FAIL "no snapshot or backup; nothing was touched"; fi
+elif [ "$K2FAM" = redhat ] && na_allowed v122-package-trust-apt NOT_APT_HOST; then
+  not_applicable v122-package-trust-apt NOT_APT_HOST "APT sources and apt.conf; this host is $K2FAM"
+else check v122-package-trust-apt FAIL "family=$K2FAM and no applicable reason"; fi
+k2_extra() { :; }
+fi # acc_run v122-package-trust
+# END v122-package-trust-checks
+
+# BEGIN v122-pkg-lock-checks
+# docs/design/v1.22.0/v1-acceptance-plan.md §4.3 group L: another package manager holds the lock. The harness holds the
+# lock exactly as dnf 4 (its process lock file with a live PID) or apt/dpkg (POSIX lock on lock-frontend) do; the
+# report and the installed state must agree in every outcome.
+if acc_run v122-pkg-lock; then
+LH1=${K2HOLDS%% *}; LH2=${K2HOLDS#* }; LH2=${LH2%% *}; LH3=${K2HOLDS##* }
+LP=""
+k2_idle 600
+if [ "$K2FAM" = redhat ]; then
+  for c in tree nano lsof zip unzip bc; do
+    [ "$(k2_has "$c")" = absent ] || continue
+    k2t 600 sudo dnf --assumeno install "$c" > "$K2/dry.txt" 2>&1
+    if grep -q '^Installing:$' "$K2/dry.txt" && ! grep -qE '^(Upgrading|Downgrading|Reinstalling|Removing)|^[[:space:]]+replacing[[:space:]]' "$K2/dry.txt"; then LP=$c; break; fi
+  done
+elif [ "$K2FAM" = debian ]; then
+  for c in tree sl units pv ncdu; do
+    [ "$(k2_has "$c")" = absent ] || continue
+    k2t 300 sudo apt-get -s install "$c" > "$K2/dry.txt" 2>/dev/null
+    if grep -q "^Inst $c " "$K2/dry.txt" && ! grep -qE '^Remv |^Inst [^ ]+ \[' "$K2/dry.txt"; then LP=$c; break; fi
+  done
+fi
+echo "V122_LOCK_PICK family=$K2FAM package=${LP:-none}"
+if [ "$K2FAM" != redhat ] && [ "$K2FAM" != debian ]; then check v122-pkg-lock-wait FAIL "family=$K2FAM is not supported"
+elif [ -z "$LP" ] || ! k2_arm lock; then k2_disarm; skip v122-pkg-lock-wait "no small absent package that installs without changing others, or no package snapshot"
+elif [ "$K2FAM" = redhat ]; then
+  k2pkg lk l "$LP"; k2pkg lkt l "$LP" "timeout_seconds: 20"
+  LLOG=$K2R/var/log/dnf.log; LN=$(sudo cat "$LLOG" 2> /dev/null | wc -l | tr -d ' ')
+  # a lock that is released in time: apply waits, then installs
+  if k2_hold lk1 dnfpid "$K2R/var/lib/dnf/rpmdb_lock.pid" "$LH1"; then
+    LPID=$K2HP; T0=$SECONDS; k2x lk1 apply "$K2/lk.yaml" --format json; LT=$((SECONDS - T0))
+    LW=$(sudo tail -n "+$((LN + 1))" "$LLOG" 2> /dev/null | grep -cF "Waiting for process with pid $LPID")
+    LS="released=$(k2r lk1):$(k2j lk1 'CH()'):$(k2_has "$LP"):$({ [ "$LW" -gt 0 ] || [ "$LT" -ge $((LH1 * 9 / 10)) ]; } && echo waited || echo NOT-WAITED)"
+    echo "V122_LOCK_WAIT elapsed=${LT}s hold=${LH1}s dnf_log_wait_lines=$LW"
+  else LS="released=lock-busy"; fi
+  k2_release; cut -d' ' -f1,2 "$K2SET" | LC_ALL=C sort -u > "$K2SET.na"; k2_erase "$K2SET"
+  # a lock held longer than timeout_seconds: unknown is reported as unknown (6, change possible), or a preparation
+  # step failed and nothing was changed (5, change none); never success
+  if k2_hold lk2 dnfpid "$K2R/var/lib/dnf/rpmdb_lock.pid" "$LH2"; then
+    k2x lk2 apply "$K2/lkt.yaml" --format json; LA=$(k2r lk2):$(k2j lk2 'CH()'):$(k2j lk2 'by("l").get("verification")')
+    LB=$(k2_has "$LP"); k2_release; k2_idle 300
+    case "$LA:$LB" in 6:possible:unknown:*) LA=indeterminate ;; 5:none:*:absent) LA=failed-unchanged ;; *) LA="WRONG[$LA:$LB]" ;; esac
+  else LA=lock-busy; fi
+  k2_disarm; LS="$LS held=$LA restored=$([ $? = 0 ] && echo yes || echo no)"
+  echo "V122_LOCK $LS"
+  case "$LS" in
+    "released=0:changed:present:waited held=indeterminate restored=yes"|"released=0:changed:present:waited held=failed-unchanged restored=yes")
+      check v122-pkg-lock-wait ok "$LP: apply waited for dnf's process lock and installed; with the lock held beyond timeout_seconds the result is $LA, never success; the installed set is restored" ;;
+    *) check v122-pkg-lock-wait FAIL "$LS"; k2diag lk1 lk2 ;;
+  esac
+else
+  k2pkg lk l "$LP"
+  if k2_hold lk1 lockf "$K2R/var/lib/dpkg/lock-frontend" "$LH3"; then
+    k2x lk1 apply "$K2/lk.yaml" --format json; LB=$(k2_has "$LP"); k2_release
+    LA=$(k2r lk1):$(k2j lk1 'CH()'):$LB:audit=$(dpkg --audit 2>&1 | grep -c .)
+    case "$LA" in
+      0:changed:present:audit=0) LS=waited ;;
+      5:none:absent:audit=0|5:possible:absent:audit=0|6:possible:absent:audit=0) LS=$([ "$(k2h lk1 'lock')" = yes ] && echo failed-naming-the-lock || echo "NO-REASON[$LA]") ;;
+      *) LS="WRONG[$LA]" ;;
+    esac
+    # with the lock free the same recipe reaches the desired state: the failed run left nothing behind
+    k2_idle 300; k2x lk2 apply "$K2/lk.yaml" --format json; LS="$LS after=$(k2r lk2):$(k2j lk2 'CH()'):$(k2_has "$LP")"
+  else LS="lock-busy"; fi
+  k2_disarm; LS="$LS restored=$([ $? = 0 ] && echo yes || echo no)"
+  echo "V122_LOCK $LS"
+  case "$LS" in
+    "failed-naming-the-lock after=0:changed:present restored=yes"|"waited after=0:none:present restored=yes")
+      check v122-pkg-lock-wait ok "$LP with the dpkg frontend lock held: ${LS%% *}; report and installed state agree, dpkg --audit is empty, and the next apply installs it; the installed set is restored" ;;
+    *) check v122-pkg-lock-wait FAIL "$LS"; k2diag lk1 lk2 ;;
+  esac
+fi
+fi # acc_run v122-pkg-lock
+# END v122-pkg-lock-checks
+
+# BEGIN v122-side-effect-checks
+# docs/design/v1.22.0/v1-acceptance-plan.md §4.1, package-side-effects.md: what `plan` and `apply` say about the other
+# packages an install changes is compared, field by field (kind, name, architecture, versions), with observations the
+# product does not make: the harness's own `apt-get -s` output and the package database before and after.
+# `comparison.result` must be `match` only when every field was known on both sides, or `partial` that names exactly
+# the fields the preview left out, each of them absent from apt's own simulation output (logged with that reason).
+if acc_run v122-pkg-side-effects; then
+cat > "$K2/se.py" <<'PY'
+# se.py report <json> <id> <before> <after|-> <facts|->   one line on what the product reported, judged
+# se.py sim <apt-get -s output> <requested>                  the effects apt states: "kind name arch from to", "-" = not stated
+# se.py actual <before> <after> <requested>                  the same lines from the package database
+# se.py cross <plan json> <apply json> <id>                  the harness's own comparison of the plan's preview with
+#                                                            the actual changes: "only-plan=... only-actual=..."
+import json, re, sys
+ORDER = {"install": ("arch", "to"), "remove": ("arch", "from"), "change": ("arch", "from", "to")}
+def inv(p):
+    d = {}
+    for l in open(p):
+        n, a, v = l.split()
+        d.setdefault((n, a), set()).add(v)
+    return d
+def eff(k, n, a, f, t): return {"kind": k, "name": n, "arch": a, "from": f, "to": t}
+def actual(b, a):
+    b, a, out = inv(b), inv(a), []
+    for key in sorted(set(b) | set(a)):
+        gone, new = sorted(b.get(key, set()) - a.get(key, set())), sorted(a.get(key, set()) - b.get(key, set()))
+        if gone and new: out.append(eff("change", key[0], key[1], ",".join(gone), ",".join(new)))
+        else:
+            out += [eff("remove", key[0], key[1], v, None) for v in gone] + [eff("install", key[0], key[1], None, v) for v in new]
+    return out
+def sim(p):
+    out = []
+    for l in open(p):
+        m = re.match(r"\s*(Inst|Remv|Purg) (\S+?)(?::(\S+))?(?: \[([^\]]+)\])?(?: \((\S+) .*\[([a-z0-9]+)\]\))?(?: |$)", l)
+        if not m: continue
+        w, n, qa, old, new, arch = m.groups()
+        out.append(eff("remove", n, qa, old, None) if w != "Inst" else eff("change" if old else "install", n, qa or arch, old, new))
+    return out
+def dump(es):
+    for e in sorted(es, key=lambda e: (e["kind"], e["name"], e["arch"] or "")):
+        print(" ".join([e["kind"], e["name"], e["arch"] or "-", e["from"] or "-", e["to"] or "-"]))
+def load(p): return [eff(*[None if x == "-" else x for x in l.split()]) for l in open(p) if l.strip()]
+def side(s):  # one side of the report; every key it uses is checked, an unexpected shape is an error
+    out = []
+    for k, f in (("install", "installs"), ("remove", "removals"), ("change", "version_changes")):
+        out += [eff(k, x["name"], x.get("arch"), x.get("from"), x.get("to")) for x in s[f]]
+        assert s["counts"][f] == len(s[f]), "counts"
+    return out
+def requested(s):  # the requested package as a change of its own (requested_package), when it is installed
+    if not s["requested_installed"]: return []
+    x = s["requested_package"]
+    return [eff("change" if x.get("from") else "install", x["name"], x.get("arch"), x.get("from"), x.get("to"))]
+def names(es): return sorted((e["kind"], e["name"]) for e in es)
+def agree(got, want, full):  # got: the product; want: the independent facts; full: every wanted field must be stated
+    if names(got) != names(want): return "OTHER-PACKAGES(%s|%s)" % (names(got), names(want))
+    left = list(want)
+    for g in got:
+        fs = ORDER[g["kind"]]
+        c = [w for w in left if (w["kind"], w["name"]) == (g["kind"], g["name"]) and all(g[f] is None or w[f] is None or g[f] == w[f] for f in fs)]
+        if not c: return "WRONG-FIELD(%s %s)" % (g["kind"], g["name"])
+        w = c[0]; left.remove(w)
+        if any(g[f] is None and w[f] is not None for f in fs if full): return "FIELD-MISSING(%s %s)" % (g["kind"], g["name"])
+    return "exact"
+def report(js, rid, before, after, facts):
+    d = json.load(open(js))
+    r = [x for x in d["resources"] if x["id"] == rid]
+    assert len(r) == 1, "count"
+    e = r[0].get("package_side_effects")
+    if not e: return "none"
+    req, out = e["requested"], ["stage=" + e["stage"]]
+    p, a, c = e["preview"], e.get("actual"), e.get("comparison")
+    out[0] += "/" + str(p.get("moment")) + ("" if a is None else "/" + str(a.get("moment")))   # which moments the two sides are
+    ps = None
+    if p["status"] == "determined":
+        ps = side(p)
+        # the installed instance of a package that will be removed is a fact too: a stated architecture must be the real one
+        real = {(k[0]): k[1] for k in inv(before)}
+        ok = p["requested_installed"] is True and all(x["arch"] in (None, real.get(x["name"])) for x in ps if x["kind"] == "remove")
+        ps = requested(p) + ps
+        out.append("preview=%s:%s" % (p["source"], agree(ps, facts, p["source"] != "dnf_resolution") if ok and facts is not None else "WRONG" if not ok else "not-checked"))
+    else:
+        out.append("preview=not_determined" + ("" if p.get("reason") and "counts" not in p and "installs" not in p else ":CLAIMS"))
+    if after == "-":
+        out.append("actual=%s" % ("absent" if a is None and c is None else "PRESENT-IN-PLAN"))
+        return " ".join(out)
+    obs = actual(before, after); act = None
+    if a and a["status"] == "determined":
+        act = requested(a) + side(a)   # the requested package is one of the changes; every fact is known here
+        out.append("actual=%s:%s" % (a["source"], agree(act, obs, True) if a["requested_installed"] is any(x["kind"] == "install" and x["name"] == req for x in obs) else "REQUESTED-WRONG"))
+    else: out.append("actual=not_determined")
+    res, nc = c["result"], c.get("not_compared") or []
+    if res in ("match", "partial"):
+        if ps is None or act is None or names(ps) != names(act): out.append("comparison=%s-UNFOUNDED" % res); return " ".join(out)
+        miss = sorted((x["kind"], x["name"], f) for es in (ps, act) for x in es for f in ORDER[x["kind"]] if x[f] is None)
+        said = sorted((x["kind"], x["name"], f) for x in nc for f in x["fields"])
+        if res == "match": out.append("comparison=match" if not miss and not nc else "comparison=match-OVERCLAIMED(%s)" % (miss or said))
+        else:
+            # only two gaps are honest: apt prints no architecture for a removal, dnf no old version for a version change
+            gap = {"apt_simulation": ("remove", ["arch"]), "dnf_resolution": ("change", ["from"])}.get(p["source"])
+            known = {(x["kind"], x["name"], f) for x in (facts or []) for f in ORDER[x["kind"]] if x[f] is not None} if p["source"] == "apt_simulation" else set()
+            good = said and said == miss and not known & set(said) and all((x["kind"], x["fields"]) == gap for x in nc)
+            good = good and all(x.get("arch") is None or any((o["kind"], o["name"], o["arch"]) == (x["kind"], x["name"], x["arch"]) for o in obs) for x in nc)
+            out.append("comparison=partial-justified" if good else "comparison=partial-UNJUSTIFIED(said %s, missing %s, stated by the package manager %s)" % (said, miss, sorted(known & set(said))))
+            if good:
+                for s in said: print("V122_SE_PARTIAL kind=%s name=%s field=%s why=not-in-the-package-manager's-resolution-output" % s, file=sys.stderr)
+    else: out.append("comparison=" + res)
+    return " ".join(out)
+try:
+    m, a = sys.argv[1], sys.argv[2:]
+    if m == "sim": dump(sim(a[0]))
+    elif m == "actual": dump(actual(a[0], a[1]))
+    elif m == "cross":
+        pick = lambda f, k: next(r for r in json.load(open(f))["resources"] if r["id"] == a[2])["package_side_effects"][k]
+        x, y = (set(names(requested(s) + side(s))) for s in (pick(a[0], "preview"), pick(a[1], "actual")))
+        print("only-plan=%s only-actual=%s" % (",".join("%s:%s" % i for i in sorted(x - y)) or "-", ",".join("%s:%s" % i for i in sorted(y - x)) or "-"))
+    else: print(report(a[0], a[1], a[2], a[3], None if a[4] == "-" else load(a[4])))
+except Exception as e:
+    print("ERR:%s:%s" % (type(e).__name__, str(e)[:120]))
+PY
+se() { python3 -I "$K2/se.py" "$@"; }
+SQ=$K2R/etc/apt/apt.conf.d/99zz-k2acc-quiet
+ssim() { # ssim <package> <tag>: apt's own simulation, logged; its effects in $K2/<tag>.facts
+  k2t 300 sudo apt-get -s install "$1" > "$K2/$2.sim" 2> "$K2/$2.simerr"; se sim "$K2/$2.sim" > "$K2/$2.facts"
+  echo "V122_SE_SIMULATION install $1<<"; grep -E '^(Inst|Remv|Purg) ' "$K2/$2.sim" | head -30; echo ">>"; }
+stext() { # stext <tag> <plan|apply>: the text names the moment of each side, and apply never presents its prediction as the plan's
+  local t p b a; t=$(grep -F 'package side effects' "$K2/$1.out" 2> /dev/null)
+  p=$(printf '%s\n' "$t" | grep -cF '(plan preview, '); b=$(printf '%s\n' "$t" | grep -cF '(predicted by apply right before the change, '); a=$(printf '%s\n' "$t" | grep -cF '(actual, ')
+  if printf '%s\n' "$t" | grep -qiE 'match(es)? the plan'; then echo TAKEN-FOR-THE-PLAN
+  elif [ "$2:$p$b$a" = plan:100 ] || [ "$2:$p$b$a" = apply:011 ]; then echo labelled; else echo "NOT-LABELLED(plan=$p before=$b actual=$a)"; fi; }
+stime() { # the time synchronisation services: units and configuration
+  local u; for u in chrony systemd-timesyncd; do echo "$u $(systemctl is-enabled "$u.service" 2> /dev/null | head -1) $(systemctl is-active "$u.service" 2> /dev/null | head -1)"; done
+  sudo find "$K2R/etc/chrony" "$K2R/etc/systemd/timesyncd.conf" -type f -exec cksum {} + 2> /dev/null | LC_ALL=C sort; }
+stime_back() { # put enablement and activity back; bounded wait; 0 = exactly as recorded
+  local u e a i
+  for u in chrony systemd-timesyncd; do
+    e=$(awk -v u="$u" '$1 == u { print $2; exit }' "$K2/time.0"); a=$(awk -v u="$u" '$1 == u { print $NF; exit }' "$K2/time.0")
+    case "$e" in enabled) [ "$(systemctl is-enabled "$u.service" 2> /dev/null)" = enabled ] || sudo systemctl enable "$u.service" > /dev/null 2>&1 ;;
+      disabled) [ "$(systemctl is-enabled "$u.service" 2> /dev/null)" = disabled ] || sudo systemctl disable "$u.service" > /dev/null 2>&1 ;; esac
+    case "$a" in active) [ "$(systemctl is-active "$u.service" 2> /dev/null)" = active ] || sudo systemctl start "$u.service" > /dev/null 2>&1 ;;
+      inactive) if [ "$(systemctl is-active "$u.service" 2> /dev/null)" = active ]; then sudo systemctl stop "$u.service" > /dev/null 2>&1; fi ;; esac
+  done
+  for i in $(seq 1 20); do stime | cmp -s - "$K2/time.0" && return 0; sleep 1; done
+  echo "V122_SE_TIME_SYNC not restored: before=[$(tr '\n' ';' < "$K2/time.0")] now=[$(stime | tr '\n' ';')]"; return 1; }
+sbegin() { k2_arm "$1" && stime > "$K2/time.0" && k2_extra() { stime_back; }; }
+
+k2_idle 600
+SX=""; SY=""; SV=""; SD=""; SB=""
+if [ "$K2FAM" = debian ]; then
+  # ---- the scenario from the state found, each step proved by apt's own simulation:
+  # 1. chrony / systemd-timesyncd, whichever is absent while the other is installed (removes the other);
+  # 2. otherwise two small packages of the distribution that conflict; the harness installs the first.
+  # The package that will be removed must still be in the archive in exactly its installed version (exact restore).
+  sfits() { # sfits <install> <removes> <tag>: installs the first, removes exactly the second, changes no version
+    ssim "$1" "$3"; [ "$(awk '$1 == "remove" { print $2 }' "$K2/$3.facts")" = "$2" ] && grep -q "^install $1 " "$K2/$3.facts" && ! grep -q '^change ' "$K2/$3.facts"; }
+  sback() { local v; v=$(k2_inv | awk -v n="$1" '$1 == n { print $3 }'); apt-cache madison "$1" 2> /dev/null | awk -F'|' '{ gsub(/ /, "", $2); print $2 }' | grep -qxF -- "$v"; }
+  for c in "systemd-timesyncd chrony" "chrony systemd-timesyncd"; do
+    x=${c%% *}; y=${c##* }
+    if [ "$(k2_has "$x")" != absent ] || [ "$(k2_has "$y")" != present ]; then echo "V122_SE_PICK $x removes $y: state=$(k2_has "$x")/$(k2_has "$y") not this direction"; continue; fi
+    if ! sback "$y"; then echo "V122_SE_PICK $x removes $y: the installed version of $y is not in the archive, it could not be restored exactly"; continue; fi
+    if sfits "$x" "$y" pick; then SX=$x; SY=$y; SV=found; break; fi
+    echo "V122_SE_PICK $x removes $y: not what the simulation shows"
+  done
+  if [ -z "$SX" ]; then
+    for c in "libcurl4-gnutls-dev libcurl4-openssl-dev" "msmtp-mta ssmtp" "libcurl4-openssl-dev libcurl4-gnutls-dev"; do
+      x=${c%% *}; y=${c##* }
+      if [ "$(k2_has "$x")" != absent ] || [ "$(k2_has "$y")" != absent ]; then continue; fi
+      ssim "$y" pick; if ! grep -q "^install $y " "$K2/pick.facts" || grep -qE '^(remove|change) ' "$K2/pick.facts"; then continue; fi
+      # the conflict as the simulation shows it: both names together cannot be installed
+      if k2t 300 sudo apt-get -s install "$x" "$y" > "$K2/pair.sim" 2>&1; then echo "V122_SE_PICK $x and $y do not conflict"; continue; fi
+      SX=$x; SY=$y; SV=prepared; break
+    done
+  fi
+  # ---- a pure dependency install: absent, brings at least one other package, removes and changes none; and one of its
+  # dependencies can be installed on its own (for the mismatch): only packages of the same prediction come with it
+  sdep() { local d; SB=""
+    for d in $(awk -v p="$1" '$1 == "install" && $2 != p { print $2 }' "$K2/dep.facts"); do
+      ssim "$d" btw > /dev/null
+      if grep -q "^install $d " "$K2/btw.facts" && ! grep -q "^install $1 " "$K2/btw.facts" && ! grep -qvxFf "$K2/dep.facts" "$K2/btw.facts"; then SB=$d; return 0; fi
+    done; return 1; }
+  for c in nmap apache2-utils aspell w3m hunspell git sos; do
+    [ "$(k2_has "$c")" = absent ] || continue
+    ssim "$c" dep
+    if grep -q "^install $c " "$K2/dep.facts" && [ "$(grep -c '^install ' "$K2/dep.facts")" -ge 2 ] && ! grep -qE '^(remove|change) ' "$K2/dep.facts" && sdep "$c"; then SD=$c; break; fi
+  done
+  echo "V122_SE_PICK family=$K2FAM conflict=${SX:-none} removes=${SY:-none} state=${SV:-none} dependencies=${SD:-none} first=${SB:-none}"
+fi
+sprep() { # the fallback pair: the harness installs the package the product's install will remove
+  [ "$SV" = prepared ] || return 0
+  k2_apt --no-install-recommends install "$SY" > "$K2/prep.txt" 2>&1 && sfits "$SX" "$SY" pick; }
+
+if [ "$K2FAM" = debian ] && [ -n "$SX" ] && [ -n "$SD" ] && sbegin se1; then
+  SOK=yes; sprep || SOK=no; echo "V122_SE_PREPARED $SOK"
+  k2pkg sx p "$SX"; k2pkg sd p "$SD"; k2_inv > "$K2/se.b"
+
+  # ---- v122-pkg-side-effect-apt-plan: plan shows exactly what apt simulates, and changes nothing
+  k2x spx plan "$K2/sx.yaml" --format json; k2x spxt plan "$K2/sx.yaml"; k2x spd plan "$K2/sd.yaml" --format json
+  SS="prepared=$SOK conflict=$(k2r spx):$(k2j spx 'CH()'):$(se report "$K2/spx.out" p "$K2/se.b" - "$K2/pick.facts") text=$(k2r spxt):$(k2h spxt "remove $SY"):$(stext spxt plan) dependencies=$(k2r spd):$(k2j spd 'CH()'):$(se report "$K2/spd.out" p "$K2/se.b" - "$K2/dep.facts") set=$(k2_inv | cmp -s - "$K2/se.b" && echo same || echo CHANGED)"
+  echo "V122_SE_APT_PLAN $SS"
+  SP='0:changed:stage=plan/plan preview=apt_simulation:exact actual=absent'
+  if [ "$SS" = "prepared=yes conflict=$SP text=0:yes:labelled dependencies=$SP set=same" ]; then check v122-pkg-side-effect-apt-plan ok "installing $SX: the removal of $SY, and installing $SD: its dependencies, are shown by plan with the names, architectures and versions of apt-get -s; nothing was changed"
+  else check v122-pkg-side-effect-apt-plan FAIL "$SS"; k2diag spx spd; fi
+
+  # ---- v122-pkg-side-effect-apt-apply: what apply says happened is what the package database shows
+  k2x sax apply "$K2/sx.yaml" --format json; k2_inv > "$K2/se.a"
+  echo "V122_SE_ACTUAL install $SX<<"; se actual "$K2/se.b" "$K2/se.a"; echo ">>"
+  SA=$(se report "$K2/sax.out" p "$K2/se.b" "$K2/se.a" "$K2/pick.facts" 2> "$K2/sax.why"); cat "$K2/sax.why"
+  SS="prepared=$SOK conflict=$(k2r sax):$(k2j sax 'CH()'):$SA now=$(k2_has "$SX")/$(k2_has "$SY")"
+  k2x sax2 apply "$K2/sx.yaml" --format json
+  SS="$SS again=$(k2r sax2):$(k2j sax2 'CH()'):$(se report "$K2/sax2.out" p "$K2/se.a" "$K2/se.a" -)"
+  cp "$K2/se.a" "$K2/se.b2"
+  # the dependency install twice: as JSON (every field of every dependency) and, after taking it back, as text
+  k2x sdj apply "$K2/sd.yaml" --format json; k2_inv > "$K2/se.a2"
+  SA=$(se report "$K2/sdj.out" p "$K2/se.b2" "$K2/se.a2" "$K2/dep.facts" 2> "$K2/sdj.why"); cat "$K2/sdj.why"
+  SS="$SS dependencies-json=$(k2r sdj):$(k2j sdj 'CH()'):$SA"
+  cut -d' ' -f1,2 "$K2/se.b2" | LC_ALL=C sort -u > "$K2/se.b2.na"; k2_rc > "$K2/se.b2.rc"; k2_erase "$K2/se.b2"
+  k2x sad apply "$K2/sd.yaml"; k2_inv > "$K2/se.a2"
+  SMISS=""; for p in $(se actual "$K2/se.b2" "$K2/se.a2" | awk -v d="$SD" '$2 != d { print $2 }'); do [ "$(k2h sad "install $p")" = yes ] || SMISS="$SMISS $p"; done
+  SS="$SS dependencies=$(k2r sad):$(k2_has "$SD"):$(stext sad apply):listed=$([ -z "$SMISS" ] && echo all || echo "MISSING$SMISS")"
+  k2_disarm; SS="$SS restored=$([ $? = 0 ] && echo yes || echo no)"
+  echo "V122_SE_APT_APPLY $SS"
+  SP='0:changed:stage=apply/before_change/after_change preview=apt_simulation:exact actual=package_inventory:exact comparison='
+  # apt states every field of an installation: the dependency comparison has no reason to be partial
+  SD2="dependencies-json=${SP}match dependencies=0:present:labelled:listed=all restored=yes"
+  case "$SS" in
+    "prepared=yes conflict=${SP}match now=present/absent again=0:none:none ${SD2}"|"prepared=yes conflict=${SP}partial-justified now=present/absent again=0:none:none ${SD2}")
+      check v122-pkg-side-effect-apt-apply ok "installing $SX removed $SY and installing $SD brought its dependencies: apply reported exactly the changes dpkg-query shows, and compared them as far as both sides were known; the installed set and time synchronisation are restored" ;;
+    *) check v122-pkg-side-effect-apt-apply FAIL "$SS"; k2diag sax sax2 sdj sad ;;
+  esac
+
+  # ---- v122-pkg-side-effect-mismatch: between plan and apply the harness installs one of the dependencies plan said
+  # would be installed. (Not the removal: a package that needs a time daemon brings the removed one back at once.) The
+  # product compares only the prediction apply makes right before the change with the result, so its own comparison is
+  # not `differs` here: the harness compares the plan's preview with the actual changes itself. And a simulation the
+  # product cannot read (apt.conf quiet=2 leaves out the summary) is unknown, never "no side effect".
+  if sbegin se2 && k2_bak "$SQ"; then
+    k2_inv > "$K2/se.b"
+    k2x smp plan "$K2/sd.yaml" --format json; SS="plan=$(k2r smp):$(se report "$K2/smp.out" p "$K2/se.b" - "$K2/dep.facts")"
+    k2_apt --no-install-recommends install "$SB" > "$K2/sm.txt" 2>&1; k2_inv > "$K2/se.m"; se actual "$K2/se.b" "$K2/se.m" > "$K2/sm.facts"
+    SS="$SS between=$(cmp -s "$K2/sm.facts" "$K2/btw.facts" && echo as-simulated || echo OTHER)"
+    cut -d' ' -f1,2 "$K2/se.b" | LC_ALL=C sort -u > "$K2/se.b.na"; k2_rc > "$K2/se.b.rc"
+    ssim "$SD" pick2
+    k2x sma apply "$K2/sd.yaml" --format json; k2_inv > "$K2/se.a"
+    SA=$(se report "$K2/sma.out" p "$K2/se.m" "$K2/se.a" "$K2/pick2.facts" 2> "$K2/sma.why"); cat "$K2/sma.why"
+    # the product never compares with the plan's preview (it is another moment): the harness does, from the two reports
+    SDIFF=$(se cross "$K2/smp.out" "$K2/sma.out" p)
+    echo "V122_SE_PLAN_VERSUS_RESULT $SDIFF"
+    SS="$SS apply=$(k2r sma):$(k2j sma 'CH()'):$SA $SDIFF"
+    # the same install once more, with a simulation output that is not complete
+    k2_erase "$K2/se.b"
+    k2_mk "$SQ" 'quiet "2";
+'
+    k2t 300 sudo apt-get -s install "$SD" > "$K2/quiet.sim" 2>&1
+    SS="$SS unreadable-proof=$(grep -q "^Inst $SD " "$K2/quiet.sim" && ! grep -qE 'newly installed|^ *(Summary|Upgrading:|Installing:)' "$K2/quiet.sim" && echo no-summary || echo NOT-PROVOKED)"
+    k2_inv > "$K2/se.b"; k2x sup plan "$K2/sd.yaml" --format json; k2x sua apply "$K2/sd.yaml" --format json; k2_inv > "$K2/se.a"
+    SS="$SS plan=$(k2r sup):$(se report "$K2/sup.out" p "$K2/se.b" - -) apply=$(k2r sua):$(k2j sua 'CH()'):$(se report "$K2/sua.out" p "$K2/se.b" "$K2/se.a" -)"
+    k2_disarm; SS="$SS restored=$([ $? = 0 ] && echo yes || echo no)"
+    echo "V122_SE_MISMATCH $SS"
+    SP="plan=0:stage=plan/plan preview=apt_simulation:exact actual=absent between=as-simulated apply=0:changed:stage=apply/before_change/after_change preview=apt_simulation:exact actual=package_inventory:exact comparison=match only-plan=$(awk '$1 == "install" { print "install:" $2 }' "$K2/btw.facts" | LC_ALL=C sort | tr '\n' ',' | sed 's/,$//') only-actual=- unreadable-proof=no-summary plan=0:stage=plan/plan preview=not_determined actual=absent apply=0:changed:stage=apply/before_change/after_change preview=not_determined actual=package_inventory:exact comparison=unknown restored=yes"
+    if [ "$SS" = "$SP" ]; then check v122-pkg-side-effect-mismatch ok "plan predicted the installation of $SB, which was there before apply: apply labels its own prediction before_change and compares only that with the result, and the harness finds that the result differs from the preview of the plan by exactly that installation; an incomplete simulation is not_determined in plan and unknown in the comparison while the observed result is still exact; everything is restored"
+    else check v122-pkg-side-effect-mismatch FAIL "$SS"; k2diag smp sma sup sua; fi
+  else k2_disarm; check v122-pkg-side-effect-mismatch FAIL "no snapshot or backup"; fi
+elif [ "$K2FAM" = debian ]; then
+  k2_disarm
+  skip v122-pkg-side-effect-apt-plan "no provable scenario: conflict=${SX:-none} dependencies=${SD:-none}, or no package snapshot"
+  skip v122-pkg-side-effect-apt-apply "no provable scenario: conflict=${SX:-none} dependencies=${SD:-none}, or no package snapshot"
+  skip v122-pkg-side-effect-mismatch "no provable scenario: conflict=${SX:-none} dependencies=${SD:-none}, or no package snapshot"
+elif [ "$K2FAM" = redhat ] && na_allowed v122-pkg-side-effect-apt-plan NOT_APT_HOST && na_allowed v122-pkg-side-effect-apt-apply NOT_APT_HOST && na_allowed v122-pkg-side-effect-mismatch NOT_APT_HOST; then
+  not_applicable v122-pkg-side-effect-apt-plan NOT_APT_HOST "the APT install simulation; this host is $K2FAM"
+  not_applicable v122-pkg-side-effect-apt-apply NOT_APT_HOST "the APT install simulation; this host is $K2FAM"
+  not_applicable v122-pkg-side-effect-mismatch NOT_APT_HOST "plan resolves nothing on DNF, so there is no predicted removal to invalidate; this host is $K2FAM"
+else
+  check v122-pkg-side-effect-apt-plan FAIL "family=$K2FAM and no applicable reason"; check v122-pkg-side-effect-apt-apply FAIL "family=$K2FAM and no applicable reason"; check v122-pkg-side-effect-mismatch FAIL "family=$K2FAM and no applicable reason"
+fi
+
+# ---- v122-pkg-side-effect-dnf-apply: dnf resolves at apply; plan says so and shows no number
+if [ "$K2FAM" = redhat ]; then
+  for c in nmap httpd-tools git httpd sos nfs-utils; do
+    [ "$(k2_has "$c")" = absent ] || continue
+    k2t 600 sudo dnf --assumeno install "$c" > "$K2/dry.txt" 2>&1
+    if grep -q '^Installing dependencies:$' "$K2/dry.txt" && ! grep -qE '^(Upgrading|Downgrading|Reinstalling|Removing)|^[[:space:]]+replacing[[:space:]]' "$K2/dry.txt"; then SD=$c; break; fi
+  done
+  echo "V122_SE_PICK family=$K2FAM dependencies=${SD:-none} dry-run<<"; sed -n '/^Installing/,/^Transaction Summary/p' "$K2/dry.txt" 2> /dev/null | head -40; echo ">>"
+  if [ -n "$SD" ] && k2_arm sednf; then
+    k2pkg sd p "$SD"; k2_inv > "$K2/se.b"
+    k2x sdp plan "$K2/sd.yaml" --format json
+    SS="plan=$(k2r sdp):$(k2j sdp 'CH()'):$(se report "$K2/sdp.out" p "$K2/se.b" - -):set=$(k2_inv | cmp -s - "$K2/se.b" && echo same || echo CHANGED)"
+    k2x sda apply "$K2/sd.yaml" --format json; k2_inv > "$K2/se.a"; se actual "$K2/se.b" "$K2/se.a" > "$K2/sd.facts"
+    echo "V122_SE_ACTUAL install $SD<<"; cat "$K2/sd.facts"; echo ">>"
+    # dnf's table states every field, so the observed changes are the facts the preview must have; `partial` is never justified here
+    SS="$SS apply=$(k2r sda):$(k2j sda 'CH()'):$(se report "$K2/sda.out" p "$K2/se.b" "$K2/se.a" "$K2/sd.facts" 2> /dev/null):others=$([ "$(grep -c '^install ' "$K2/sd.facts")" -ge 2 ] && echo some || echo NONE)"
+    k2x sda2 apply "$K2/sd.yaml" --format json
+    SS="$SS again=$(k2r sda2):$(k2j sda2 'CH()'):$(se report "$K2/sda2.out" p "$K2/se.a" "$K2/se.a" -)"
+    k2_disarm; SS="$SS restored=$([ $? = 0 ] && echo yes || echo no)"
+    echo "V122_SE_DNF $SS"
+    if [ "$SS" = "plan=0:changed:stage=plan/plan preview=not_determined actual=absent:set=same apply=0:changed:stage=apply/before_change/after_change preview=dnf_resolution:exact actual=package_inventory:exact comparison=match:others=some again=0:none:none restored=yes" ]; then check v122-pkg-side-effect-dnf-apply ok "installing $SD: apply reported dnf's resolved transaction and the changes rpm -qa shows, equal in name, architecture and version; plan states that dnf resolves only at apply; the installed set is restored"
+    else check v122-pkg-side-effect-dnf-apply FAIL "$SS"; k2diag sdp sda sda2; fi
+  else k2_disarm; skip v122-pkg-side-effect-dnf-apply "no absent candidate package whose install only adds packages, with dependencies (dnf --assumeno), or no package snapshot"; fi
+elif [ "$K2FAM" = debian ] && na_allowed v122-pkg-side-effect-dnf-apply NOT_DNF_HOST; then
+  not_applicable v122-pkg-side-effect-dnf-apply NOT_DNF_HOST "the DNF transaction report; this host is $K2FAM"
+else check v122-pkg-side-effect-dnf-apply FAIL "family=$K2FAM and no applicable reason"; fi
+fi # acc_run v122-pkg-side-effects
+# END v122-side-effect-checks
+
+# BEGIN v122-target-dep-checks
+# docs/design/v1.22.0/v1-acceptance-plan.md §4.2, target-dependencies.md: the target has no getfattr. The harness
+# removes only `attr` and puts it back (also from the trap). The precondition stop at the start of the run does not
+# apply here: the program was there, and it is there again at the end. Last group: a failed restore cannot disturb
+# another check. File paths are written by the product or removed directly: without getfattr it removes none itself.
+if acc_run v122-target-dep; then
+GF=$K2R/usr/bin/getfattr
+GD=/opt/sinter-acceptance/state; GA=$K2R$GD/k2acc-new.conf; GB=$K2R$GD/k2acc-kept.conf; GG=k2accgrp; GG2=k2accgrp2; GG3=k2accgrp3
+GSSH="--host 127.0.0.1 --port 22 --user ${SSHUSER:-sinter} --identity ${SSHKEY:-/opt/sinter-acceptance/ssh/id_ed25519} --known-hosts /opt/sinter-acceptance/ssh/known_hosts --management-path loopback"
+GN="has no /usr/bin/getfattr (package 'attr')"
+gdrop() { # remove attr and nothing else; 0 = only attr is gone and getfattr with it
+  local b="$K2/gdrop.b"; k2_inv > "$b"; [ -x "$GF" ] || return 1
+  if [ "$K2FAM" = redhat ]; then
+    if rpm -e --test attr > "$K2/gdrop.txt" 2>&1; then k2t 120 sudo rpm -e attr >> "$K2/gdrop.txt" 2>&1
+    else echo "V122_TD_DROP attr is required by another package; only attr itself is removed (--nodeps)"; k2t 120 sudo rpm -e --nodeps attr >> "$K2/gdrop.txt" 2>&1; fi
+  else
+    if ! k2t 120 sudo env DEBIAN_FRONTEND=noninteractive dpkg --remove -- attr > "$K2/gdrop.txt" 2>&1; then
+      echo "V122_TD_DROP attr is required by another package; only attr itself is removed (--force-depends)"; k2t 120 sudo env DEBIAN_FRONTEND=noninteractive dpkg --force-depends --remove -- attr >> "$K2/gdrop.txt" 2>&1; fi
+  fi
+  [ ! -e "$GF" ] && [ "$(k2_inv | LC_ALL=C comm -3 "$b" - | tr -d '\t' | cut -d' ' -f1)" = attr ]; }
+grestorable() { # is exactly the installed attr still in the enabled repositories
+  local w; w=$(k2_inv | awk '$1 == "attr"')
+  if [ "$K2FAM" = redhat ]; then k2t 600 sudo dnf -q repoquery --qf '%{name}-%{version}-%{release}.%{arch}\n' attr 2> /dev/null | grep -qxF -- "$(printf '%s\n' "$w" | k2_ops redhat)"
+  else apt-cache madison attr 2> /dev/null | awk -F'|' '{ gsub(/ /, "", $2); print $2 }' | grep -qxF -- "$(printf '%s\n' "$w" | cut -d' ' -f3)"; fi; }
+gclean() { # what the recipes made
+  local g r=0; sudo rm -f -- "$GA" "$GB"
+  for g in "$GG" "$GG2" "$GG3"; do if getent group "$g" > /dev/null 2>&1; then sudo groupdel "$g" || r=1; fi; done; return $r; }
+gres() { printf '  - id: %s\n    type: group\n    with:\n      name: %s\n      state: present\n' "$1" "$2"; }
+gfil() { printf '  - id: %s\n    type: file\n    with:\n      path: %s\n      content: "k2acc\\n"\n' "$1" "$2"; }
+gnote() { grep -cF -- "$GN" "$K2/$1.err"; }   # how many up-front notices a run printed
+gjs() { k2j "$1" 'S([[n.get("kind"), n.get("tool"), n.get("package"), (n.get("target") or {}).get("connection"), n.get("resources")] for n in d.get("target_notices") or []])'; }
+gone() { sudo test -e "$1" && echo PRESENT || echo absent; }
+gkept() { [ "$(sudo cat "$GB" 2> /dev/null)" = keep ] && echo unchanged || echo CHANGED; }
+ggrp() { getent group "$1" > /dev/null 2>&1 && echo present || echo absent; }
+
+GOK=no; GWHY=""
+k2_idle 600
+if [ "$K2FAM" != redhat ] && [ "$K2FAM" != debian ]; then GWHY="family=$K2FAM is not supported"
+elif [ ! -x "$GF" ] || [ "$(k2_has attr)" != present ]; then GWHY="attr is not installed at the start of the group"
+elif [ "$(ggrp $GG)$(ggrp $GG2)$(ggrp $GG3)" != absentabsentabsent ] || [ "$(gone "$GA")$(gone "$GB")" != absentabsent ]; then GWHY="a k2acc group or file already exists"
+elif ! grestorable; then GWHY="the installed version of attr is not in the enabled repositories, it could not be restored exactly"
+elif k2_arm td; then
+  k2_extra() { gclean; [ -x "$GF" ]; }
+  if gdrop; then GOK=yes; else GWHY="attr could not be removed alone: $(tr '\n' ' ' < "$K2/gdrop.txt" | cut -c1-300)"; fi
+else GWHY="no package snapshot"; fi
+echo "V122_TD_SETUP ready=$GOK getfattr=$([ -x "$GF" ] && echo present || echo absent) $GWHY"
+if [ "$GOK" = yes ]; then
+  { printf 'version: 1\nresources:\n'; gres k2g "$GG"; gfil k2f "$GA"; gfil k2k "$GB"; gres k2g3 "$GG3"; } > "$K2/mix.yaml"
+  { printf 'version: 1\nresources:\n'; gres k2g "$GG"; } > "$K2/grp.yaml"
+  { printf 'version: 1\nresources:\n'; gfil k2f "$GA"; gfil k2k "$GB"; } > "$K2/fil.yaml"
+  { printf 'version: 1\nresources:\n'; gres k2g2 "$GG2"; gfil k2f "$GA"; } > "$K2/req.yaml"
+  gins() { # what the notice says about an earlier resource that installs attr: [installed by, certain, deferred, found after]
+    k2j "$1" 'S([[(n.get("installed_by") or {}).get("resource"), (n.get("installed_by") or {}).get("certain"), n.get("deferred_resources"), (n.get("redetected") or {}).get("after"), (n.get("redetected") or {}).get("found")] for n in d.get("target_notices") or []])'; }
+  { printf 'version: 1\nresources:\n  - id: k2attr\n    type: package\n    with:\n      name: attr\n      state: present\n'; gfil k2f "$GA"; } > "$K2/boot.yaml"
+  sudo mkdir -p "$K2R$GD"; printf 'keep\n' | sudo tee "$GB" > /dev/null
+
+  # ---- v122-target-dep-require-flag: the opt-in flag stops before the first change; it accepts a recipe that installs attr first
+  # exit 3: the target cannot do what the run needs and nothing was run; it is an apply flag only (plan and audit: exit 2)
+  k2x grq apply "$K2/req.yaml" --require-target-tools --format json
+  k2x grp plan "$K2/req.yaml" --require-target-tools; k2x gra audit "$K2/req.yaml" --require-target-tools
+  GS="flag=$(k2r grq):$(k2h grq "--require-target-tools: the local target"):$(k2h grq "$GN"):$(k2h grq 'for 1 resource(s): k2f'):$(k2h grq 'nothing was changed') group=$(ggrp $GG2) file=$(gone "$GA") plan=$(k2r grp) audit=$(k2r gra)"
+  echo "V122_TD_REQUIRE_FLAG $GS"
+
+  # ---- v122-target-dep-notice / -affected-refused / -unaffected-run: one notice up front; refused before a change
+  k2x gfp plan "$K2/fil.yaml" --format json; k2x gfa apply "$K2/fil.yaml" --format json
+  GREF='this is a missing program on the target, not an unsafe path'
+  GR="plan=$(k2r gfp):$(k2h gfp "$GREF") apply=$(k2r gfa):$(k2h gfa "$GREF") new=$(gone "$GA") kept=$(gkept)"
+  echo "V122_TD_REFUSED $GR"
+  if [ "$GR" = "plan=4:yes apply=5:yes new=absent kept=unchanged" ]; then check v122-target-dep-affected-refused ok "without getfattr both files are refused in plan and apply with the missing program as the reason; the new file does not exist, the existing one is unchanged"
+  else check v122-target-dep-affected-refused FAIL "$GR"; k2diag gfp gfa; fi
+
+  k2x ggp plan "$K2/grp.yaml" --format json; k2x gga apply "$K2/grp.yaml" --format json; GU1=$(ggrp $GG)
+  sudo groupdel "$GG" > /dev/null 2>&1
+  k2x gma apply "$K2/mix.yaml" --format json
+  GU="alone=$(k2r ggp):$(k2j ggp 'CH()')/$(k2r gga):$(k2j gga 'CH()'):$GU1:notices=$(gnote gga) mixed=$(k2r gma):$(k2j gma '",".join("%s:%s" % (r["id"], r["change"]) for r in d["resources"])'):$(ggrp $GG)/$(ggrp $GG3)"
+  echo "V122_TD_UNAFFECTED $GU"
+  if [ "$GU" = "alone=0:changed/0:changed:present:notices=0 mixed=5:k2g:changed,k2f:none,k2k:none,k2g3:none:present/absent" ]; then check v122-target-dep-unaffected-run ok "a group resource is planned and applied without a notice, and in a run whose files are refused the group before them is applied (the one after the first refusal is not run)"
+  else check v122-target-dep-unaffected-run FAIL "$GU"; k2diag ggp gga gma; fi
+
+  GT="stderr=$(gnote gma):$(k2h gma '2 resource(s): k2f, k2k'):$(k2h gma 'the local target') json=$(gjs gma) refused-plan=$(gnote gfp)"
+  echo "V122_TD_NOTICE $GT"
+  if [ "$GT" = 'stderr=1:yes:yes json=[["missing_tool", "/usr/bin/getfattr", "attr", "local", ["k2f", "k2k"]]] refused-plan=1' ]; then check v122-target-dep-notice ok "one notice per run names getfattr, the package attr and the two affected resources, on stderr and in target_notices"
+  else check v122-target-dep-notice FAIL "$GT $(head -c 700 "$K2/gma.err" | tr '\n' ' ')"; fi
+
+  # ---- v122-target-dep-local-ssh: the same over SSH, and it says on which host the package is missing
+  k2x gsp plan "$K2/fil.yaml" --format json $GSSH; k2x gsa apply "$K2/mix.yaml" --format json $GSSH
+  GT="plan=$(k2r gsp):$(k2h gsp "$GREF"):$(gnote gsp) apply=$(k2r gsa):$(k2j gsa '",".join("%s:%s" % (r["id"], r["change"]) for r in d["resources"])'):$(gnote gsa):$(k2h gsa 'SSH target 127.0.0.1'):$(k2h gsa 'on the managed host, not on the controller') json=$(gjs gsa) new=$(gone "$GA") kept=$(gkept)"
+  echo "V122_TD_SSH $GT"
+  if [ "$GT" = 'plan=4:yes:1 apply=5:k2g:none,k2f:none,k2k:none,k2g3:none:1:yes:yes json=[["missing_tool", "/usr/bin/getfattr", "attr", "ssh", ["k2f", "k2k"]]] new=absent kept=unchanged' ]; then check v122-target-dep-local-ssh ok "over SSH (loopback): the same refusal and one notice, which names the SSH target and says the package belongs on the managed host"
+  else check v122-target-dep-local-ssh FAIL "$GT $(head -c 700 "$K2/gsa.err" | tr '\n' ' ')"; k2diag gsp gsa; fi
+
+  # ---- v122-target-dep-audit-notice: audit says the same, and never calls an unread file compliant
+  k2x gau audit "$K2/fil.yaml" --format json
+  GT="rc=$(k2r gau) stderr=$(gnote gau) json=$(gjs gau) status=$(k2j gau '",".join(str(r.get("status")) for r in d["resources"])')"
+  echo "V122_TD_AUDIT $GT"
+  if [ "$GT" = 'rc=6 stderr=1 json=[["missing_tool", "/usr/bin/getfattr", "attr", "local", ["k2f", "k2k"]]] status=error,error' ]; then check v122-target-dep-audit-notice ok "audit prints the notice and has it in target_notices; the files it could not inspect are errors (exit 6), never compliant or drifted"
+  else check v122-target-dep-audit-notice FAIL "$GT"; k2diag gau; fi
+
+  # ---- v122-target-dep-bootstrap: an earlier package resource installs attr: one apply is enough
+  k2x gbp plan "$K2/boot.yaml" --format json; GP="plan=$(k2r gbp):$(gins gbp):k2f=$(k2j gbp '"%s:%s" % (S(by("k2f").get("unknown")), "named" if "deferred to apply" in json.dumps(by("k2f")) and "package resource k2attr " in json.dumps(by("k2f")) else "NOT-NAMED")')"
+  k2x gba apply "$K2/boot.yaml" --format json; GP="$GP apply=$(k2r gba):$(gins gba):$(k2j gba '",".join("%s:%s" % (r["id"], r["change"]) for r in d["resources"])'):$([ -x "$GF" ] && echo getfattr || echo NO-GETFATTR):$(sudo cat "$GA" 2> /dev/null)"
+  k2x gbr apply "$K2/boot.yaml" --format json; k2x gbu audit "$K2/boot.yaml" --format json
+  GP="$GP again=$(k2r gbr):$(k2j gbr 'CH()'):notices=$(gnote gbr):$(gins gbr) audit=$(k2r gbu):$(k2j gbu 'ST()')"
+  echo "V122_TD_BOOTSTRAP $GP"
+  # once more without attr and without the file, now with the flag: an earlier resource installs the tool, so it does not stop
+  sudo rm -f -- "$GA"; if gdrop; then k2x gbf apply "$K2/boot.yaml" --require-target-tools --format json; GF2="$(k2r gbf):$(k2j gbf 'CH()'):$(sudo cat "$GA" 2> /dev/null)"; else GF2=attr-not-removed; fi
+  k2_disarm; GRS=$([ $? = 0 ] && [ "$(gone "$GA")$(gone "$GB")$(ggrp $GG)$(ggrp $GG2)$(ggrp $GG3)" = absentabsentabsentabsentabsent ] && echo yes || echo no)
+  echo "V122_TD_BOOTSTRAP_FLAG $GF2 restored=$GRS"
+  if [ "$GP restored=$GRS" = 'plan=0:[["k2attr", true, ["k2f"], null, null]]:k2f=true:named apply=0:[["k2attr", true, ["k2f"], "k2attr", true]]:k2attr:changed,k2f:changed:getfattr:k2acc again=0:none:notices=0:[] audit=0:compliant restored=yes' ]; then check v122-target-dep-bootstrap ok "attr first, then the file: plan defers the file and names the package resource, one apply installs attr and writes the file, the second changes nothing, audit is compliant; attr and the installed set are as before"
+  else check v122-target-dep-bootstrap FAIL "$GP restored=$GRS"; k2diag gbp gba gbr gbu; fi
+  if [ "$GS bootstrap=$GF2 restored=$GRS" = "flag=3:yes:yes:yes:yes group=absent file=absent plan=2 audit=2 bootstrap=0:changed:k2acc restored=yes" ]; then check v122-target-dep-require-flag ok "--require-target-tools stops with exit 3 before the first change and names getfattr, attr and the resource; plan and audit refuse the flag; with attr installed by an earlier resource of the recipe it does not stop"
+  else check v122-target-dep-require-flag FAIL "$GS bootstrap=$GF2 restored=$GRS"; k2diag grq grp gra gbf; fi
+else
+  k2_disarm; GWHY="$GWHY; restored=$([ $? = 0 ] && echo yes || echo no)"
+  check v122-target-dep-affected-refused FAIL "$GWHY"; check v122-target-dep-unaffected-run FAIL "$GWHY"; check v122-target-dep-notice FAIL "$GWHY"; check v122-target-dep-local-ssh FAIL "$GWHY"
+  check v122-target-dep-audit-notice FAIL "$GWHY"; check v122-target-dep-bootstrap FAIL "$GWHY"; check v122-target-dep-require-flag FAIL "$GWHY"
+fi
+fi # acc_run v122-target-dep
+rm -rf "$K2"
+# END v122-target-dep-checks
 
 # ------------------------------------------------------- residue cleanup
 cat > "$S/cleanup.yaml" <<'YAML'

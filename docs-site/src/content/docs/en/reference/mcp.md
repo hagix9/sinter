@@ -205,6 +205,7 @@ commands actually sent (against a scripted target, not a real host).
 | `hostname` | refused | `hostnamectl` asks systemd-hostnamed over D-Bus, which can start that service (bus activation) |
 | `kernel_module` | refused | that `modprobe -n` changes nothing is not proven on every supported OS |
 | `tuned` | refused | `tuned-adm` talks to the TuneD daemon and `tuned-adm verify` (audit) is not measured to be free of side effects |
+| `selinux_boolean` | refused (v1.22.0 development line) | not reviewed for MCP yet: its observation reads the SELinux policy store and is not measured on every supported target |
 | Resource Plugin types | refused | `plugins:` is refused; MCP has no plugin root |
 
 The offered types are not yet measured through MCP on real hosts; the
@@ -236,6 +237,13 @@ evidence is the scripted-target boundary tests.
   loading, so an MCP manifest grants no controller-local filesystem read
   authority. Staging uses a private 0700 directory and a `create_new` 0600
   file. Ordinary CLI recipes keep full `include:`/`source:` support.
+- **No administrator allowances over MCP** (v1.22.0+). A manifest with a
+  resource that declares `accept_risk:` (see
+  [accept_risk](/en/reference/recipe-format/#accept_risk-v1220)) is refused by
+  every manifest tool before loading, and no MCP tool can pass
+  `--accept-risk`: an allowance is given only with `sinter plan` /
+  `sinter apply` on the terminal. The removed top-level
+  `allow_writable_parents` is refused as well.
 - **No encrypted secrets over MCP.** A manifest that references an encrypted
   secret — `content`, `password_hash` or (v1.5.1) `password_verifier` written
   as a map such as `{ secret: … }` (see [sinter secrets](/en/reference/secrets/)) — is refused

@@ -383,6 +383,8 @@ v1.19.0 から: `sinter snapshot verify|explain|render` で、`discover --snapsh
 `--inventory-candidate` が加わりました。Red Hat 系ではパッケージの一覧を収集せず、`package-config` も
 unsupported です。手順はチュートリアル「既存サーバーを Sinter の管理下へ移す」を参照してください。
 
+v1.22.0 から: `sinter convert ansible` は、Ansible の playbook のうち Sinter で表せる部分をオフラインでレシピ候補に変換し、残りをレポートに載せます（[ガイド](https://sinter.fulltrust.co.jp/ja/guides/convert-ansible/)）。
+
 最小構成のrecipe例:
 
 ```yaml

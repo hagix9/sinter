@@ -339,7 +339,7 @@ pub fn load_for_host(
 /// Load the model of every host of `hosts` (the targets of one request, in
 /// order) from recipe text and optional variables text, offline. The recipe
 /// passes the MCP manifest boundary first (no `include`, `source`, plugins,
-/// `allow_writable_parents` or secret references; the types MCP does not
+/// `accept_risk` or secret references; the types MCP does not
 /// offer are refused), so the only file read is the staged text.
 ///
 /// A variables file passes the tunnel's static gate first, for all hosts at

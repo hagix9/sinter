@@ -343,7 +343,9 @@ Complete recipes for Rocky Linux / RHEL 8, 9 and 10 live in
 [`examples/openstack/`](https://github.com/hagix9/sinter/tree/main/examples/openstack) builds OpenStack 2026.1
 on one Rocky Linux 10.2 host (a verification and demo setup, not hardened for production). The
 [OpenStack tutorial](/en/tutorials/openstack-aio/overview/) walks through it step by step, with the commands
-of the 2026-10-17 real-host acceptance.
+of the 2026-10-17 real-host acceptance. Its repository files use `gpgcheck=0` (the RPMs are unsigned) and declare
+`accept_risk: [package-trust]`, so `sinter plan` and `sinter apply` of it pass `--accept-risk package-trust`
+(Sinter v1.22.0 or later; not yet run on a real host with that Sinter).
 
 :::note[Official recipe collections]
 Curated recipe collections (for example a `linux-baseline` set) are a future

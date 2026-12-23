@@ -1,6 +1,6 @@
 ---
 title: CLI リファレンス
-description: sinter validate、plan、apply、audit、mcp、serve、secrets、skills、plugin、approve、approvals、discover、snapshot — フラグと終了コード。
+description: sinter validate、plan、apply、audit、mcp、serve、secrets、skills、plugin、approve、approvals、discover、snapshot、convert — フラグと終了コード。
 ---
 
 ```text
@@ -24,6 +24,7 @@ Commands:
   discover   Read one host's state into a candidate recipe (DESIGN §46), and optionally collect named secrets into an encrypted artifact. Read-only
   snapshot   Check, explain and render a discover snapshot offline (v1.19.0)
   inventory  Show the hosts and groups of an inventory without connecting
+  convert    Convert another tool's configuration into a candidate recipe (offline). `ansible` converts an Ansible playbook; nothing is contacted, run or evaluated, and what cannot be converted with the same meaning is listed in a report, never dropped silently
   help       Print this message or the help of the given subcommand(s)
 ```
 
@@ -33,7 +34,7 @@ Commands:
 `update`、`permit`、`unpermit`、`publisher` コマンドと `--unsigned` / `--dev-plugins` については
 [Resource Plugins](/ja/reference/resource-plugins/)を参照してください。
 `sinter serve`（v1.14.0 から）は[Secure MCP Tunnel 経由の ChatGPT](/ja/guides/chatgpt-tunnel/)で、名前付きプロファイル（`serve --name`、`serve list|check --all|start|stop|status`、v1.17.0 から）は[複数の tunnel](/ja/guides/multi-tunnel/)で説明します。
-`approve` と `approvals`（v1.15.0 から）、`discover`（v1.15.0 から）、`snapshot` と `inventory`（v1.19.0 から）、`skills`（v1.17.0 から）は
+`approve` と `approvals`（v1.15.0 から）、`discover`（v1.15.0 から）、`snapshot` と `inventory`（v1.19.0 から）、`convert`（v1.22.0 から）、`skills`（v1.17.0 から）は
 このページの下の各節で説明します。`vars`、`runner`、`runs` は [環境とコマンドラインの変数](#環境とコマンドラインの変数) と [Tunnel apply](/ja/guides/tunnel-apply/) で説明します。`help` は上の一覧またはサブコマンドのヘルプを表示します。
 
 `sinter --version` はバージョンを表示します（例: `sinter 1.21.1`）。
@@ -101,6 +102,14 @@ sinter plan <RECIPE> [target options]
 変更は一切行わず、特に `systemctl daemon-reload` を実行することもありません。
 apply が行う reload は `manager reloads` に一覧されます。
 
+`--install-weak-deps=<true|false>`（plan と apply、v1.22.0 から）は、実行中の DNF
+ターゲットでインストールするすべての組み込み `package` リソースを、弱い依存関係ありまたは
+なしでインストールします。レシピの `install_weak_deps` より優先されます。APT ターゲットと
+プラグイン型のパッケージには適用されず、plan はホストごとに 1 行で、どのリソースに適用
+されるかを表示します。`validate`、`audit`、`vars explain` は拒否します。
+[弱い依存関係と Recommends](/ja/reference/resources/package/#弱い依存関係と-recommends)を
+参照してください。
+
 ## apply
 
 ```sh
@@ -115,6 +124,71 @@ alias リンク、`system.conf`）に触れた場合、またはユニットが
 `systemctl daemon-reload` を実行します。詳細は
 [service](/ja/reference/resources/service/#マネージャの自動同期)を参照して
 ください。
+
+### --accept-risk（*v1.22.0 から*）
+
+```sh
+sinter plan  <RECIPE> --accept-risk <RULE> [--accept-risk <RULE>]… [target options]
+sinter apply <RECIPE> --accept-risk <RULE> [--accept-risk <RULE>]… [target options]
+```
+
+この実行で管理者許可（`package-trust`、`crypto-policy-weaker`、`writable-parent`）を
+有効にします。効くのは、`accept_risk:` で同じ規則を宣言したリソースだけです。フラグの
+ない宣言や、宣言のないフラグは何も変えません（plan と apply は注記を付けます）。使った
+許可はすべて出力に示します（テキスト: `allowance <rule> on <id> (host <h>): …`、JSON:
+空でないときだけある `"allowances"` と `"allowance_notes"`）。フラグは繰り返し指定でき、
+`plan` と `apply` だけが受け付けます（`audit` を含むほかのコマンドでは使い方の誤りです）。
+プロジェクトの既定値や環境変数にはならず、MCP、トンネル、`sinter serve` が渡すことも
+ありません。`apply --approval` では、承認済みプランを作ったときと同じフラグでなければ
+なりません（違えば `approved_plan_mismatch`）。
+[accept_risk](/ja/reference/recipe-format/#accept_riskv1220-から) を参照してください。
+
+### --require-target-tools（*v1.22.0 から*）
+
+```sh
+sinter apply <RECIPE> --require-target-tools [target options]
+```
+
+無人実行のためのオプションです。この実行に必要なプログラム
+（`/usr/bin/getfattr`、`attr` パッケージ）がターゲットになく、それより前の
+`package` リソースが確実にインストールするとは言えないとき、バックアップと最初の
+変更の前に終了コード 3 で停止します。メッセージはプログラム、パッケージ、
+リソース、対処を示します:
+
+```text
+--require-target-tools: SSH target 192.0.2.10 (hostname web1) has no /usr/bin/getfattr …
+```
+
+指定しない場合、apply はプログラムを必要とする最初のリソースより前までを実行し、
+そこで停止します。複数のホストやバンドルでは、先にすべてのホストを確認し、
+1 つでも確認に失敗するか接続できなければ、どのホストも変更しません。パッケージを
+インストールするレシピは、同じホストの後のレシピに対して有効です。条件を実行前に
+判定できないリソースや、導入済みなのにプログラムがないパッケージは、確実な
+インストールとはみなしません。プログラムがあれば、このオプションは何もしません。
+
+`apply` だけのオプションで（`plan` と `audit` では使い方の誤り）、MCP、トンネル、
+`sinter serve`、ランナーが受け付けることはありません。
+[プラットフォーム](/ja/compatibility/platforms/#attr-パッケージはターゲットの要件です)を
+参照してください。
+
+**`--approval` を付けた実行が停止すると、その承認は使用済みになります。** 何も変更
+していなくても、プログラムをインストールした後でも、同じ承認はもう使えません。
+
+- *理由。* 承認は 1 回の実行のためのものです。1 つの承認で 2 回実行できないように、
+  Sinter はターゲットに接続する前に、その実行のすべての承認を使用済みにします。
+  プログラムがあるかどうかは、接続するまでわかりません。
+- *表示。* ターゲットが 1 台なら、承認のためにやり直す読み取り専用の plan が、ふつう
+  先に不足を見つけます。終了コードは 4 で、`the target has no /usr/bin/getfattr` と
+  表示します。複数のホストやバンドルでは、このオプションが終了コード 3 で停止します。
+  このとき、プログラムがあるホストの分も含めて、その実行の**すべての**承認が
+  使用済みです。`sinter approvals list` では `used (interrupted: state unknown)` と
+  出ます。結果を記録する前に実行が終わったためで、この停止では上のメッセージの
+  とおり、何も変更していません。
+- *対処。* ターゲットにパッケージをインストールします（たとえば専用のレシピで）。次に
+  `--approval-request` で plan を作り直し、承認し、新しい id で apply します。
+- *避け方。* 承認する plan を作る前に、パッケージをインストールしておきます。plan の
+  時点でプログラムがなければ、plan は失敗するか、リソースを `unknown` とします。
+  そのため、ここで停止するのは、多くの場合、plan の後にターゲットが変わったときです。
 
 ## audit
 
@@ -141,9 +215,9 @@ audit は systemd マネージャの同期状態も、独立したドリフト�
 参照）。
 
 問題が「他のアカウントが書き込める直接の親」（スティッキービットのない `0777` など）だけで
-あるパスは、レシピが
-[`allow_writable_parents`](/ja/reference/recipe-format/#allow_writable_parents) に列挙
-しない限り `plan` と `apply` は拒否しますが、audit はリンクをたどらずに観測します:
+あるパスは、リソースが許可
+[`writable-parent`](/ja/reference/recipe-format/#writable-parent) を宣言し、実行がそれを
+有効にしない限り `plan` と `apply` は拒否しますが、audit はリンクをたどらずに観測します:
 その `lstat` と、ハードリンクが 1 つで 256 KiB 以下の通常ファイルならその内容を、
 一致しなければならない 2 回の `lstat` の間に `dd iflag=nofollow,nonblock` で読み、
 ダイジェストで比較します（内容は表示しません）。結果は注記
@@ -314,6 +388,20 @@ sinter inventory list [SELECTOR]... [--inventory <PATH>] [--env <NAME>]
 ```
 
 インベントリのホストとグループ、またはセレクタが選ぶホストだけを、接続せずに表示します。`ssh` も `ssh -G` も実行せず、variables ファイルも読まず、JSON 出力では `contacted: false` とします。読むインベントリは、セレクタが使うものと同じです。プロジェクトファイルに `environments` がある場合は `--env NAME` でその環境に結び付いたインベントリを、`--inventory PATH` を指定するとそのファイルだけを（フォールバックなしで）読みます。それ以外はプロジェクトファイルの `inventory`、またはカレントディレクトリで検出した単一のインベントリファイル（`hosts.yaml`、`hosts.yml`、`hosts.toml`、`inventory.yaml`、`inventory.yml`、`inventory.toml`）を使います。セレクタは `plan` と同じ文法と検査に従います。`@all` は書いたときだけ全ホストを選び、未定義のホストやグループは終了コード 2 です。text 出力は、選択された各ホストの名前、設定されていればアドレス・ポート・ユーザー、グループ、宣言されていれば `management_path loopback` の印を表示し、続けてすべてのグループとそのメンバーを表示します。JSON のスキーマは `sinter-inventory-list/1` で、`inventory`、`inventory_source`（`--inventory`、`project file`、`auto-detected`）、`selector`、`hosts`（`name`、`address`、`port`、`user`、`groups`、`management_path`）、`groups`、`contacted` を含みます。`known_hosts` や `identity_files` のパス、変数の値は表示しません。終了コードは 0 が表示成功、2 がインベントリなし・不正、未定義のセレクタ、環境エラー、未知の形式です。
+
+## convert（v1.22.0 から）
+
+```sh
+sinter convert ansible <PLAYBOOK> --output <RECIPE> [--report <REPORT>]
+```
+
+Ansible の playbook の最初の play にあるタスクとハンドラーをレシピ候補に変換し、変換
+しなかったものも含む全項目を JSON のレポート（既定は `<RECIPE>.convert.json`）に載せます。オフラインで動き、ホストへの
+接続も、Ansible や Jinja2 の実行もしません。どちらも新しいファイルとして書き、既存の
+ファイルは上書きしません。終了コードは、0 がすべて変換、2 が入力か出力先の拒否（何も
+書かない）、4 が両方のファイルを書いたが一部だけ変換した項目か変換しなかった項目がある、
+5 がファイルを書けなかった、または生成したレシピを読み込めなかった、です。
+[Ansible の playbook を変換する](/ja/guides/convert-ansible/)を参照してください。
 
 ## secrets
 
@@ -876,6 +964,8 @@ ok: bundle site: 10 recipe(s) from 2 nested bundle(s)
 - テキスト出力では各実行の通常のレポートの前に
   `== <レシピ> @ <ホスト> (<user>@<address>:<port>) ==` を、最後に
   `== executions ==` の要約を出力します。
+- 先に 1 台を変更し、サービスを確認してから残りに進む方法は、
+  [複数のホストに段階的に適用する](/ja/guides/staged-apply/)を参照してください。
 
 ### ホスト変数とグループ変数
 
@@ -1793,6 +1883,7 @@ v1.0.0 以降、この節に記載した内容は 1.x 系全体を通じて安�
 | `handlers` | array | 実行された handler のオブジェクト（`plan` では常に空） |
 | `handlers_pending` | array of strings | 通知されたが実行されなかった handler の ID。`plan` では通知されたすべての handler がここに入る |
 | `manager_reloads` | array | マネージャ reload オブジェクト（下記）。常に存在し、空配列 `[]` の場合もある。追加的なフィールド |
+| `install_weak_deps` | object | v1.22.0 から。`--install-weak-deps` を指定したときだけ（追加のフィールド）。`command_line`（boolean）と、このホストのリソース ID の一覧 `applied_to`（適用した）、`nothing_to_install`（インストールするものがない）、`not_applied`（`id` と `reason`: `apt_target` または `plugin_type` のオブジェクト） |
 
 リソースオブジェクト（`plan` と `apply`）:
 
@@ -1812,6 +1903,7 @@ v1.0.0 以降、この節に記載した内容は 1.x 系全体を通じて安�
 | `diff` | object または null | `null`、または `type` が `"redacted"`、`"summary"`（`current`、`desired` を含む）、`"text"`（`removed`、`added` を含む）のオブジェクト |
 | `notes` | array of strings | 人が読むための注記。sensitive リソースでは各要素が `"<redacted>"` |
 | `groups_absent_observation` | array | v1.19.0 から。`groups_absent` の削除が検証済みで終わらなかった `user` にだけ付く（追加のフィールド）。グループごとのオブジェクトで、`group`（string。sensitive リソースでは `"<redacted>"`）、`command`（`gpasswd -d` の結果: `succeeded`、`failed`、`indeterminate`、`not_run`）、`observed`（その後に読み取り専用で再観測した所属: `not_member`、`member`、`unknown`）。`unknown` を削除とは扱わない |
+| `install_weak_deps`、`install_recommends` | object | v1.22.0 から。レシピの値がある `package` リソース、`install_weak_deps` については `--install-weak-deps` を指定したときにも付く（追加のフィールド）。`effective`（boolean、適用しないときは `null`）、`source`（`recipe` または `command_line`）、`recipe`（レシピに値があるときのその値）、`status`（`applies`、`nothing_to_install`、`not_applied_apt_target`、`not_applied_plugin_type`） |
 | `condition` | object | v1.18.0 から。`when` を評価したリソースにだけ付く（追加のフィールド）。`result`（`true`、`false`、`unknown`、`error`）、`reason`（string または null。`apply_time_value` や `fact_unavailable` などの Unknown の理由コードか、エラーの分類。値は含まない）、`inputs`（条件が読む名前。リソースか読む値が sensitive なら `"<redacted>"`）。audit の JSON には付かない |
 
 リソースは `id` と `loop_index` の組で識別します。

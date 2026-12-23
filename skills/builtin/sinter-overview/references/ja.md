@@ -79,7 +79,7 @@ MCP が意図的にできないこと:
 - コントローラのファイルを読むこと: `include:` と `source:` は拒否。
 - シークレットの復号: `{ secret: ... }` を含むマニフェストは拒否。
 - プラグインの読み込み: `plugins` を宣言したマニフェストは拒否。
-- `allow_writable_parents` の使用。
+- `accept_risk`（管理者許可、v1.22.0+）や削除された `allow_writable_parents` の使用。
 - タイプ `systemd_timer`、`file_merge`、`crypto_policy`、`hostname`、
   `kernel_module`、`tuned` の使用（観測が実ホストで読み取り専用と確認される
   まで拒否。`nm_connection`、`dnf_repository`、`dnf_module`、`sysctl`、

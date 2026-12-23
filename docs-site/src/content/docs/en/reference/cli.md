@@ -1,6 +1,6 @@
 ---
 title: CLI Reference
-description: sinter validate, plan, apply, audit, mcp, serve, secrets, skills, plugin, approve, approvals, discover, snapshot — flags and exit codes.
+description: sinter validate, plan, apply, audit, mcp, serve, secrets, skills, plugin, approve, approvals, discover, snapshot, convert — flags and exit codes.
 ---
 
 ```text
@@ -24,6 +24,7 @@ Commands:
   discover   Read one host's state into a candidate recipe (DESIGN §46), and optionally collect named secrets into an encrypted artifact. Read-only
   snapshot   Check, explain and render a discover snapshot offline (v1.19.0)
   inventory  Show the hosts and groups of an inventory without connecting
+  convert    Convert another tool's configuration into a candidate recipe (offline). `ansible` converts an Ansible playbook; nothing is contacted, run or evaluated, and what cannot be converted with the same meaning is listed in a report, never dropped silently
   help       Print this message or the help of the given subcommand(s)
 ```
 
@@ -38,7 +39,7 @@ commands and `--unsigned` / `--dev-plugins`.
 profiles (`serve --name`, `serve list|check --all|start|stop|status`, since v1.17.0)
 in [Multiple tunnels](/en/guides/multi-tunnel/); `approve` and
 `approvals` (from v1.15.0), `discover` (from v1.15.0), `snapshot` and
-`inventory` (since v1.19.0) and `skills` (since v1.17.0) have their own
+`inventory` (since v1.19.0), `convert` (since v1.22.0) and `skills` (since v1.17.0) have their own
 sections below. `vars`, `runner` and
 `runs` are described with [environments](#environments-and-command-line-variables)
 and in [Tunnel apply](/en/guides/tunnel-apply/). `help` prints the list above or the help of a
@@ -112,6 +113,14 @@ Observation only — connects, observes state, prints a non-authoritative
 preview. Never mutates; in particular it never runs `systemctl daemon-reload`.
 The reloads an apply would perform are listed under `manager reloads`.
 
+`--install-weak-deps=<true|false>` (plan and apply, since v1.22.0) installs
+every built-in `package` resource of the run that installs on a DNF target with
+or without its weak dependencies, over the recipe's `install_weak_deps`. It is
+not applied on APT targets or to packages of plugin types, and plan prints one
+line per host saying which resources take it. `validate`, `audit` and
+`vars explain` refuse it. See
+[Weak dependencies and Recommends](/en/reference/resources/package/#weak-dependencies-and-recommends).
+
 ## apply
 
 ```sh
@@ -124,6 +133,75 @@ alias links, `system.conf`) or a unit reports `NeedDaemonReload=yes`, apply
 runs `systemctl daemon-reload` on the system manager before the service or
 handler that needs it, and at the end of a successful apply; see
 [service](/en/reference/resources/service/#automatic-manager-synchronization).
+
+### --accept-risk (*v1.22.0+*)
+
+```sh
+sinter plan  <RECIPE> --accept-risk <RULE> [--accept-risk <RULE>]… [target options]
+sinter apply <RECIPE> --accept-risk <RULE> [--accept-risk <RULE>]… [target options]
+```
+
+Enables an administrator allowance (`package-trust`, `crypto-policy-weaker`
+or `writable-parent`) for this run. It takes effect only on resources that
+also declare it in `accept_risk:`; a declaration without the flag, or the flag
+without a declaration, changes nothing (plan and apply add a note), and every
+use is listed in the output (text: `allowance <rule> on <id> (host <h>): …`;
+JSON: `"allowances"`, present only when non-empty, and `"allowance_notes"`).
+The flag is repeatable, accepted only by `plan` and `apply` (elsewhere,
+`audit` included, it is a usage error), never a project default or an
+environment variable, and never passed by MCP, the tunnel or `sinter serve`.
+With `apply --approval`, the flags must be the ones the approved plan was
+made with (`approved_plan_mismatch` otherwise). See
+[accept_risk](/en/reference/recipe-format/#accept_risk-v1220).
+
+### --require-target-tools (*v1.22.0+*)
+
+```sh
+sinter apply <RECIPE> --require-target-tools [target options]
+```
+
+For unattended runs. Stops before the backup and the first change, with exit
+code 3, when a program that this run needs is missing on a target
+(`/usr/bin/getfattr`, package `attr`) and no earlier `package` resource is sure
+to install it. The message names the program, the package, the resources and
+what to do:
+
+```text
+--require-target-tools: SSH target 192.0.2.10 (hostname web1) has no /usr/bin/getfattr …
+```
+
+Without the option, apply runs the resources before the first one that needs the
+program and stops there. With several hosts or a bundle, every host is checked
+first and nothing is changed on any of them when one check fails or a host cannot
+be reached; a recipe that installs the package counts for the recipes after it
+on the same host. A resource whose condition cannot be decided before the run,
+or a package that is installed already while its program is missing, is not a sure
+installation. When the program is present the option does nothing.
+
+It is an option of `apply` only (a usage error with `plan` and `audit`) and is
+never accepted by MCP, the tunnel, `sinter serve` or the runner. See
+[Platforms](/en/compatibility/platforms/#the-attr-package-is-a-target-requirement).
+
+**With `--approval`, a stop uses the approval up.** Nothing was changed, but
+the approval cannot be used again, also not after you installed the program.
+
+- *Why.* An approval is for one run. Sinter marks every approval of the run as
+  used before it contacts a target, so that no approval can start two runs.
+  Whether the program is there is known only after contact.
+- *What you see.* With one target, the read-only plan that Sinter repeats for an
+  approval normally finds the missing program first: exit 4, with
+  `the target has no /usr/bin/getfattr`. With several hosts or a bundle, the
+  option stops the run: exit 3. The approvals of **all** hosts of the run are
+  then used, also those of hosts that have the program.
+  `sinter approvals list` shows them as `used (interrupted: state unknown)`,
+  because the run ended before it could record a result; for this stop the
+  message above is the result: nothing was changed.
+- *What to do.* Install the package on the target, for example with a recipe of
+  its own. Then make a new plan with `--approval-request`, approve it and run
+  apply with the new ids.
+- *How to avoid it.* Install the package before you make the plan to approve. A
+  plan that finds the program missing fails or leaves the resource `unknown`,
+  so the usual cause of a stop here is a target that changed after the plan.
 
 ## audit
 
@@ -149,8 +227,8 @@ Audit also reports systemd manager synchronization as its own drift dimension,
 
 A path whose only problem is a direct parent that other accounts can write to
 (mode `0777` without the sticky bit, for example), which `plan` and `apply`
-refuse unless the recipe lists it in
-[`allow_writable_parents`](/en/reference/recipe-format/#allow_writable_parents),
+refuse unless the resource declares and the run enables the allowance
+[`writable-parent`](/en/reference/recipe-format/#writable-parent),
 is observed without following links: its `lstat`, and for a regular file of up
 to 256 KiB with one hard link its content, read with
 `dd iflag=nofollow,nonblock` between two `lstat`s that must agree and compared
@@ -447,6 +525,21 @@ every group and its members. JSON uses schema `sinter-inventory-list/1` with
 `known_hosts` or `identity_files` and variable values are never shown. Exit 0
 listed; 2 no or invalid inventory, an undefined selector, an environment error
 or an unknown format.
+
+## convert (since v1.22.0)
+
+```sh
+sinter convert ansible <PLAYBOOK> --output <RECIPE> [--report <REPORT>]
+```
+
+Converts the tasks and handlers of the first play of an Ansible playbook into a
+candidate recipe, and lists every item of the playbook, converted or not, in a
+JSON report (default: `<RECIPE>.convert.json`). Works offline: no host is contacted, and neither Ansible
+nor Jinja2 is run. Both files are new; an existing file is never overwritten.
+Exit 0: everything converted; 2: input or output refused, nothing written; 4: both
+files written, but some items are partial or not converted; 5: a file could not be
+written or the generated recipe did not load. See
+[Convert an Ansible playbook](/en/guides/convert-ansible/).
 
 ## secrets
 
@@ -1051,6 +1144,8 @@ ok: bundle site: 10 recipe(s) from 2 nested bundle(s)
 - Text output prints `== <recipe> @ <host> (<user>@<address>:<port>) ==`
   before each execution's normal report and an `== executions ==` summary at
   the end.
+- To change one host first and check its service before the others, see
+  [Apply to several hosts in stages](/en/guides/staged-apply/).
 
 ### Host and group variables
 
@@ -2047,6 +2142,7 @@ the whole 1.x series. `sinter mcp` is governed by the
 | `handlers` | array | Handler objects for handlers that ran (always empty in `plan`). |
 | `handlers_pending` | array of strings | IDs of notified handlers that did not run. A `plan` lists every notified handler here. |
 | `manager_reloads` | array | Manager reload objects (see below). Always present, possibly `[]`. Additive field. |
+| `install_weak_deps` | object | From v1.22.0, only with `--install-weak-deps` (additive): `command_line` (boolean) and the resource ids of this host it `applied_to`, those with `nothing_to_install`, and `not_applied` (objects with `id` and `reason`: `apt_target` or `plugin_type`). |
 
 Resource object (`plan` and `apply`):
 
@@ -2066,6 +2162,7 @@ Resource object (`plan` and `apply`):
 | `diff` | object or null | `null`, or an object whose `type` is `"redacted"`, `"summary"` (with `current`, `desired`), or `"text"` (with `removed`, `added`). |
 | `notes` | array of strings | Human-readable notes; each is `"<redacted>"` for a sensitive resource. |
 | `groups_absent_observation` | array | From v1.19.0, only on a `user` whose `groups_absent` removal did not end verified (additive): one object per group with `group` (string; `"<redacted>"` for a sensitive resource), `command` (the `gpasswd -d` result: `succeeded`, `failed`, `indeterminate`, `not_run`) and `observed` (the membership re-observed read-only afterwards: `not_member`, `member`, `unknown`). `unknown` is never a removal. |
+| `install_weak_deps`, `install_recommends` | object | From v1.22.0, only on a `package` resource with a recipe value or, for `install_weak_deps`, with `--install-weak-deps` (additive): `effective` (boolean, or `null` when not applied), `source` (`recipe` or `command_line`), `recipe` (the recipe's value, when it has one) and `status` (`applies`, `nothing_to_install`, `not_applied_apt_target`, `not_applied_plugin_type`). |
 | `condition` | object | From v1.18.0, only on a resource whose `when` was evaluated (additive): `result` (`true`, `false`, `unknown` or `error`), `reason` (string or null: the Unknown reason code such as `apply_time_value` or `fact_unavailable`, or the error category; never a value) and `inputs` (the names the condition reads, or `"<redacted>"` when the resource or a value read is sensitive). The audit JSON has no `condition`. |
 
 A resource is identified by `id` together with `loop_index`.

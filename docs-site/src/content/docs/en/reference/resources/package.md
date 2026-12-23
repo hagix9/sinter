@@ -37,11 +37,13 @@ not configure a persistent host-wide environment.
 
 | Parameter | Required | Type | Default | Description |
 |-----------|----------|------|---------|-------------|
-| `name` | yes | string | — | Package name (validated). |
+| `name` | yes | string | — | Package name (validated). On dnf targets also DNF's arch-qualified form `NAME.ARCH` (for example `glibc.i686`); see [Architecture-qualified names](#architecture-qualified-names-dnf). |
 | `state` | yes | string | — | `present` or `absent`. Required. |
 | `env` | no | map of strings | empty | Environment variables for this package operation. |
 | `creates_accounts` | no | map | empty | Accounts that installing this package creates: `{ users: [...], groups: [...] }`. See [Accounts a package creates](#accounts-a-package-creates). |
 | `timeout_seconds` | no | integer | `300` | Seconds the package mutation command may run, `1`–`3600`. See [Time limit](#time-limit). Since v1.17.0. |
+| `install_weak_deps` | no | boolean | host setting | DNF targets only: install with (`true`) or without (`false`) weak dependencies (RPM `Recommends:` / `Supplements:`). See [Weak dependencies and Recommends](#weak-dependencies-and-recommends). Since v1.22.0. |
+| `install_recommends` | no | boolean | host setting | APT targets only: install with (`true`) or without (`false`) the packages the package recommends. See [Weak dependencies and Recommends](#weak-dependencies-and-recommends). Since v1.22.0. |
 
 ## Expected behavior
 
@@ -56,8 +58,9 @@ not configure a persistent host-wide environment.
   exact `name` is read and checked; any valid set satisfies `present`, which
   never removes old versions or upgrades. `absent` is refused while more than
   one instance is installed (a plan error; a failed result with no change in
-  `apply`): remove the extra versions first. `name` is always the bare package
-  name — `name.arch` or `name-version` is not a selector and fails.
+  `apply`): remove the extra versions first, or name one architecture with
+  `NAME.ARCH` (see [Architecture-qualified names](#architecture-qualified-names-dnf)).
+  `name-version` is not a selector and fails.
   *(Since v1.17.0; earlier releases failed `present` on such a host.)*
 - On dnf targets, installs run through a private cache snapshot — see
   [Execution Model](/en/concepts/execution-model/) and the
@@ -291,6 +294,184 @@ takes longer than five minutes.
   approval covers. The runner has no overall time limit of its own; a signed
   cancellation still stops the run before the next resource.
 
+## Weak dependencies and Recommends
+
+*Since v1.22.0.* Two install options, one per backend. Neither is a general way
+to pass arguments to the package manager.
+
+```yaml
+- id: minimal-httpd
+  type: package
+  when: "facts.os.family == 'redhat'"
+  with:
+    name: httpd
+    state: present
+    install_weak_deps: false     # DNF: --setopt=install_weak_deps=False
+
+- id: minimal-nginx
+  type: package
+  when: "facts.os.family == 'debian'"
+  with:
+    name: nginx
+    state: present
+    install_recommends: false    # APT: -o APT::Install-Recommends=false
+```
+
+| Option | Backend | What it passes | Not given |
+|---|---|---|---|
+| `install_weak_deps` | DNF (EL 8, 9, 10) | `--setopt=install_weak_deps=True` / `False` for this one install | the host's `dnf.conf` decides (DNF default: `True`) |
+| `install_recommends` | APT (Ubuntu) | `-o APT::Install-Recommends=true` / `false` for this one install | the host's APT configuration decides (APT default: `true`) |
+
+- The value is a literal `true` or `false`. A string (`"false"`, `"no"`), a
+  number, `null` or an expression is a validation error (exit 2) that names the
+  field.
+- Only an install: with `state: absent` it is a validation error (removal never
+  asks the resolver). Both options on one resource are refused too.
+- **The other backend refuses it.** `install_weak_deps` on an APT target and
+  `install_recommends` on a DNF target stop the plan or apply before any
+  resource runs (exit 2); Sinter never maps one onto the other, because they
+  do not cover the same packages. A resource with `when` is checked when it
+  runs, after its condition (then a plan error, exit 4). Keep each option
+  behind a `when` on `facts.os.family`, as above, in a recipe for both
+  families.
+- On DNF the same value is given to all three commands of one install: the
+  cache-only dry run that resolves the transaction, the payload download and
+  the cache-only install (see [Metadata snapshot](#metadata-snapshot-dnf)). On
+  APT it is given to the one `apt-get install`. It is an option of that one
+  command: `dnf.conf` and `apt.conf` are not written.
+- It never removes anything. Weak dependencies or recommended packages that are
+  already installed stay installed, and an installed package is not
+  re-installed whatever the value (`plan` shows `nothing_to_install`).
+- `audit` does not compare it and never reports it as drift (like `env`).
+- `plan` and `apply` show it: a line under the resource in text
+  (`install_weak_deps: false (recipe)`), and `install_weak_deps` /
+  `install_recommends` objects in the JSON resource (`effective`, `source`,
+  `recipe`, `status`).
+
+### On the command line: `--install-weak-deps`
+
+```sh
+sinter plan  site.yaml --install-weak-deps=false
+sinter apply site.yaml --install-weak-deps=false
+```
+
+- `plan` and `apply` only; the value is exactly `true` or `false`.
+  `validate`, `audit` and `vars explain` refuse it (exit 2) rather than ignore
+  it. There is no project-file default for it.
+- It applies to every built-in `package` resource of the run that installs on
+  a DNF target, across recipes and bundles, and wins over the resource's own
+  `install_weak_deps` (the text line then says `overrides the recipe's true`).
+- It is **not applied** on APT targets (APT has `install_recommends`, which
+  the command line does not set) and to the packages of plugin types. No error:
+  `plan` and `apply` print one line per host that says where it applies:
+
+  ```text
+  --install-weak-deps=false: applies to web-pkg; no effect (nothing to install): tools
+  --install-weak-deps=false: not applied: web-pkg (APT target, use install_recommends)
+  ```
+
+  The JSON document has `install_weak_deps` with `command_line`, `applied_to`,
+  `nothing_to_install` and `not_applied` (`id`, `reason`: `apt_target` or
+  `plugin_type`).
+- An approval binds it: the effective value and its source are part of each
+  package resource's approved content, and the approval request records the
+  command-line value, which `sinter approve` shows. An `apply --approval` with
+  another value, or without it, stops before any change. Without the option and
+  without the fields, the commands, the output and the approval digests are
+  the same as in earlier releases.
+- MCP and the tunnel have no such argument. A recipe field reaches them like
+  any other `with` value: it is part of the tunnel's digest, and the tunnel
+  takes it for a package its target's policy allows (it names no package,
+  repository or program).
+
+## Other packages an install changes (side effects)
+
+*(Since v1.22.0.)* Installing one package can make the package manager also
+install other packages, change the version of installed ones, or remove one
+— ordinary dependency resolution. For example, on Ubuntu 24.04 installing
+`chrony` removes `systemd-timesyncd`, which conflicts with it. Sinter does
+not refuse such an install and does not decide for you; it shows what it
+can establish, so that you can judge.
+
+What is shown, under the resource (and as `package_side_effects` in the JSON
+report and in MCP `sinter_plan`):
+
+| | apt (Ubuntu) | dnf (EL) |
+|---|---|---|
+| `plan` | `sinter plan`: the answer of a read-only simulation, `apt-get -s install <name>` with the install's own `install_recommends` argv. MCP `sinter_plan`, the tunnel and the operate runner run no package-manager command: `not determined` | `not determined`: plan does not refresh metadata or resolve a transaction; apply shows the changes |
+| `apply`, before the change | the same simulation, right before the install, with the install's `env` | the transaction table dnf already resolved for the install (`dnf -C install --assumeno`; no extra resolution) |
+| `apply`, actual | the installed-package list (`dpkg-query -W`) before and after the install | the installed-package list (`rpm -qa`) before and after the install |
+| `apply`, comparison of the last two | `match`, `partial`, `differs` or `unknown` (see below) | same |
+
+```text
+  ~ package p
+    package side effects (plan preview, apt-get -s simulation): remove 1, install 0 other, change version 0
+      remove systemd-timesyncd 255.4-1ubuntu8
+```
+
+```text
+  ✓ package p (changed)
+    package side effects (predicted by apply right before the change, apt-get -s simulation): remove 1, install 0 other, change version 0
+      remove systemd-timesyncd 255.4-1ubuntu8
+    package side effects (actual, installed-package list before and after): remove 1, install 0 other, change version 0
+      remove systemd-timesyncd 255.4-1ubuntu8 [amd64]
+    package side effects: no difference found from the prediction made right before the change, but not everything could be compared
+      not compared: remove systemd-timesyncd [amd64]: architecture
+```
+
+- The requested package is kept apart from the others; `install N other`
+  counts only dependencies, `change version` counts upgrades, downgrades and
+  reinstalls.
+- Anything Sinter cannot establish is `not determined` with a reason, never
+  "nothing": an unrecognized simulation answer, an unreadable package list,
+  or an install that did not finish (a timeout or a lost connection). After
+  an unfinished install nothing more is sent to the target, so its actual
+  changes stay `not determined`.
+- Three moments are kept apart: the plan's preview (`plan preview`; JSON
+  `stage: plan`, `preview.moment: plan`), the prediction `apply` makes itself
+  right before the change (`predicted by apply right before the change`;
+  `stage: apply`, `preview.moment: before_change`) and the result (`actual`;
+  `actual.moment: after_change`). `apply` compares the last two only. With
+  `sinter apply --approval` it does the same: the prediction it shows is not
+  the preview of the approved plan, which the approval does not keep.
+- The comparison covers every package, the requested one included, by kind,
+  name, architecture, version before and version after:
+
+  | Result | Meaning |
+  |---|---|
+  | `match` | every change is on both sides, and every one of these fields was known on both and equal |
+  | `partial` | no difference was found, but some fields were not known on both sides; `not_compared` lists the packages and the fields (`arch`, `from`, `to`) |
+  | `differs` | a package, a version or an architecture differs: `only_in_preview` (predicted, not done) and `only_in_actual` (done, not predicted) |
+  | `unknown` | one of the two is not determined |
+
+  `partial` is ordinary where the package manager prints less than the
+  installed-package list has: apt names no architecture for a package it
+  removes, and dnf's table names only the new version of an upgrade. For rpm,
+  epoch 0 and no epoch are the same version; no other versions are treated as
+  equal.
+- A repository or another process can change what the install does between
+  these moments. A difference is shown as `differs`; it is not an error and an
+  approval is not refused for it. The report is not part of an approval digest.
+- For a sensitive resource the package names are `[redacted]` and versions
+  and architectures are left out; the counts, the kinds of change and the
+  comparison result are shown.
+- Only the terminal `sinter plan` (and the re-plan of `sinter apply
+  --approval`) runs the simulation; a plan over MCP, the tunnel or the
+  operate runner sends only observations and says the changes are shown by
+  apply.
+- The simulation (`-s`) takes no lock and changes nothing; it is given
+  `-o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=` so that it does not
+  write apt's binary caches either. In plan it runs with the observation
+  environment, not the resource's `env`; apply's simulation uses `env`.
+- An already-installed package runs none of these commands and has no side
+  effect section. `state: absent` is unchanged (see the removal section).
+- `audit` does not report side effects: it changes nothing and observes only
+  whether the package is installed.
+- Not verified on real hosts yet: the whole report on a real Ubuntu or EL
+  host, the apt 3 summary form (Ubuntu 26.04), and that `apt-get -s` with
+  the empty cache options writes nothing on every apt version. DNF 5 is not a
+  supported package backend; nothing is claimed about its install output.
+
 ## Idempotency
 
 Fully idempotent — already-installed `present` and already-absent `absent`
@@ -345,6 +526,69 @@ package python36; nothing was changed. Declare the package by its own name
 `plan` does not run dnf's resolver, so it reports such a name as an install;
 `apply` then refuses it without changing the host.
 
+## Architecture-qualified names (dnf)
+
+*(Fixed in v1.22.0: from v0.4.0 to v1.21.x a `NAME.ARCH` name such as
+`glibc.i686` could not be managed — the observation failed with "named a
+different package", and an install was refused.)*
+
+On dnf targets `name` may be DNF's and RPM's own arch-qualified form
+`NAME.ARCH`, for example to install 32-bit (multilib) libraries on an x86_64
+host:
+
+```yaml
+- id: glibc-32bit
+  type: package
+  with:
+    name: glibc.i686
+    state: present
+
+- id: libstdcxx-32bit
+  type: package
+  with:
+    name: libstdc++.i686
+    state: present
+
+- id: no-32bit-zlib
+  type: package
+  with:
+    name: zlib.i686
+    state: absent        # removes only zlib.i686; zlib.x86_64 stays
+```
+
+- The resource manages **exactly that architecture**. With `glibc.x86_64`
+  installed and `glibc.i686` not, `glibc.i686` is absent: `plan` shows an
+  install, `audit` shows drift. With both installed it is present and a
+  second `apply` changes nothing.
+- `state: absent` on `zlib.i686` removes only the i686 instance; the x86_64
+  package stays. The removal checks (exact NEVRA, the installed-package list
+  before and after, the DNF 5 removal preview) refuse — before any change —
+  a removal that would also take another architecture of the name or any
+  other package.
+- The bare name is unchanged: `glibc` with both architectures installed is one
+  installed set of two instances (`present` is met; `absent` is refused).
+- Sinter treats the text after the **last** `.` as an architecture only when
+  it is one of rpm's architecture names (`noarch`, `i386`–`i686`, `x86_64`,
+  `x86_64_v2`–`v4`, `aarch64`, `armv7hl`, `ppc64le`, `s390x`, `riscv64`,
+  `loongarch64`, …; not `src`/`nosrc`). Any other name is a whole package
+  name: `python3.11` stays `python3.11`.
+- The name is passed to `rpm` and `dnf` exactly as written and is bound
+  to an approval as written: `glibc` and `glibc.i686` are different
+  resources.
+- **What is installable is up to the host's repositories**, not Sinter. If no
+  enabled repository has the package for that architecture (EL 10, for
+  example, may ship no i686 packages), dnf finds no match and the resource
+  fails with no change (`dnf found no package named glibc.i686 …`). If dnf
+  resolves it to another architecture instead, the install is refused
+  (`… installs glibc.x86_64 instead of the requested architecture`).
+- In the side-effect report the requested `NAME.ARCH` is the requested
+  package; the same name for another architecture is shown as another package.
+- Still not supported: version pinning, and `name-version` / NEVRA selectors.
+- **apt targets:** names are always used verbatim; a `.` is part of a Debian
+  name. Debian's multiarch form `pkg:arch` (for example `libc6:i386`) is not
+  supported: the `:` makes it an invalid package name when the recipe is
+  loaded.
+
 ## Why dnf refused (dnf)
 
 When dnf refuses an install, the reason names the cause dnf reported,
@@ -355,6 +599,7 @@ any of these cases:
 |-------|--------------------|
 | No package of that name (or providing it) in the enabled repositories | `dnf found no package named …` |
 | The name is only a provides match | `… is not a package name: dnf resolves it …` / `no package named … is installed, but dnf reports …` |
+| `NAME.ARCH` resolved to another architecture | `the dnf transaction for … installs <name>.<arch> instead of the requested architecture …` |
 | A dependency is missing (often a repository such as CRB/PowerTools is not enabled) | `dnf cannot resolve the dependencies of …: nothing provides <capability>` |
 | A package is unsigned or signed by a key its repository does not trust | `dnf refused a package signature … (GPG check FAILED …)` |
 | An enabled repository cannot be reached | `dnf could not download the metadata of repository <id> …` |

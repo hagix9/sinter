@@ -22,7 +22,7 @@ any other resource.
 
 | Parameter | Required | Type | Default | Description |
 |-----------|----------|------|---------|-------------|
-| `name` | yes | string | — | Group name. Static (may use `vars` or `item`). `[A-Za-z_][A-Za-z0-9_-]*`, at most 32 characters. ASCII upper case is kept as written (never lowercased); `OpsTeam` and `opsteam` are different groups. Whether the target OS accepts upper case is its own policy: Sinter reports the refusal and never adds `--badname`. |
+| `name` | yes | string | — | Group name. Static (may use `vars` or `item`). `[A-Za-z_][A-Za-z0-9_.-]*`, at most 32 characters (a `.` inside a name such as `first.last` is accepted from v1.22.0; a name never starts with `.`). ASCII upper case is kept as written (never lowercased); `OpsTeam` and `opsteam` are different groups. Whether the target OS accepts upper case is its own policy: Sinter reports the refusal and never adds `--badname`. |
 | `state` | no | string | `present` | `present` or `absent`. |
 | `gid` | no | integer | unmanaged | Required gid, 1–4294967294. Never `0`. |
 | `system` | no | boolean | `false` | Create a system group (`groupadd --system`). Create-time only; never audited or changed later. |

@@ -158,6 +158,7 @@ pub const BUILTIN_RESOURCE_TYPES: &[&str] = &[
     "sysctl",
     "hostname",
     "timezone",
+    "selinux_boolean",
     "locale",
     "kernel_module",
     "tuned",
@@ -1527,7 +1528,7 @@ pub(crate) fn verify_type(
             }
             _ => {
                 return Err(refuse(format!(
-                    "{}: field {}: kind is ident, port_spec or port_single (no values) or enum (values)",
+                    "{}: field {}: kind is ident, port_spec, port_single, ifname, cidr or ifaddr (no values) or enum (values)",
                     ctx, name
                 )))
             }

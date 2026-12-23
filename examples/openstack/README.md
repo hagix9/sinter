@@ -31,6 +31,10 @@ defaults for production:
 * **The OpenStack RPMs are unsigned**, and the self-built, NFV SIG and RDO repositories use `gpgcheck=0`.
   `rpm -K --nosignature` (used to check the build) verifies the package digests only; it is **not** a signature
   check. Integrity between the builder and the target is checked with SHA-256 (see "Verifying the staged RPMs").
+  From Sinter v1.22.0 these three repository files declare `accept_risk: [package-trust]`, and `sinter plan` /
+  `sinter apply` of `all-in-one.yaml`, `controller.yaml` or `compute.yaml` (each includes `components/repos.yaml`) must be run
+  with `--accept-risk package-trust`;
+  without it Sinter refuses to write `gpgcheck=0`.
 * **firewalld is left as the image ships it.** The accepted cloud image's default zone was `trusted`, so the host
   firewall accepted every port; access was limited only by the cloud network's firewall.
 * **Every service listens on the management network.** Anything that can reach the management address (for example
@@ -134,9 +138,9 @@ through a provides match does not apply.
 
 ```sh
 sinter validate all-in-one.yaml
-sinter plan     all-in-one.yaml --host <node> --user <user> --sudo   # most of a first plan is Unknown, see below
-sinter apply    all-in-one.yaml --host <node> --user <user> --sudo   # about 21 minutes on n2-standard-4
-sinter apply    all-in-one.yaml --host <node> --user <user> --sudo   # rerun: expect 0 changed
+sinter plan     all-in-one.yaml --host <node> --user <user> --sudo --accept-risk package-trust   # most of a first plan is Unknown, see below
+sinter apply    all-in-one.yaml --host <node> --user <user> --sudo --accept-risk package-trust   # about 21 minutes on n2-standard-4
+sinter apply    all-in-one.yaml --host <node> --user <user> --sudo --accept-risk package-trust   # rerun: expect 0 changed
 sinter audit    all-in-one.yaml --host <node> --user <user> --sudo   # expect no_drift
 ```
 

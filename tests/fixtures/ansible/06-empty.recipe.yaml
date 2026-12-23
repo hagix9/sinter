@@ -1,0 +1,10 @@
+# Candidate Sinter recipe converted from an Ansible playbook by `sinter convert ansible`.
+# NOT APPLIED and nothing was contacted. Review it, run `sinter validate`, then
+# `sinter plan` against a test host, before any apply.
+# Source: 06-empty.yml (sha256 978e93af3ce84e80ccb5292a2333b0ea5fcf564193b57ca455baf18829cf3745)
+# Report: 06-empty.report.json
+# Result: COMPLETE: all 0 items converted.
+# Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
+# Play 1: The play does not use become: Ansible ran the tasks as the connecting user. Run Sinter as that user without --sudo, or check the owner of files it creates.
+version: 1
+resources: []

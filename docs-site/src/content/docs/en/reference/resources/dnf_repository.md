@@ -106,19 +106,24 @@ enabled = true
   changing the package source (see below). TLS options (`sslverify`,
   `sslcacert`), bandwidth options and `ip_resolve` are not managed.
 
-## Signature checking is never weakened
+## Signature checking is not weakened without the allowance
 
-- `gpgcheck: false` and `repo_gpgcheck: false` are validation errors. Sinter
-  never writes `gpgcheck=0`. A repository that is not signature-checked stays
-  a [`file`](/en/reference/resources/file/) resource with your own content.
-- A section that Sinter creates always gets `gpgcheck=1`, also when
-  `gpgcheck` is not declared, and `enabled=1` unless `enabled` is declared.
+- `gpgcheck: false` and `repo_gpgcheck: false` need the administrator
+  allowance [`package-trust`](/en/reference/recipe-format/#package-trust-v1220)
+  (from v1.22.0; refused outright before): without
+  `accept_risk: [package-trust]` on the resource, a literal `false` is a
+  validation error when the recipe is loaded; with it, plan and apply also
+  need `--accept-risk package-trust`, and the plan lists the allowance. A
+  `false` from a variable is decided at plan and apply.
+- A section that Sinter creates gets `gpgcheck=1` when `gpgcheck` is not
+  declared, and `enabled=1` unless `enabled` is declared.
   Creating a section requires `baseurl`, `mirrorlist` or `metalink`.
 - An edit that enables a repository (`enabled: true` while the section has
   `enabled=0`, no `enabled` key or an unusable value), or that writes
   `baseurl`, `mirrorlist`, `metalink` or `proxy`, is refused in plan unless the
-  section has an explicit `gpgcheck=1` after the edit. Declare
-  `gpgcheck: true` to turn it on in the same change. In the file, `1`,
+  section has an explicit `gpgcheck=1` after the edit or the allowance
+  `package-trust` is in effect (declared and enabled; the run lists it).
+  Declare `gpgcheck: true` to turn it on in the same change. In the file, `1`,
   `true` and `yes` (any letter case) count as on.
 - A repository that is already enabled with `gpgcheck=0` (or without a
   `gpgcheck` key) and that the resource does not enable or re-point is not
@@ -195,11 +200,13 @@ enabled = true
   whose file is also the path of a `file`, `template`, `link` or `directory`
   resource, are validation errors. Several repositories in one file are
   allowed.
-- [`file_merge`](/en/reference/resources/file_merge/) cannot edit a
-  repository file or any other DNF configuration (`/etc/yum.repos.d/`,
-  `/etc/dnf/`, `/etc/yum/`, `/etc/yum.conf`): such a path is a validation
-  error, in either order of declaration. A partial edit there would bypass
-  the signature-checking rules above.
+- A [`file_merge`](/en/reference/resources/file_merge/) or
+  [`ini_file`](/en/reference/resources/ini_file/) on the same file as a
+  `dnf_repository` is a validation error, in either order of declaration.
+  From v1.22.0 they may edit other repository files and DNF configuration;
+  every writer of those files is checked by the content rule
+  [`package-trust`](/en/reference/recipe-format/#package-trust-v1220), so a
+  partial edit cannot switch signature checking off without the allowance.
 - Changing a repository file needs root (connect as root or use `--sudo`);
   plan says so.
 - Audit: compliant when the section exists and every declared key has the

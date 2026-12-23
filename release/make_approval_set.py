@@ -60,6 +60,23 @@ representative) or lists NOT-RUN targets under an Owner exceptions decision
                                    one the last collector run names
 
 Every other manifest keeps the /2 or /3 layout unchanged.
+
+Tier decision order (v1.22.0, V117-L21; RELEASE.md §Tier assessment (step 2)):
+for a sinter-acceptance-manifest/2 the set is assembled only when
+release/tier_order.py verify accepts the order of the tier decision:
+
+  --tier-record TIER_ASSESSMENT.json   the step-2 record (with recorded_at)
+  --tier-approval FILE                 the Owner's tier approval of that record
+  --build-start BUILD-START.json       written by `tier_order.py pre-build`
+                                       when the builder was allowed to start
+  [--tier-order-exception FILE]        the Owner's decision, only when the
+                                       order was not kept
+
+The record must be older than the builder start, the Owner's approval of it
+must not be later than the builder start, the build start names the record,
+the approval and RC_COMMIT, and the accepted scope is never lower than the
+approved tier. Anything else stops here (exit 1): no set, no digest. The set's
+layout and members do not change.
 """
 import argparse
 import hashlib
@@ -71,6 +88,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import tier_order  # noqa: E402  (release/tier_order.py, stdlib only)
 
 LIST = "APPROVAL-SET.sha256"
 META = "APPROVAL-SET-META.json"
@@ -222,6 +242,27 @@ def bundled_decision(bundle_path, stem):
         return tf.extractfile(hits[0]).read()
 
 
+def tier_order_check(a, man):
+    """RELEASE.md step 2 before steps 5-6: refuse the set unless tier_order.py verify accepts the order."""
+    if not (a.tier_record and a.build_start):
+        die("a sinter-acceptance-manifest/2 needs the tier decision order: --tier-record, --tier-approval and "
+            "--build-start (release/tier_order.py; RELEASE.md step 2)")
+    argv = ["verify", "--tier-record", a.tier_record, "--build-start", a.build_start,
+            "--rc-commit", str(man["candidate"].get("source_commit")), "--manifest-scope", man["acceptance_scope"]]
+    if a.tier_approval:
+        argv += ["--tier-approval", a.tier_approval]
+    if a.tier_order_exception:
+        argv += ["--owner-exception", a.tier_order_exception]
+    import contextlib
+    import io
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = tier_order.main(argv)
+    sys.stderr.write(buf.getvalue())
+    if rc != 0:
+        die("tier decision order refused (release/tier_order.py verify): no approval set")
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description="Assemble a sinter-approval-set/2, /3 or /4 directory.")
     ap.add_argument("out", nargs="?")
@@ -236,6 +277,10 @@ def main(argv):
     ap.add_argument("--docs-commit", help="the local docs commit D (schema /3)")
     ap.add_argument("--rc-repo", help="the repository holding D (with --docs-commit)")
     ap.add_argument("--docs-base", help="recovery (§4.5): the --no-ff merge of RC_COMMIT that D is on")
+    ap.add_argument("--tier-record", help="the step-2 TIER_ASSESSMENT.json (manifest /2)")
+    ap.add_argument("--tier-approval", help="the Owner's tier approval of that record (manifest /2)")
+    ap.add_argument("--build-start", help="BUILD-START.json of tier_order.py pre-build (manifest /2)")
+    ap.add_argument("--tier-order-exception", help="the Owner's decision when the order was not kept")
     a = ap.parse_args(argv)
     if a.out and os.path.exists(a.out):
         die(f"refusing to overwrite {a.out}")
@@ -275,6 +320,7 @@ def main(argv):
         if man.get("acceptance_scope") not in ("full", "representative", "patch"):
             die("the manifest's acceptance_scope is not full, representative or patch")
         not_run = not_run_of(man)
+        tier_order_check(a, man)
     v4 = man.get("acceptance_scope") == "representative" or bool(not_run)
     if v4 and man.get("verdict") != ("GO_WITH_OWNER_EXCEPTIONS" if not_run else "GO"):
         die("the manifest verdict must be GO_WITH_OWNER_EXCEPTIONS with NOT-RUN targets and GO otherwise")

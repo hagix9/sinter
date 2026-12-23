@@ -1,0 +1,504 @@
+{
+  "complete": true,
+  "items": [
+    {
+      "ids": [
+        "pkg-curl",
+        "pkg-tree"
+      ],
+      "index": 1,
+      "kind": "task",
+      "line": 8,
+      "module": "ansible.builtin.package",
+      "name": "Install the base tools",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_list_split",
+          "text": "Ansible installs the list in one transaction; Sinter declares one package resource per name and stops at the first failure."
+        },
+        {
+          "code": "package_weak_deps_backend_unknown",
+          "text": "The package module does not name its backend. If Ansible selects dnf on the target, the dnf module passes install_weak_deps=True and installs weak dependencies, while Sinter leaves the choice to the host's DNF configuration (dnf.conf); on an APT host this does not apply. The result can differ only on a DNF host whose dnf.conf sets install_weak_deps=False; for Ansible's behaviour there, add install_weak_deps: true to the resource in a recipe for DNF hosts."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "pre_tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "pkg-nginx"
+      ],
+      "index": 2,
+      "kind": "task",
+      "line": 15,
+      "module": "apt",
+      "name": "Install the web server (apt)",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "pkg-chrony"
+      ],
+      "index": 3,
+      "kind": "task",
+      "line": 18,
+      "module": "ansible.builtin.dnf",
+      "name": "Install chrony (dnf)",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_weak_deps_host_default",
+          "text": "install_weak_deps was not given: Ansible's dnf module then passes install_weak_deps=True and installs weak dependencies, while Sinter leaves the choice to the host's DNF configuration (dnf.conf). The result differs only on a host whose dnf.conf sets install_weak_deps=False; add install_weak_deps: true to the resource for Ansible's behaviour."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "pkg-telnet"
+      ],
+      "index": 4,
+      "kind": "task",
+      "line": 22,
+      "module": "yum",
+      "name": "Remove telnet (yum)",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_absent_exact",
+          "text": "Sinter removes exactly this package and refuses when installed packages depend on it; Ansible's package manager may remove dependents."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "group-appsvc"
+      ],
+      "index": 5,
+      "kind": "task",
+      "line": 26,
+      "module": "ansible.builtin.group",
+      "name": "Application group",
+      "notes": [
+        {
+          "code": "gid_never_renumbered",
+          "text": "Ansible renumbers an existing group to the declared gid; Sinter refuses a gid mismatch instead of changing it."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "group-legacy"
+      ],
+      "index": 6,
+      "kind": "task",
+      "line": 31,
+      "module": "group",
+      "name": "Old group is gone",
+      "notes": [],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "user-appsvc"
+      ],
+      "index": 7,
+      "kind": "task",
+      "line": 35,
+      "module": "ansible.builtin.user",
+      "name": "Application user",
+      "notes": [
+        {
+          "code": "uid_never_changed",
+          "text": "Ansible renumbers an existing user to the declared uid; Sinter refuses a uid mismatch instead of changing it."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "user-olduser"
+      ],
+      "index": 8,
+      "kind": "task",
+      "line": 46,
+      "module": "user",
+      "name": "Old user is gone",
+      "notes": [],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "dir-srv-appsvc"
+      ],
+      "index": 9,
+      "kind": "task",
+      "line": 50,
+      "module": "ansible.builtin.file",
+      "name": "Application directory",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "dir-etc-appsvc"
+      ],
+      "index": 10,
+      "kind": "task",
+      "line": 57,
+      "module": "file",
+      "name": "Configuration directory",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "file-etc-motd"
+      ],
+      "index": 11,
+      "kind": "task",
+      "line": 62,
+      "module": "ansible.builtin.copy",
+      "name": "Message of the day",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "file-etc-appsvc-app-conf"
+      ],
+      "index": 12,
+      "kind": "task",
+      "line": 70,
+      "module": "copy",
+      "name": "Application configuration",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        },
+        {
+          "code": "handler_runs_at_end_of_apply",
+          "text": "Sinter runs notified handlers once at the end of apply; Ansible flushes them after pre_tasks, roles/tasks and post_tasks."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "link-srv-appsvc-current"
+      ],
+      "index": 13,
+      "kind": "task",
+      "line": 79,
+      "module": "file",
+      "name": "Current release link",
+      "notes": [
+        {
+          "code": "link_src_not_checked",
+          "text": "Ansible refuses a link to a missing src unless force is set; Sinter creates the link."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "ini-etc-appsvc-settings-ini"
+      ],
+      "index": 14,
+      "kind": "task",
+      "line": 84,
+      "module": "community.general.ini_file",
+      "name": "Worker count in the INI file",
+      "notes": [
+        {
+          "code": "ini_strict_reader",
+          "text": "Sinter refuses an INI file it cannot read with certainty (duplicate keys, valueless options, indented keys); Ansible would edit it."
+        },
+        {
+          "code": "handler_runs_at_end_of_apply",
+          "text": "Sinter runs notified handlers once at the end of apply; Ansible flushes them after pre_tasks, roles/tasks and post_tasks."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "ini-etc-appsvc-legacy-ini"
+      ],
+      "index": 15,
+      "kind": "task",
+      "line": 93,
+      "module": "ini_file",
+      "name": "Legacy option is removed",
+      "notes": [
+        {
+          "code": "ini_strict_reader",
+          "text": "Sinter refuses an INI file it cannot read with certainty (duplicate keys, valueless options, indented keys); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "svc-nginx"
+      ],
+      "index": 16,
+      "kind": "task",
+      "line": 100,
+      "module": "ansible.builtin.service",
+      "name": "Web server runs",
+      "notes": [
+        {
+          "code": "systemd_only",
+          "text": "Sinter manages systemd units only."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "svc-chronyd-service"
+      ],
+      "index": 17,
+      "kind": "task",
+      "line": 105,
+      "module": "ansible.builtin.systemd",
+      "name": "Chrony runs",
+      "notes": [
+        {
+          "code": "daemon_reload_automatic",
+          "text": "daemon_reload is not needed: Sinter reloads the systemd manager itself when a managed unit input changed or the unit needs it."
+        },
+        {
+          "code": "systemd_only",
+          "text": "Sinter manages systemd units only."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "svc-debug-shell-service"
+      ],
+      "index": 18,
+      "kind": "task",
+      "line": 110,
+      "module": "ansible.builtin.systemd_service",
+      "name": "Debug shell is disabled",
+      "notes": [
+        {
+          "code": "systemd_only",
+          "text": "Sinter manages systemd units only."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "file-etc-appsvc-token-conf"
+      ],
+      "index": 19,
+      "kind": "task",
+      "line": 114,
+      "module": "copy",
+      "name": "Secret settings file",
+      "notes": [
+        {
+          "code": "sensitive_from_no_log",
+          "text": "no_log: true became sensitive: true (values are redacted in Sinter's output)."
+        },
+        {
+          "code": "tags_dropped",
+          "text": "Sinter has no tags; every resource runs. Use --skip-resource to leave one out."
+        },
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "handler-restart-appsvc"
+      ],
+      "index": 20,
+      "kind": "handler",
+      "line": 122,
+      "module": "ansible.builtin.service",
+      "name": "restart appsvc",
+      "notes": [],
+      "play": 1,
+      "reasons": [],
+      "section": "handlers",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "handler-reload-appsvc"
+      ],
+      "index": 21,
+      "kind": "handler",
+      "line": 126,
+      "module": "systemd",
+      "name": "reload appsvc",
+      "notes": [],
+      "play": 1,
+      "reasons": [],
+      "section": "handlers",
+      "status": "converted"
+    }
+  ],
+  "next_steps": [
+    "sinter validate 01-converted.recipe.yaml",
+    "sinter plan <recipe> --host <test host> (add --sudo when the play used become); review every change",
+    "convert or rewrite every partial and unconverted item by hand before relying on the recipe",
+    "sinter apply, then sinter audit"
+  ],
+  "play_notes": [
+    {
+      "code": "hosts_not_converted",
+      "play": 1,
+      "text": "hosts was not converted to targets; run with --host or add targets for an inventory."
+    },
+    {
+      "code": "run_with_sudo",
+      "play": 1,
+      "text": "The play uses become: run sinter plan, apply and audit with --sudo."
+    }
+  ],
+  "recipe": "01-converted.recipe.yaml",
+  "recipe_sha256": "4a7dae90169e3c2bf538a6da5cb4dac3e3f8ee99eff2d7534e28e766c95f9610",
+  "schema": "sinter-ansible-convert-report/1",
+  "semantic_notes": [
+    {
+      "code": "candidate_only",
+      "text": "The recipe is a candidate. It was not applied and nothing was contacted. A converted task declares the same end state as the Ansible task; it is not proof that the playbook and the recipe behave the same on every host."
+    },
+    {
+      "code": "no_jinja2",
+      "text": "Jinja2 was never evaluated and no variable was resolved; any task that uses them is unconverted."
+    },
+    {
+      "code": "fail_fast",
+      "text": "Sinter stops at the first failed resource; Ansible's ignore_errors, rescue and per-host continuation are not reproduced."
+    },
+    {
+      "code": "no_variable_precedence",
+      "text": "Ansible's variable precedence, inventories, group_vars and host_vars were not read."
+    },
+    {
+      "code": "module_resolution",
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe and kernel_blacklist); a local library/ or collection override was not detected."
+    }
+  ],
+  "source": {
+    "file": "01-converted.yml",
+    "sha256": "1b7a020d439b88d8fc9459d85137f96aa46b74e30c67d78331f3a47cc702f950"
+  },
+  "summary": {
+    "converted": 21,
+    "items": 21,
+    "kinds": {
+      "block": 0,
+      "handler": 2,
+      "import_playbook": 0,
+      "include": 0,
+      "role": 0,
+      "task": 19
+    },
+    "partial": 0,
+    "unconverted": 0
+  },
+  "validation": "passed"
+}

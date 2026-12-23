@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the integration tests that need a trusted temporary directory
-# (tests/plugin_cli.rs) so that they cannot return early (v1.18.0 R0, INFO-6).
+# (tests/plugin_cli.rs, tests/plugin_quickstart_docs.rs) so that they cannot return early (v1.18.0 R0, INFO-6).
 #
 # Those tests show the positive plugin-root cases only where every ancestor
 # of the temporary directory is owned by root or the current user and not
@@ -52,4 +52,4 @@ while [ "$a" != "/" ]; do
 done
 
 echo "trusted TMPDIR: $dir"
-TMPDIR="$dir" SINTER_TEST_REQUIRE_TRUSTED_TMPDIR=1 cargo test --locked --test plugin_cli
+TMPDIR="$dir" SINTER_TEST_REQUIRE_TRUSTED_TMPDIR=1 cargo test --locked --test plugin_cli --test plugin_quickstart_docs

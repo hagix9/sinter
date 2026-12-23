@@ -109,6 +109,30 @@ Oracle LinuxはRHEL系として認識されます（dnf）が、受入検証は�
 root として実行する場合は非特権アカウント自身のディレクトリ配下のパスも
 許容されます。[file § 信頼境界](/ja/reference/resources/file/#信頼境界)を参照してください。
 
+**`the target has no /usr/bin/getfattr`** / **`sinter: note: … has no /usr/bin/getfattr`**
+
+ターゲットに `attr` パッケージがありません。Sinter はパスやその親ディレクトリの
+アクセスメタデータ（POSIX ACL、SELinux ラベル、その他の拡張属性）を確認できない
+ため、そこでパスを読み書きするすべてのリソースを、そのリソースが何かを変更する
+前に拒否します。パス自体が安全でないと判定されたわけではありません。
+コントローラではなく管理対象ホストにパッケージをインストールし
+（RHEL 系は `sudo dnf install attr`、Ubuntu は `sudo apt install attr`）、
+もう一度実行してください。Sinter が自分の判断でインストールすることは
+ありませんが、`package` リソース `attr` をそれらのリソースより前に置けば、同じ
+実行の中でインストールできます。パスを必要としないリソース（`package`・
+`service`・`user` など）は通常どおり実行されます。メッセージの末尾が "the program
+is still missing" や "finds the 'attr' package installed" のときは、パッケージの
+ファイルが壊れています。ホストで再インストールしてください。
+
+`--require-target-tools: … nothing was changed`（終了コード 3）も原因は同じです。
+このオプションは最初の変更の前に apply を停止します。`--approval` を付けた apply が
+この理由で停止すると、その承認は使用済みです。パッケージをインストールしてから、plan と
+承認をやり直してください（[理由](/ja/reference/cli/#require-target-toolsv1220-から)）。
+[プラットフォーム](/ja/compatibility/platforms/#attr-パッケージはターゲットの要件です)を
+参照してください。v1.22.0 より前は、同じ拒否が `cannot inspect access metadata
+of parent path /; refusing unsafe path; the target has no /usr/bin/getfattr …` と
+表示されていました。
+
 **`service unit ... was not found`**
 
 ユニットがターゲット上に存在しません。先にパッケージをインストール

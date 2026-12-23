@@ -107,7 +107,7 @@ PREP_TMO=${SINTER_PREP_TIMEOUT:-1200}
 PUSH_TMO=${SINTER_SCP_TIMEOUT:-240}
 SSH_WAIT_TRIES=${SINTER_SSH_WAIT_TRIES:-60}
 UP_TRIES=${SINTER_UPLOAD_TRIES:-5}
-POLL_TRIES=${SINTER_ACCEPT_POLL_TRIES:-280}
+POLL_TRIES=${SINTER_ACCEPT_POLL_TRIES:-480}
 POLL_INT=${SINTER_ACCEPT_POLL_INTERVAL:-15}
 for v in "$SSH_TMO" "$PREP_TMO" "$PUSH_TMO" "$SSH_WAIT_TRIES" "$UP_TRIES" "$POLL_TRIES" "$POLL_INT"; do
   printf '%s' "$v" | grep -qE '^[0-9]{1,6}$' || { echo "timeouts and counts must be whole numbers" >&2; exit 64; }
@@ -246,7 +246,7 @@ finalize() { # finalize <verdict> <acc_rc> [remote_sha] [remote_stat] <reason>
   case "$verdict" in PASS|PASS_PROFILE) [ "$CLEANUP_OK" = 1 ] || verdict="CLEANUP_FAILED" ;; esac
   # result keeps the verifier's own token (for example CHECK_SET_MISMATCH ...); run.json gets the normalised one
   if [ "$FAULT" = result ]; then save_fail "injected result failure"; else atomic_write "$RESULT_FILE" "$verdict" || true; fi
-  case "$verdict" in PASS|PASS_PROFILE|FAIL|TIMEOUT|NO_RAW_LOG|STALE_RAW_LOG|RAW_SHA_MISMATCH|INCOMPLETE|ERROR|CLEANUP_FAILED) : ;;
+  case "$verdict" in PASS|PASS_PROFILE|FAIL|TIMEOUT|NO_RAW_LOG|STALE_RAW_LOG|RAW_SHA_MISMATCH|INCOMPLETE|ERROR|CLEANUP_FAILED|PRECONDITION_MISSING) : ;;
     *) verdict="ERROR" ;; esac
   write_meta "$verdict" "$acc_rc" "$rsha" "$rstat" || true
   FINALIZED=1; IN_FINALIZE=0

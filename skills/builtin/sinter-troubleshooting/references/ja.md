@@ -63,7 +63,14 @@
 - **親パス / シンボリックリンクの拒否**: 予期しないシンボリックリンク、グループや
   その他が書き込めるスティッキーでない親、第三者のアカウントが所有する親は、変更前
   に拒否されます。ディレクトリ構成を直すか、（root で、ファイル全体についてのみ）
-  レシピ所有者が `allow_writable_parents`（v1.16.0+）を判断します。
+  レシピ所有者が `accept_risk: [writable-parent]` と `--accept-risk writable-parent`
+  （v1.22.0+。以前は `allow_writable_parents`）を判断します。
+- **パッケージの信頼による拒否**（v1.22.0+、"(rule package-trust)"）: DNF・RPM・APT の
+  設定でパッケージの署名検証や通信の検証を無効にする変更です。検査は有効のままにし、
+  `accept_risk: [package-trust]` と `--accept-risk package-trust` はレシピ所有者だけが
+  判断します。片方が足りないという拒否（"declares … but this run does not enable it"、
+  "enables … but this resource does not declare it"）には、回避ではなくもう片方が
+  必要です。
 - **`directory` の親がない**: `parents: true`（v1.16.0+）か、先行する
   `directory` リソースを加えます。`file`、`template`、`link` は親を作りません。
 - **`service unit ... was not found`**: 先にパッケージを入れるか、ユニット名を
@@ -121,7 +128,7 @@
 - `allowed_mutate` にない mutate 操作は `plan` と `apply` を拒否します（終了コード
   2）が、`audit` は動作します。
 - MCP は `include:`、`source:`、`{ secret: ... }`、`plugins`、
-  `allow_writable_parents`、および `sinter-overview` に挙げたタイプを含む
+  `accept_risk`（と削除された `allow_writable_parents`）、および `sinter-overview` に挙げたタイプを含む
   マニフェストを拒否します。それらのレシピには CLI を使います。
 - 接続リスクによる拒否（`unknown` の判定、ローカルターゲット、承認の欠如や不一致）:
   `sinter-safe-apply` を参照。回避してはいけません。

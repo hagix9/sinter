@@ -336,7 +336,8 @@ Rocky Linux / RHEL 8、9、10 向けの完成したレシピは、リポジト�
 [`examples/openstack/`](https://github.com/hagix9/sinter/tree/main/examples/openstack) は、1 台の Rocky Linux 10.2 に
 OpenStack 2026.1 を構築します（検証・デモ用の構成で、本番向けの安全強化はしていません）。
 [OpenStack のチュートリアル](/ja/tutorials/openstack-aio/overview/)で、2026-10-17 の実機受入のコマンドを使って
-手順ごとに説明しています。
+手順ごとに説明しています。リポジトリのファイルは `gpgcheck=0`（RPM が無署名のため）で `accept_risk: [package-trust]` を宣言しているので、
+`sinter plan` と `sinter apply` には `--accept-risk package-trust` を付けます（Sinter v1.22.0 以降。その Sinter での実機実行はまだです）。
 
 :::note[公式レシピコレクション]
 キュレーションされたレシピコレクション（例えば `linux-baseline`

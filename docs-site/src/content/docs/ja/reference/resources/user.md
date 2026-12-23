@@ -44,7 +44,7 @@ description: ローカルの Linux ユーザーを存在（または不在）さ
 
 | パラメータ | 必須 | 型 | デフォルト | 説明 |
 |-----------|------|-----|-----------|------|
-| `name` | はい | string | — | ユーザー名。静的。`[A-Za-z_][A-Za-z0-9_-]*`、最大 32 文字。ASCII の大文字は書いたとおりに保持し、小文字にはしません。`OpsAdmin` と `opsadmin` は別のアカウントです。対象 OS が大文字を受け付けるかは OS 側の規則で、拒否された場合はそのまま報告します（`--badname` は付けません）。 |
+| `name` | はい | string | — | ユーザー名。静的。`[A-Za-z_][A-Za-z0-9_.-]*`、最大 32 文字（`first.last` のように名前の中の `.` は v1.22.0 から受け付けます。名前が `.` で始まることはありません）。ASCII の大文字は書いたとおりに保持し、小文字にはしません。`OpsAdmin` と `opsadmin` は別のアカウントです。対象 OS が大文字を受け付けるかは OS 側の規則で、拒否された場合はそのまま報告します（`--badname` は付けません）。 |
 | `state` | いいえ | string | `present` | `present` または `absent`。 |
 | `uid` | いいえ | integer | 管理しない | 必須の uid（1〜4294967294）。`0` は不可。 |
 | `group` | いいえ | string | 管理しない | プライマリグループ（**名前**で指定）。事前に存在している必要があります（依存関係を参照）。 |
@@ -52,15 +52,22 @@ description: ローカルの Linux ユーザーを存在（または不在）さ
 | `groups_absent` | いいえ | string のリスト | 管理しない | *v1.19.0 から。* ユーザーを所属**させない**補助グループ（名前）。外すのはここに挙げたグループだけです（[補助グループからの削除](#補助グループからの削除)を参照）。`[]` は何も外しません。プライマリグループや `groups` と同じ名前は指定できません。 |
 | `shell` | いいえ | string | 管理しない | ログインシェルの絶対パス（`/usr/sbin/nologin`）。`/etc/shells` との照合は行いません。パスの規則は `home` と同じです。 |
 | `home` | いいえ | string | 管理しない | ホームディレクトリとして記録する絶対パス。**記録のみ**を設定し、作成も移動も行いません。[パスの規則](#home-と-shell-のパスの規則)を参照。 |
+| `comment` | いいえ | string | 管理しない | *v1.22.0 から。* `/etc/passwd` の GECOS 欄（`useradd -c` / `usermod -c`）。表示可能な ASCII（0x20–0x7e）だけで `:` を含まず、255 バイト以下。カンマ（GECOS の通常の区切り）と空文字列は使えます。完全一致で比較します。 |
 | `create_home` | いいえ | boolean | `false` | ホームディレクトリを作成（`useradd -m`）。作成時のみ有効。`false` のときは `-M` を明示的に渡します。 |
 | `system` | いいえ | boolean | `false` | システムユーザーとして作成（`useradd --system`）。作成時のみ有効で、監査も後からの変更もしません。 |
 | `password_hash` | いいえ | `{ secret: <path> }` | 管理しない | パスワードの**ハッシュ**（パスワード自体ではない）。暗号化シークレットとして保持します。[パスワードハッシュ](#パスワードハッシュ)を参照。 |
-| `password_locked` | いいえ | boolean（リテラル） | 管理しない | *v1.18.0 から。* `password_hash` が必要。`true`: アカウントを最終的にロック状態にします。Sinter はロックを解除しません。[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)を参照。 |
-| `password_aging` | いいえ | map | 管理しない | *v1.18.0 から。* `password_hash` が必要。shadow の欄 3–8（`last_change`、`min_days`、`max_days`、`warn_days`、`inactive_days`、`expire_date`）を失効の柵のもとで適用します。対応は Rocky Linux 10（aarch64）と、v1.20.0 からは x86_64 の Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04、v1.21.1 からは SSH の接続先として x86_64 の Rocky Linux 8 と AlmaLinux 8（8.10 で実測。RHEL 8 は対象外）だけです。[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)を参照。 |
+| `password_locked` | いいえ | boolean（リテラル） | 管理しない | *v1.18.0 から。* `true`: アカウントを最終的にロック状態にします。Sinter はロックを解除しません。`password_hash` ありは[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)を、v1.22.0 からの `password_hash` なしは[`password_hash` なしのロックと有効期限](#password_hash-なしのロックと有効期限)を参照。 |
+| `password_aging` | いいえ | map | 管理しない | *v1.18.0 から。* `password_hash` ありの場合、shadow の欄 3–8（`last_change`、`min_days`、`max_days`、`warn_days`、`inactive_days`、`expire_date`）を失効の柵のもとで適用します。対応は Rocky Linux 10（aarch64）と、v1.20.0 からは x86_64 の Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04、v1.21.1 からは SSH の接続先として x86_64 の Rocky Linux 8 と AlmaLinux 8（8.10 で実測。RHEL 8 は対象外）、v1.22.0 からは x86_64 の RHEL 9 / 10（9.9 と 10.3 で実測）だけです。[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)を参照。v1.22.0 からは `password_hash` なしでも使え、欄 4–8 の 1 つ以上を柵なしで設定します。[`password_hash` なしのロックと有効期限](#password_hash-なしのロックと有効期限)を参照。 |
 
 未知のフィールドはスキーマエラーです。平文のパスワード、SSH 鍵、
 `move_home`、`remove_home`、`force`、`non_unique` のフィールドはありません。
 これらはこのリソースの対象外です。
+
+`comment` の規則は、値がコロン区切りの `/etc/passwd` のレコードに保存され、1 行の
+ASCII を前提とするツールで表示されるためです。規則に反するリテラルはスキーマエラー
+です。`{{ }}` を使う値は評価後、コマンドの実行前に検査します。operate トンネル /
+MCP では、`user` が許可される場所でなら `comment` も許可されます（それ自体は何の
+権限も与えません）。
 
 ### `home` と `shell` のパスの規則
 
@@ -82,10 +89,10 @@ description: ローカルの Linux ユーザーを存在（または不在）さ
   ユーザーを作ることはありません。`group`/`groups` に指定したグループも同様
   です。
 - `present` でユーザーがいない → `useradd` を 1 回
-  （`[--system] [-u uid] [-g group] [-G g1,g2] [-s shell] [-d home] (-m|-M) name`）。
+  （`[--system] [-u uid] [-g group] [-G g1,g2] [-s shell] [-d home] [-c comment] (-m|-M) name`）。
   別のローカルユーザーが使用中の `uid` での作成は拒否されます。
 - `present` でユーザーがいる → 最大 1 回の `usermod`
-  （`-g`、`-s`、`-d`、足りないグループだけの `-a -G`）。`-m` は渡さないため、
+  （`-g`、`-s`、`-d`、`-c`、足りないグループだけの `-a -G`）。`-m` は渡さないため、
   **ホームディレクトリは移動しません**。
 - **既存ユーザーの uid 不一致は拒否**され、修復されません（`usermod -u` は
   ホーム外のファイルの所有者を直しません）。`audit` は `uid` の `DRIFT` を
@@ -238,6 +245,48 @@ Sinter は平文のパスワードを見ず、`password` フィールドもあ�
   `password_hash` の動作は 2026-10-04 に実機受入検証されました（Ubuntu 26.04
   の `sudo-rs` を含む）。[対応プラットフォーム](/ja/compatibility/platforms/#v120-公開前のシークレット機能の実機受入検証)を参照。
 
+## `password_hash` なしのロックと有効期限
+
+*v1.22.0 から。* `password_locked` と `password_aging` は `password_hash` なしでも
+宣言でき、パスワードを管理しないままアカウントをロックしたり有効期限を設定したり
+できます。
+
+```yaml
+- id: legacy
+  type: user
+  with:
+    name: legacy
+    password_locked: true
+    password_aging: { max_days: 90, warn_days: 14, expire_date: 20800 }
+```
+
+- `password_locked: true` は、保存されている欄が `!` で始まらないとき（ハッシュ、
+  空欄、`*` のアカウント）に `usermod -L -- <name>` を実行します。既にロックされて
+  いるアカウント（`!<hash>`、`!`、`!!`、`!*`）はそのままです。`password_locked: false`
+  はロックを解除しません。ロックされたアカウントでは `plan` が何も適用しないことを
+  示し、`audit` は `password_locked` のドリフトを報告します。
+- `password_aging` には `min_days`、`max_days`、`warn_days`、`inactive_days`、
+  `expire_date` のうち **1 つ以上**を指定します（値はハッシュありの場合と同じく
+  0–2147483647 の整数、または空欄を表す `-1` / `null`）。比較、変更、監査は指定した
+  欄だけです。`last_change` は `password_hash` が必要です（パスワードを設定した日を
+  記録する欄のため）。apply は指定した欄について `chage [-m N] [-M N] [-W N] [-I N] -- <name>`
+  を、`expire_date` を指定したときは続けて `chage -E N -- <name>` を実行します。
+  実行するのは指定した欄が異なるとき（またはアカウントを作成した直後）だけです。
+- 順序: `useradd`/`usermod`（他の項目）、`usermod -L`、`chage`。失効の柵は使い
+  ません。Sinter はパスワードを設定しないので、どの手順でもパスワードでログイン
+  可能にはなりません。
+- 復元用の形から引き継ぐもの: 拒否するアカウント（Sinter の接続アカウント、
+  `--sudo` の呼び出し元、uid 0 のすべてのアカウント、判定できない接続アカウント。
+  上書き不可）、実測したプラットフォームだけ、`/usr/bin/chage`（ロックでは
+  `/usr/sbin/usermod` も）の存在、root（root で接続するか `--sudo` を使う）、
+  リテラルの値だけ、operate トンネル / MCP での拒否。どちらかのフィールドと
+  `state: absent` の組み合わせはスキーマエラーです。
+- 先の手順がアカウントを変更した後の失敗は、変更ありかつ失敗として報告します
+  （"run apply again to finish"）。ロールバックはしません。
+- `password_hash` がある場合は何も変わりません。`password_aging` は 6 つの欄を
+  ちょうど指定し、[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)
+  のとおり失効の柵を使います。
+
 ## 依存関係
 
 依存関係は明示的です。推測は行いません。参照の解決が保留されるのは、アカウントを作る
@@ -264,8 +313,8 @@ plan エラーはそのままです。保留は `plan` だけにあり、`apply`
 
 ## audit
 
-`audit` は宣言した項目 — `state`、`uid`、`group`、`groups`、`groups_absent`、`shell`、`home`、
-`password_hash` — を個別にドリフトとして報告します。通常のユーザーでは値を表示しますが、
+`audit` は宣言した項目 — `state`、`uid`、`group`、`groups`、`groups_absent`、`shell`、`home`、`comment`、
+`password_hash`、`password_locked`、宣言した `password_aging.<欄>` — を個別にドリフトとして報告します。通常のユーザーでは値を表示しますが、
 `password_hash` を持つユーザー（常に sensitive）では、すべての項目で両側が `[redacted]` になり、
 `password_hash` には値がありません。別の ID ソースだけが提供するアカウントは
 `ERROR` です。`create_home` と `system` は作成時のオプションで、監査されません。

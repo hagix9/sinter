@@ -1,0 +1,129 @@
+# Synthetic playbook written for the Sinter converter tests (not from any
+# third-party project). Every task here converts with the same meaning.
+- name: Base server
+  hosts: app_servers
+  become: true
+  gather_facts: false
+  pre_tasks:
+    - name: Install the base tools
+      ansible.builtin.package:
+        name:
+          - curl
+          - tree
+        state: present
+  tasks:
+    - name: Install the web server (apt)
+      apt:
+        name: nginx
+    - name: Install chrony (dnf)
+      ansible.builtin.dnf:
+        name: chrony
+        state: installed
+    - name: Remove telnet (yum)
+      yum:
+        pkg: telnet
+        state: removed
+    - name: Application group
+      ansible.builtin.group:
+        name: appsvc
+        gid: 2501
+        system: yes
+    - name: Old group is gone
+      group:
+        name: legacy
+        state: absent
+    - name: Application user
+      ansible.builtin.user:
+        name: appsvc
+        uid: 2501
+        group: appsvc
+        groups: [systemd-journal]
+        append: true
+        shell: /usr/sbin/nologin
+        home: /srv/appsvc
+        create_home: false
+        system: true
+    - name: Old user is gone
+      user:
+        name: olduser
+        state: absent
+    - name: Application directory
+      ansible.builtin.file:
+        path: /srv/appsvc
+        state: directory
+        owner: appsvc
+        group: appsvc
+        mode: "0750"
+    - name: Configuration directory
+      file:
+        dest: /etc/appsvc
+        state: directory
+        mode: 0755
+    - name: Message of the day
+      ansible.builtin.copy:
+        dest: /etc/motd
+        content: |
+          Managed host. Unauthorized use is prohibited.
+        owner: root
+        group: root
+        mode: "644"
+    - name: Application configuration
+      copy:
+        dest: /etc/appsvc/app.conf
+        content: "listen = 8080\nworkers = 4\n"
+        mode: "0640"
+        owner: root
+        group: appsvc
+        force: yes
+      notify: restart appsvc
+    - name: Current release link
+      file:
+        path: /srv/appsvc/current
+        src: /srv/appsvc/releases/1.0
+        state: link
+    - name: Worker count in the INI file
+      community.general.ini_file:
+        path: /etc/appsvc/settings.ini
+        section: main
+        option: workers
+        value: 4
+        mode: "0640"
+      notify:
+        - reload appsvc
+    - name: Legacy option is removed
+      ini_file:
+        dest: /etc/appsvc/legacy.ini
+        section: compat
+        option: old_mode
+        state: absent
+        create: no
+    - name: Web server runs
+      ansible.builtin.service:
+        name: nginx
+        state: started
+        enabled: yes
+    - name: Chrony runs
+      ansible.builtin.systemd:
+        name: chronyd.service
+        state: started
+        daemon_reload: true
+    - name: Debug shell is disabled
+      ansible.builtin.systemd_service:
+        name: debug-shell.service
+        enabled: false
+    - name: Secret settings file
+      copy:
+        dest: /etc/appsvc/token.conf
+        content: "token = synthetic-not-a-secret\n"
+        mode: "0600"
+      no_log: true
+      tags: [config]
+  handlers:
+    - name: restart appsvc
+      ansible.builtin.service:
+        name: appsvc
+        state: restarted
+    - name: reload appsvc
+      systemd:
+        name: appsvc
+        state: reloaded

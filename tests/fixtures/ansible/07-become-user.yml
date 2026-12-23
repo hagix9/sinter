@@ -1,0 +1,17 @@
+# Synthetic playbook written for the Sinter converter tests: a play that runs
+# as another account cannot be expressed; every task is unconverted.
+- name: As postgres
+  hosts: db
+  become: true
+  become_user: postgres
+  pre_tasks:
+    - name: Data directory
+      file:
+        path: /var/lib/pgsql/extra
+        state: directory
+  tasks:
+    - block:
+        - name: In a block
+          file:
+            path: /var/lib/pgsql/extra2
+            state: directory

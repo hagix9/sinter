@@ -1816,3 +1816,39 @@ fn a_value_from_a_sensitive_variable_is_not_shown_by_plan_when_the_file_differs(
     let json = serde_json::to_string(&sinter::output::run_report_json(&rep, "plan")).unwrap();
     assert!(!json.contains("SYNTHSECRET42"), "{json}");
 }
+
+/// v1.22.0 (safe-system-config-edit §2, GS-38): a `/` inside a segment (the
+/// dotted spelling of an interface name with a `.`) is accepted; the name
+/// goes to `sysctl` as written and Sinter's file has `@` for the `/`. That
+/// the kernel and systemd-sysctl read it as `eth0.100` is checked on real
+/// hosts, not here.
+#[test]
+fn a_slash_inside_a_segment_is_accepted() {
+    let name = "net.ipv4.conf.eth0/100.rp_filter";
+    let r = recipe(
+        "sy-slash",
+        &doc(&res("s", &format!("      name: {name}\n      value: 2\n"))),
+    );
+    let t = fake().with_sysctl(&[(name, "1")]);
+    let rep = apply(&r, t.clone());
+    assert_success(&rep);
+    assert_eq!(writes(&t), [format!("-- {name}=2")]);
+    assert_eq!(
+        file_text(&rep, "/etc/sysctl.d/90-sinter-net.ipv4.conf.eth0@100.rp_filter.conf")
+            .as_deref(),
+        Some(
+            "# Managed by Sinter (sysctl). Local changes are replaced.\nnet.ipv4.conf.eth0/100.rp_filter = 2\n"
+        )
+    );
+    // `*` and a `/` at the start of a segment stay refused.
+    for (label, n) in [
+        ("sy-slash2", "net.ipv4.conf.eth0/*.rp_filter"),
+        ("sy-slash3", "net.ipv4.conf./eth0.rp_filter"),
+    ] {
+        let e = load_err(
+            label,
+            &doc(&res("s", &format!("      name: \"{n}\"\n      value: 1\n"))),
+        );
+        assert!(e.contains("dotted form"), "{e}");
+    }
+}

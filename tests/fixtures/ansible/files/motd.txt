@@ -1,0 +1,1 @@
+Synthetic message of the day for the converter tests.

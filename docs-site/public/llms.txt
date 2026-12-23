@@ -12,6 +12,7 @@
 - [Supported platforms](https://sinter.fulltrust.co.jp/en/compatibility/platforms/)
 - [CLI reference](https://sinter.fulltrust.co.jp/en/reference/cli/)
 - [Resource reference](https://sinter.fulltrust.co.jp/en/reference/resources/)
+- [Write your first plugin](https://sinter.fulltrust.co.jp/en/guides/plugin-quickstart/)
 
 ## Machine-readable
 

@@ -93,14 +93,22 @@ Sinter 自体は EL8 では動きません（Linux 版は glibc 2.34 が必要�
 （リリースの受入としての主張ではまだありません）。
 
 - **前提:** `attr` パッケージ（`getfattr`）。最小構成やクラウドのイメージには
-  入っていないことが多く、その場合 `file` / `directory` / `template` は、その旨を
-  示して fail-closed になります。先に導入してください（`attr` を `package`
-  リソースで入れられます）。
+  入っていないことが多く（v1.22.0 の検証では Rocky Linux 8.10 のクラウドイメージにも
+  ありませんでした）、その場合パスを読み書きするリソース（`file` / `directory` /
+  `template` と[プラットフォーム](/ja/compatibility/platforms/#attr-パッケージはターゲットの要件です)に
+  挙げたもの）は、その旨を示して fail-closed になり、実行は変更の前にターゲットごとに
+  1 回その旨を示します。先に導入するか（`sudo dnf install attr`）、`package`
+  リソース `attr` をそれらのリソースより前に置いてください。後者では、apply は
+  プログラムをもう一度確認し、同じ実行の中で続行します。
 - **Python:** 実際のパッケージ名で宣言してください。`python36`（module stream
   `python36:3.6`、自動で有効になります）、`python3.11`、`python3.12`、
   `python3.11-pip`、`python39`、`python38`。EL8 の `python3` と `python311` は
   パッケージ名ではなく provides なので、Sinter は導入の前に拒否し、実際の
   パッケージ名を案内します。[`examples/recipes/python-el8.yaml`](https://github.com/hagix9/sinter/blob/main/examples/recipes/python-el8.yaml) を参照してください。
+- **multilib（32 ビット）ライブラリ:** DNF のアーキテクチャ指定の名前（`glibc.i686`、
+  `libstdc++.i686` など）で宣言します。リソースはそのアーキテクチャだけを管理します。
+  i686 パッケージがあるかはリリースとリポジトリ次第です。
+  [package: アーキテクチャ指定の名前](/ja/reference/resources/package/#アーキテクチャ指定の名前dnf)を参照してください。
 - **module stream:** module の既定の stream を有効にしながらの導入は動作します
   （取引に `Enabling module streams:` が出る場合）。既定以外の stream を使うときは
   先に有効にしてください。[`examples/recipes/postgresql-os.yaml`](https://github.com/hagix9/sinter/blob/main/examples/recipes/postgresql-os.yaml) を参照してください。

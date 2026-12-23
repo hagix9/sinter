@@ -1379,11 +1379,26 @@ fn password_fence_fields_are_validated_at_load() {
         let r = user_recipe(&fx, "app", b);
         assert!(load_model(&r).is_err(), "accepted {}", b);
     }
-    // Without password_hash.
-    let r = fx.recipe(
-        "resources:\n  - id: u\n    type: user\n    with:\n      name: app\n      password_locked: true\n",
-    );
-    assert!(load_model(&r).is_err());
+    // Without password_hash (v1.22.0 P2A-04): the lock and a subset of the
+    // aging load (applied without the fence, tests/user_comment_lock.rs);
+    // the six-field form, last_change, an empty map and state: absent do not.
+    let hashless = |extra: &str| {
+        fx.recipe(&format!(
+            "resources:\n  - id: u\n    type: user\n    with:\n      name: app\n{}",
+            extra
+        ))
+    };
+    assert!(load_model(&hashless("      password_locked: true\n")).is_ok());
+    assert!(load_model(&hashless("      password_aging: { max_days: 90 }\n")).is_ok());
+    for b in [
+        format!("      password_aging: {}\n", AGING),
+        "      password_aging: { last_change: 1 }\n".to_string(),
+        "      password_aging: {}\n".to_string(),
+        "      password_locked: \"yes\"\n".to_string(),
+        "      state: absent\n      password_locked: true\n".to_string(),
+    ] {
+        assert!(load_model(&hashless(&b)).is_err(), "accepted {}", b);
+    }
     // A `!` secret is refused (the lock travels as password_locked).
     fx.put("pw.age", format!("!{}", sha(1)).as_bytes());
     let r = user_recipe(&fx, "app", "      password_locked: true\n");

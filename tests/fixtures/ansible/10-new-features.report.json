@@ -1,0 +1,968 @@
+{
+  "complete": false,
+  "items": [
+    {
+      "ids": [
+        "pkg-httpd"
+      ],
+      "index": 1,
+      "kind": "task",
+      "line": 9,
+      "module": "ansible.builtin.dnf",
+      "name": "Without weak dependencies",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_install_option_backend",
+          "text": "install_weak_deps is a DNF option and install_recommends an APT option: Sinter refuses the resource (exit 2) on a target of the other family, where Ansible's dnf or apt module fails as well. Sinter never maps one onto the other; keep a recipe for both families behind a when on facts.os.family."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "pkg-tmux",
+        "pkg-vim-enhanced"
+      ],
+      "index": 2,
+      "kind": "task",
+      "line": 14,
+      "module": "yum",
+      "name": "With weak dependencies (yum)",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_list_split",
+          "text": "Ansible installs the list in one transaction; Sinter declares one package resource per name and stops at the first failure."
+        },
+        {
+          "code": "package_install_option_backend",
+          "text": "install_weak_deps is a DNF option and install_recommends an APT option: Sinter refuses the resource (exit 2) on a target of the other family, where Ansible's dnf or apt module fails as well. Sinter never maps one onto the other; keep a recipe for both families behind a when on facts.os.family."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "pkg-cockpit"
+      ],
+      "index": 3,
+      "kind": "task",
+      "line": 18,
+      "module": "dnf",
+      "name": "Weak dependencies on removal",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_absent_exact",
+          "text": "Sinter removes exactly this package and refuses when installed packages depend on it; Ansible's package manager may remove dependents."
+        },
+        {
+          "code": "package_install_option_on_removal",
+          "text": "install_weak_deps / install_recommends affect an install only: Ansible does not use them for a removal and Sinter refuses them with state: absent, so the option was left out."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 4,
+      "kind": "task",
+      "line": 23,
+      "module": "dnf",
+      "name": "Weak dependencies as text",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "install_weak_deps",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 5,
+      "kind": "task",
+      "line": 27,
+      "module": "dnf",
+      "name": "Weak dependencies with a module stream",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_argument",
+          "detail": "install_weak_deps with a module spec",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "pkg-nginx"
+      ],
+      "index": 6,
+      "kind": "task",
+      "line": 32,
+      "module": "ansible.builtin.apt",
+      "name": "Without recommended packages",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_install_option_backend",
+          "text": "install_weak_deps is a DNF option and install_recommends an APT option: Sinter refuses the resource (exit 2) on a target of the other family, where Ansible's dnf or apt module fails as well. Sinter never maps one onto the other; keep a recipe for both families behind a when on facts.os.family."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "pkg-apache2"
+      ],
+      "index": 7,
+      "kind": "task",
+      "line": 37,
+      "module": "apt",
+      "name": "Recommends on removal",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_absent_exact",
+          "text": "Sinter removes exactly this package and refuses when installed packages depend on it; Ansible's package manager may remove dependents."
+        },
+        {
+          "code": "package_install_option_on_removal",
+          "text": "install_weak_deps / install_recommends affect an install only: Ansible does not use them for a removal and Sinter refuses them with state: absent, so the option was left out."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 8,
+      "kind": "task",
+      "line": 42,
+      "module": "dnf",
+      "name": "Recommends on a dnf task",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_weak_deps_host_default",
+          "text": "install_weak_deps was not given: Ansible's dnf module then passes install_weak_deps=True and installs weak dependencies, while Sinter leaves the choice to the host's DNF configuration (dnf.conf). The result differs only on a host whose dnf.conf sets install_weak_deps=False; add install_weak_deps: true to the resource for Ansible's behaviour."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_argument",
+          "detail": "install_recommends",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 9,
+      "kind": "task",
+      "line": 46,
+      "module": "apt",
+      "name": "Weak dependencies on an apt task",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_argument",
+          "detail": "install_weak_deps",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 10,
+      "kind": "task",
+      "line": 50,
+      "module": "package",
+      "name": "Weak dependencies through the package module",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_argument",
+          "detail": "install_weak_deps",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "svc-debug-shell"
+      ],
+      "index": 11,
+      "kind": "task",
+      "line": 55,
+      "module": "ansible.builtin.systemd",
+      "name": "Mask the debug shell",
+      "notes": [
+        {
+          "code": "systemd_only",
+          "text": "Sinter manages systemd units only."
+        },
+        {
+          "code": "service_mask_link_only",
+          "text": "masked manages the persistent mask link /etc/systemd/system/<unit> -> /dev/null only. Sinter never replaces a real unit file at that path, refuses a runtime-only mask and does not lift a mask elsewhere (a vendor mask); masked: true alone does not stop a running unit (declare state: stopped)."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "svc-cups-service"
+      ],
+      "index": 12,
+      "kind": "task",
+      "line": 59,
+      "module": "systemd_service",
+      "name": "Stop, disable and mask cups",
+      "notes": [
+        {
+          "code": "systemd_only",
+          "text": "Sinter manages systemd units only."
+        },
+        {
+          "code": "service_mask_link_only",
+          "text": "masked manages the persistent mask link /etc/systemd/system/<unit> -> /dev/null only. Sinter never replaces a real unit file at that path, refuses a runtime-only mask and does not lift a mask elsewhere (a vendor mask); masked: true alone does not stop a running unit (declare state: stopped)."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "svc-postfix"
+      ],
+      "index": 13,
+      "kind": "task",
+      "line": 65,
+      "module": "systemd",
+      "name": "Unmask and start postfix",
+      "notes": [
+        {
+          "code": "systemd_only",
+          "text": "Sinter manages systemd units only."
+        },
+        {
+          "code": "service_mask_link_only",
+          "text": "masked manages the persistent mask link /etc/systemd/system/<unit> -> /dev/null only. Sinter never replaces a real unit file at that path, refuses a runtime-only mask and does not lift a mask elsewhere (a vendor mask); masked: true alone does not stop a running unit (declare state: stopped)."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 14,
+      "kind": "task",
+      "line": 71,
+      "module": "systemd",
+      "name": "Mask and start",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "masked_conflict",
+          "detail": "masked: true with state: started; a masked unit cannot be started",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 15,
+      "kind": "task",
+      "line": 76,
+      "module": "systemd",
+      "name": "Mask and enable",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "masked_conflict",
+          "detail": "masked: true with enabled: true; a masked unit cannot be enabled",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 16,
+      "kind": "task",
+      "line": 81,
+      "module": "systemd",
+      "name": "Mask the SSH server",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "masked_ssh_unit",
+          "detail": "Sinter refuses to mask the SSH server unit: it would cut remote management at the next restart or boot",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 17,
+      "kind": "task",
+      "line": 85,
+      "module": "systemd",
+      "name": "Mask an SSH socket template",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "masked_ssh_unit",
+          "detail": "Sinter refuses to mask the SSH server unit: it would cut remote management at the next restart or boot",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "svc-ssh-service"
+      ],
+      "index": 18,
+      "kind": "task",
+      "line": 89,
+      "module": "systemd",
+      "name": "Unmask the SSH server",
+      "notes": [
+        {
+          "code": "systemd_only",
+          "text": "Sinter manages systemd units only."
+        },
+        {
+          "code": "service_mask_link_only",
+          "text": "masked manages the persistent mask link /etc/systemd/system/<unit> -> /dev/null only. Sinter never replaces a real unit file at that path, refuses a runtime-only mask and does not lift a mask elsewhere (a vendor mask); masked: true alone does not stop a running unit (declare state: stopped)."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 19,
+      "kind": "task",
+      "line": 93,
+      "module": "systemd",
+      "name": "Mask a unit with a bad name",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "masked_unit_name",
+          "detail": "masked needs a plain unit file name: [A-Za-z0-9:_.@-], not starting with . or -",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 20,
+      "kind": "task",
+      "line": 97,
+      "module": "service",
+      "name": "Masked through the service module",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_argument",
+          "detail": "masked",
+          "effect": "unconverted"
+        },
+        {
+          "code": "nothing_to_declare",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 21,
+      "kind": "task",
+      "line": 101,
+      "module": "systemd",
+      "name": "Mask as text",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "masked",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "user-deploy"
+      ],
+      "index": 22,
+      "kind": "task",
+      "line": 105,
+      "module": "user",
+      "name": "Account with a comment",
+      "notes": [],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "user-builder"
+      ],
+      "index": 23,
+      "kind": "task",
+      "line": 111,
+      "module": "user",
+      "name": "Account with an empty comment",
+      "notes": [],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 24,
+      "kind": "task",
+      "line": 116,
+      "module": "user",
+      "name": "Comment with a colon",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "comment_not_representable",
+          "detail": "Sinter's comment is printable ASCII without ':' and at most 255 bytes",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 25,
+      "kind": "task",
+      "line": 121,
+      "module": "user",
+      "name": "Comment with non-ASCII text",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "comment_not_representable",
+          "detail": "Sinter's comment is printable ASCII without ':' and at most 255 bytes",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 26,
+      "kind": "task",
+      "line": 126,
+      "module": "user",
+      "name": "Comment that is too long",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "comment_not_representable",
+          "detail": "Sinter's comment is printable ASCII without ':' and at most 255 bytes",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 27,
+      "kind": "task",
+      "line": 131,
+      "module": "user",
+      "name": "Numeric comment",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "comment",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "sebool-httpd-can-network-connect"
+      ],
+      "index": 28,
+      "kind": "task",
+      "line": 136,
+      "module": "ansible.posix.seboolean",
+      "name": "Let httpd connect out",
+      "notes": [
+        {
+          "code": "selinux_boolean_local_customization",
+          "text": "persist: true sets the running and the persistent value. Sinter compares the boolean's local customization in the policy store, not the policy default: the first apply may run setsebool -P once although the policy default already matches."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "sebool-httpd-use-nfs"
+      ],
+      "index": 29,
+      "kind": "task",
+      "line": 141,
+      "module": "seboolean",
+      "name": "Runtime only boolean",
+      "notes": [
+        {
+          "code": "selinux_boolean_runtime_only",
+          "text": "persistent was false (Ansible's default): persist: false sets the running value only; it returns to the persistent value at the next boot or policy reload."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "sebool-ftpd-full-access"
+      ],
+      "index": 30,
+      "kind": "task",
+      "line": 145,
+      "module": "seboolean",
+      "name": "Boolean given as yes",
+      "notes": [
+        {
+          "code": "selinux_boolean_runtime_only",
+          "text": "persistent was false (Ansible's default): persist: false sets the running value only; it returns to the persistent value at the next boot or policy reload."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 31,
+      "kind": "task",
+      "line": 150,
+      "module": "seboolean",
+      "name": "Boolean without a state",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "missing_argument",
+          "detail": "state",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 32,
+      "kind": "task",
+      "line": 154,
+      "module": "seboolean",
+      "name": "Boolean with a bad name",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "name",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 33,
+      "kind": "task",
+      "line": 158,
+      "module": "seboolean",
+      "name": "Boolean ignoring the SELinux state",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "ignore_selinux_state",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "ini-etc-dnf-dnf-conf"
+      ],
+      "index": 34,
+      "kind": "task",
+      "line": 163,
+      "module": "community.general.ini_file",
+      "name": "Keep the DNF cache",
+      "notes": [
+        {
+          "code": "ini_strict_reader",
+          "text": "Sinter refuses an INI file it cannot read with certainty (duplicate keys, valueless options, indented keys); Ansible would edit it."
+        },
+        {
+          "code": "package_trust_rule",
+          "text": "The file is package trust configuration (rule package-trust): Sinter's plan refuses a change that would weaken package signature or TLS checking unless the resource declares accept_risk: [package-trust] and the run uses --accept-risk package-trust. The converter found no such change in what the task declares and never declares an allowance; Sinter decides again on the real file at plan and apply."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "ini-etc-yum-repos-d-signed-repo"
+      ],
+      "index": 35,
+      "kind": "task",
+      "line": 169,
+      "module": "ini_file",
+      "name": "Signature checking on",
+      "notes": [
+        {
+          "code": "ini_strict_reader",
+          "text": "Sinter refuses an INI file it cannot read with certainty (duplicate keys, valueless options, indented keys); Ansible would edit it."
+        },
+        {
+          "code": "package_trust_rule",
+          "text": "The file is package trust configuration (rule package-trust): Sinter's plan refuses a change that would weaken package signature or TLS checking unless the resource declares accept_risk: [package-trust] and the run uses --accept-risk package-trust. The converter found no such change in what the task declares and never declares an allowance; Sinter decides again on the real file at plan and apply."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 36,
+      "kind": "task",
+      "line": 175,
+      "module": "community.general.ini_file",
+      "name": "Signature checking off",
+      "notes": [
+        {
+          "code": "ini_strict_reader",
+          "text": "Sinter refuses an INI file it cannot read with certainty (duplicate keys, valueless options, indented keys); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "package_trust_allowance_required",
+          "detail": "would switch package signature checking off. Sinter's plan refuses this change (rule package-trust) unless the administrator declares accept_risk: [package-trust] on the resource and runs plan and apply with --accept-risk package-trust; the converter never declares an allowance",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 37,
+      "kind": "task",
+      "line": 181,
+      "module": "ini_file",
+      "name": "TLS verification off for a repository",
+      "notes": [
+        {
+          "code": "ini_strict_reader",
+          "text": "Sinter refuses an INI file it cannot read with certainty (duplicate keys, valueless options, indented keys); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "package_trust_allowance_required",
+          "detail": "would switch TLS certificate verification off. Sinter's plan refuses this change (rule package-trust) unless the administrator declares accept_risk: [package-trust] on the resource and runs plan and apply with --accept-risk package-trust; the converter never declares an allowance",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 38,
+      "kind": "task",
+      "line": 187,
+      "module": "ini_file",
+      "name": "Remove repository signature checking",
+      "notes": [
+        {
+          "code": "ini_strict_reader",
+          "text": "Sinter refuses an INI file it cannot read with certainty (duplicate keys, valueless options, indented keys); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "package_trust_allowance_required",
+          "detail": "would be removed although it switches repository metadata signature checking on (the default may be off). Sinter's plan refuses this change (rule package-trust) unless the administrator declares accept_risk: [package-trust] on the resource and runs plan and apply with --accept-risk package-trust; the converter never declares an allowance",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 39,
+      "kind": "task",
+      "line": 193,
+      "module": "lineinfile",
+      "name": "Signature checking in a line",
+      "notes": [
+        {
+          "code": "lineinfile_key_value",
+          "text": "The regexp names one key: it became a file_merge key_value setting. Sinter compares the value without surrounding blanks and keeps a line whose value is already the declared one (Ansible rewrites it to the exact line). A key set twice, indented, in another letter case or with another separator makes Sinter fail instead of editing. Python's \\s also matches a form feed or vertical tab, which Sinter does not read as a blank."
+        },
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "package_trust_allowance_required",
+          "detail": "would switch signature checking of local packages off. Sinter's plan refuses this change (rule package-trust) unless the administrator declares accept_risk: [package-trust] on the resource and runs plan and apply with --accept-risk package-trust; the converter never declares an allowance",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 40,
+      "kind": "task",
+      "line": 198,
+      "module": "ini_file",
+      "name": "APT configuration through ini_file",
+      "notes": [
+        {
+          "code": "ini_strict_reader",
+          "text": "Sinter refuses an INI file it cannot read with certainty (duplicate keys, valueless options, indented keys); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "package_trust_allowance_required",
+          "detail": "cannot be read with certainty and names a package trust setting. Sinter's plan refuses this change (rule package-trust) unless the administrator declares accept_risk: [package-trust] on the resource and runs plan and apply with --accept-risk package-trust; the converter never declares an allowance",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "ini-etc-app-settings-ini"
+      ],
+      "index": 41,
+      "kind": "task",
+      "line": 204,
+      "module": "ini_file",
+      "name": "An unrelated INI file",
+      "notes": [
+        {
+          "code": "ini_strict_reader",
+          "text": "Sinter refuses an INI file it cannot read with certainty (duplicate keys, valueless options, indented keys); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    }
+  ],
+  "next_steps": [
+    "sinter validate 10-new-features.recipe.yaml",
+    "sinter plan <recipe> --host <test host> (add --sudo when the play used become); review every change",
+    "convert or rewrite every partial and unconverted item by hand before relying on the recipe",
+    "sinter apply, then sinter audit"
+  ],
+  "play_notes": [
+    {
+      "code": "hosts_not_converted",
+      "play": 1,
+      "text": "hosts was not converted to targets; run with --host or add targets for an inventory."
+    },
+    {
+      "code": "run_with_sudo",
+      "play": 1,
+      "text": "The play uses become: run sinter plan, apply and audit with --sudo."
+    }
+  ],
+  "recipe": "10-new-features.recipe.yaml",
+  "recipe_sha256": "2fd94e62d0990589b646032a5cd8a27e05372bb32a87f226c5717f64b1bd376f",
+  "schema": "sinter-ansible-convert-report/1",
+  "semantic_notes": [
+    {
+      "code": "candidate_only",
+      "text": "The recipe is a candidate. It was not applied and nothing was contacted. A converted task declares the same end state as the Ansible task; it is not proof that the playbook and the recipe behave the same on every host."
+    },
+    {
+      "code": "no_jinja2",
+      "text": "Jinja2 was never evaluated and no variable was resolved; any task that uses them is unconverted."
+    },
+    {
+      "code": "fail_fast",
+      "text": "Sinter stops at the first failed resource; Ansible's ignore_errors, rescue and per-host continuation are not reproduced."
+    },
+    {
+      "code": "no_variable_precedence",
+      "text": "Ansible's variable precedence, inventories, group_vars and host_vars were not read."
+    },
+    {
+      "code": "module_resolution",
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe and kernel_blacklist); a local library/ or collection override was not detected."
+    }
+  ],
+  "source": {
+    "file": "10-new-features.yml",
+    "sha256": "6e7b25c03aac053f8c2aaf8d82890403c1218369164edd7a880835757325552a"
+  },
+  "summary": {
+    "converted": 17,
+    "items": 41,
+    "kinds": {
+      "block": 0,
+      "handler": 0,
+      "import_playbook": 0,
+      "include": 0,
+      "role": 0,
+      "task": 41
+    },
+    "partial": 0,
+    "unconverted": 24
+  },
+  "validation": "passed"
+}

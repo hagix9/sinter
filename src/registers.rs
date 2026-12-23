@@ -70,6 +70,7 @@ pub const CORE_TYPES: &[&str] = &[
     "tuned",
     "hostname",
     "timezone",
+    "selinux_boolean",
     "locale",
     "kernel_module",
     "sysctl",

@@ -27,10 +27,12 @@ handlers: []                     # 任意
 ```
 
 使えるトップレベルフィールド: `version`、`vars`、`include`、`resources`、
-`handlers`、`targets`、`backup`、`env`、`plugins`（v1.9.0+）、
-`allow_writable_parents`（v1.16.0+）、`probes`（v1.18.0+）。それ以外はスキーマ
-エラー（終了コード 2）です。`targets`、`env`、`plugins`、`allow_writable_parents`、
-`probes` は実行するレシピにだけ書け、include されるファイルには書けません。
+`handlers`、`targets`、`backup`、`env`、`plugins`（v1.9.0+）、`probes`（v1.18.0+）。
+それ以外はスキーマエラー（終了コード 2）です。`targets`、`env`、`plugins`、`probes` は
+実行するレシピにだけ書け、include されるファイルには書けません。トップレベルの
+`allow_writable_parents`（v1.16.0 で追加）は v1.22.0 で削除され、リソース単位の
+`accept_risk: [writable-parent]` に置き換わりました。古いキーは新しい形を示す読み込み
+エラーになります。
 
 ## 変数
 
@@ -212,13 +214,17 @@ audit は実行しません（plan では `?`、audit では `NOT_AUDITABLE`）�
 - `backup`: apply 前にターゲット上でコピーするパス（`sinter-backup-restore` 参照）。
 - `plugins: [{ id, version }]`: Resource Plugins を有効化
   （`sinter-plugin-development` 参照）。
-- `allow_writable_parents: [dir, ...]`（v1.16.0+）: 他のアカウントが書き込める
-  ディレクトリを直接の親とするファイルについて、`file`・`template`・
-  `file_merge` がファイル全体を配置または削除することを root の場合に限り許可
-  します。静的パス最大 32 個。`validate` は 1 つごとに警告し、MCP は拒否します。
-  メタデータのみの変更、`validate` コマンド、ディレクトリ、リンク、バックアップは
-  そこでは引き続き拒否されます。CLI リファレンスが説明する内容をレシピ所有者が
-  受け入れる場合にのみ使います。
+- リソースの `accept_risk: [rule, ...]`（v1.22.0+、`with` と並べて書く）: 閉じた
+  規則についての管理者許可。`package-trust`（DNF・RPM・APT の設定でパッケージの
+  署名検証や通信の検証を無効にする。`file`、`template`、`file_merge`、`ini_file`、
+  `dnf_repository`）、`crypto-policy-weaker`（`crypto_policy`。`allow_weaker` の
+  置き換え）、`writable-parent`（他のアカウントが書き込めるディレクトリを直接の親と
+  するファイル全体の配置・削除、root の場合のみ。トップレベルの
+  `allow_writable_parents` の置き換え）。リテラルの一覧だけで、ループの各アイテムに
+  コピーされ、ハンドラには書けません。実行が `sinter plan|apply --accept-risk <rule>`
+  も渡したときだけ効きます。plan は使うたびに示し、承認に結び付き、MCP とトンネルは
+  拒否します。拒否を消すために付けないでください。その危険を引き受けるという
+  レシピ所有者の明示の判断です。
 - `probes:`（v1.18.0+）: 読むだけの閉じた観測。最大 64 個。`path` / `file` /
   `directory` / `symlink`（`path`。フィールド `kind`、`uid`、`gid`、`mode`、`size`、
   `mtime`、`empty`、`target`。`read: { max_bytes }` で `content`、`digest: true` で

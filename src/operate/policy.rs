@@ -444,6 +444,13 @@ impl Executor {
                     n
                 )));
             }
+            // V117-L13: the same rule as an inventory address. A host the
+            // runner could never connect to (`user@host`, whitespace, a
+            // leading `-`) is refused here, not kept as one more spelling
+            // of a pin that only fails at connection time.
+            if let Err(e) = crate::sshconfig::validate_host_arg(&t.host) {
+                return Err(err(format!("executor.toml: target {}: {}", n, e.message)));
+            }
             if !super::is_hex(&t.host_key_sha256, 64) {
                 return Err(err(format!(
                     "executor.toml: target {}: host_key_sha256 must be 64 lowercase hex digits",
@@ -549,6 +556,12 @@ const ALWAYS_REFUSED: &[(&str, &str)] = &[
         "ini_file",
         "ini_file is refused through the tunnel in v1.19.0: it edits keys of any INI-style file and has not been reviewed for the approval path (apply it on the terminal)",
     ),
+    // v1.22.0: a new type is not offered through the approval path before
+    // its own tunnel review; an SELinux boolean can weaken confinement.
+    (
+        "selinux_boolean",
+        "selinux_boolean is refused through the tunnel in v1.22.0: a boolean can weaken SELinux confinement and the type has not been reviewed for the approval path (apply it on the terminal)",
+    ),
 ];
 
 /// Built-in types the operate policy knows; anything else (a Resource Plugin
@@ -571,6 +584,7 @@ const BUILTIN: &[&str] = &[
     "sysctl",
     "hostname",
     "timezone",
+    "selinux_boolean",
     "locale",
     "kernel_module",
     "tuned",
@@ -622,6 +636,10 @@ pub fn declares_env(r: &FrozenResource) -> bool {
 
 /// Types in the high-risk class (§4.2, §11 M-7).
 const HIGH_TYPES: &[&str] = &[
+    // Register §59.2 / v1.21.0 N-2: a `command` runs any program. It is
+    // refused through the tunnel first (`ALWAYS_REFUSED`); its class is
+    // high so that a later relaxation of that refusal cannot make it low.
+    "command",
     "user",
     "group",
     "sysctl",
@@ -631,6 +649,9 @@ const HIGH_TYPES: &[&str] = &[
     "systemd_timer",
     "kernel_module",
     "crypto_policy",
+    // v1.22.0: refused first (`ALWAYS_REFUSED`); high so that a later
+    // relaxation of that refusal cannot make it low.
+    "selinux_boolean",
 ];
 
 /// Paths refused always (ADR 0003 §5.3), also as `link` targets (§11 M-7).
@@ -776,6 +797,18 @@ const HIGH_PATHS: &[&str] = &[
     "/usr/local/lib/**",
     "/usr/local/lib64/**",
     "/usr/local/libexec/**",
+    // v1.22.0 (safe-system-config-edit §2, GS-53): the system crypto policy,
+    // tuning profiles that root applies, further repository and package
+    // database trees, and the kernel's pseudo filesystems. (`/etc/rpm` and
+    // `/etc/pki/rpm-gpg` were already covered by `/etc/rpm/**` and
+    // `/etc/pki/**`.)
+    "/etc/crypto-policies/**",
+    "/etc/tuned/**",
+    "/etc/distro.repos.d/**",
+    "/var/lib/rpm/**",
+    "/var/lib/dpkg/**",
+    "/proc/**",
+    "/sys/**",
 ];
 
 // root's home directory, a high-risk tree: `/root` itself and every path
@@ -984,8 +1017,13 @@ const REFUSED_SYSCTL_PREFIXES: &[&str] = &[
 /// Whether a dotted kernel parameter name is refused through the tunnel.
 pub fn sysctl_refused(name: &str) -> bool {
     let n = crate::sysctl::dotted_key(name).to_ascii_lowercase();
-    REFUSED_SYSCTLS.contains(&n.as_str())
-        || REFUSED_SYSCTL_PREFIXES.iter().any(|p| n.starts_with(p))
+    // v1.22.0: a `/` inside a segment (GS-38) names another parameter, but
+    // the tunnel fails closed: the name is also judged with every `/` read
+    // as a `.`.
+    let flat = n.replace('/', ".");
+    [n.as_str(), flat.as_str()].iter().any(|n| {
+        REFUSED_SYSCTLS.contains(n) || REFUSED_SYSCTL_PREFIXES.iter().any(|p| n.starts_with(p))
+    })
 }
 
 /// A literal string field, or `Err(())` when present as anything else
@@ -1044,6 +1082,16 @@ fn literal_path_field<'a>(
 fn value_refusals(r: &FrozenResource) -> Vec<String> {
     let id = &r.id;
     let mut out = Vec::new();
+    // v1.22.0 (DESIGN §1.5, §1.6): an administrator allowance is given only
+    // on the terminal; a tunnel request that carries `accept_risk` is
+    // refused by key (the runner never passes `--accept-risk` either).
+    if !r.accept_risk.is_empty() {
+        out.push(format!(
+            "{}: accept_risk is not accepted through the tunnel (an administrator allowance is \
+             given only with sinter plan / sinter apply on the terminal)",
+            id
+        ));
+    }
     // H-1: `state: absent` makes a change high (`class_of`) and an
     // interpolated state is only evaluated by the engine, so the value the
     // class is computed from must be the value applied: a literal.
@@ -1079,14 +1127,22 @@ fn value_refusals(r: &FrozenResource) -> Vec<String> {
     // v1.18.0 MIG-E3/E4: the restore-only fields of a migration restore
     // recipe (password lock and aging of a `user`, the source host binding
     // of a restored host identity `file`) are never accepted through the
-    // tunnel, independent of the secret-reference refusal below.
-    for k in ["password_locked", "password_aging", "source_host"] {
+    // tunnel, independent of the secret-reference refusal below. v1.22.0
+    // P2A-04: the lock and aging are also accepted without `password_hash`
+    // on the terminal; through the tunnel they stay refused either way.
+    for k in ["password_locked", "password_aging"] {
         if r.with.contains_key(k) {
             out.push(format!(
-                "{}: {} belongs to a migration restore and is refused through the tunnel (apply it on the terminal)",
+                "{}: {} (the password lock and aging of a user, with or without password_hash) is refused through the tunnel (apply it on the terminal)",
                 id, k
             ));
         }
+    }
+    if r.with.contains_key("source_host") {
+        out.push(format!(
+            "{}: source_host belongs to a migration restore and is refused through the tunnel (apply it on the terminal)",
+            id
+        ));
     }
     if r.type_ == "user" || r.type_ == "group" {
         match literal_str(r, "name") {
@@ -1227,6 +1283,13 @@ pub fn class_of(r: &FrozenResource) -> &'static str {
     if HIGH_TYPES.contains(&r.type_.as_str()) {
         return "high";
     }
+    // v1.22.0 P2A-05: masking a unit keeps it from starting at all (also as
+    // a dependency, also at boot) and unmasking lets it start again: at
+    // least as sensitive as stopping it. High whatever the value; the unit
+    // is still held to the `services` allow-list like any `service`.
+    if r.type_ == "service" && r.with.contains_key("masked") {
+        return "high";
+    }
     // C-3 (v1.18.0 P1): a resource expanded from a plugin is high, whatever
     // its built-in type; refused by `refusals` as well.
     if r.plugin_origin.is_some() {
@@ -1323,6 +1386,16 @@ pub fn refusals(model: &Model, target: &str, tp: &TargetPolicy) -> Vec<String> {
             out.push(format!(
                 "handler {}: sensitive handlers are refused through the tunnel",
                 h.id
+            ));
+        }
+        // HANDLER-UNIT-ALLOW (V1171-L3, register §47): a `service` handler
+        // restarts or reloads its unit with the write account, so its unit
+        // is held to the same `services` allow-list as a `service` resource
+        // (exact match). Every declared handler is checked, notified or not.
+        if h.kind == crate::ir::HandlerKind::Service && !tp.services.contains(&h.service) {
+            out.push(format!(
+                "handler {}: service {} is not in the allow-list of target {}",
+                h.id, h.service, target
             ));
         }
     }
@@ -1678,6 +1751,41 @@ mod glob_tests {
         }
     }
 
+    /// v1.22.0 (GS-53): the added classes are high, their roots included.
+    #[test]
+    fn gs53_paths_are_high() {
+        use super::is_high_path;
+        for p in [
+            "/etc/crypto-policies",
+            "/etc/crypto-policies/config",
+            "/etc/crypto-policies/policies/modules/X.pmod",
+            "/etc/tuned/active_profile",
+            "/etc/tuned/x/tuned.conf",
+            "/etc/distro.repos.d/x.repo",
+            "/etc/rpm/macros.x",
+            "/etc/rpm",
+            "/etc/pki/rpm-gpg/RPM-GPG-KEY-x",
+            "/var/lib/rpm",
+            "/var/lib/rpm/rpmdb.sqlite",
+            "/var/lib/dpkg/status",
+            "/proc/sys/kernel/x",
+            "/sys/kernel/x",
+            "/proc",
+            "/sys",
+        ] {
+            assert!(is_high_path(p), "{p}");
+        }
+        for p in [
+            "/etc/tunedx",
+            "/var/lib/rpmx",
+            "/procx",
+            "/sysx",
+            "/var/lib/app",
+        ] {
+            assert!(!is_high_path(p), "{p}");
+        }
+    }
+
     #[test]
     fn s4_sysctl_names() {
         use super::sysctl_refused;
@@ -1691,6 +1799,10 @@ mod glob_tests {
         assert!(super::PRIVILEGED_GROUPS.contains(&"video"));
         assert!(!sysctl_refused("vm.swappiness"));
         assert!(!sysctl_refused("kernel.core_patterns"));
+        // v1.22.0 (GS-38): a `/` inside a segment is judged as a `.` too.
+        assert!(sysctl_refused("fs.binfmt_misc/register"));
+        assert!(sysctl_refused("kernel.usermodehelper/bset"));
+        assert!(!sysctl_refused("net.ipv4.conf.eth0/100.rp_filter"));
     }
 
     /// V118-L3-HIGHPATH-ROOT: the root of every `/x/**` entry is high

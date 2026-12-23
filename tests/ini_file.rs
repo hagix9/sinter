@@ -425,16 +425,31 @@ fn credentials_in_the_file_or_a_credential_key_are_never_shown() {
         .contains(&format!("workers = {SECRET}\n")));
 }
 
+/// v1.22.0 (safe-system-config-edit §3.4): DNF, RPM and NetworkManager
+/// configuration are ordinary partial edits for `ini_file` (the content rule
+/// package-trust decides at plan and apply; tests/package_trust.rs).
+#[test]
+fn dnf_and_networkmanager_configuration_load_as_ordinary_partial_edits() {
+    let ok = set("main", "install_weak_deps", "False");
+    for path in [
+        "/etc/yum.repos.d/x.repo",
+        "/etc/dnf/dnf.conf",
+        "/etc/dnf/automatic.conf",
+        "/etc/dnf/plugins/x.conf",
+        "/etc/NetworkManager/NetworkManager.conf",
+        "/etc/NetworkManager/system-connections/a.nmconnection",
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("r.yaml");
+        std::fs::write(&p, ini(path, "", &ok)).unwrap();
+        sinter::model::load_model(&p).unwrap_or_else(|e| panic!("{path}: {}", e.message));
+    }
+}
+
 #[test]
 fn invalid_declarations_are_rejected_when_the_recipe_is_loaded() {
     let ok = set("main", "a", "1");
     for (yaml, want) in [
-        (ini("/etc/yum.repos.d/x.repo", "", &ok), "does not edit DNF or RPM configuration"),
-        (ini("/etc/dnf/dnf.conf", "", &ok), "does not edit DNF or RPM configuration"),
-        (
-            ini("/etc/NetworkManager/system-connections/a.nmconnection", "", &ok),
-            "does not edit NetworkManager configuration",
-        ),
         (ini("relative.ini", "", &ok), "absolute"),
         (ini(CONF, "      bogus: 1\n", &ok), "bogus"),
         (ini(CONF, "      create: \"yes\"\n", &ok), "literal boolean"),

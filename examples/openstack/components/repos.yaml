@@ -18,6 +18,9 @@ resources:
       changed_when: 'result.stdout == "changed\n"'
   - id: repo_nfv_ovs
     type: file
+    # gpgcheck=0 (unsigned packages, see README "Security limitations"): Sinter's package trust check
+    # refuses it unless the allowance is declared here and the run passes --accept-risk package-trust.
+    accept_risk: [package-trust]
     with:
       path: /etc/yum.repos.d/sinter-openstack-nfv-ovs.repo
       owner: root
@@ -34,6 +37,9 @@ resources:
         module_hotfixes=1
   - id: repo_rdo_deps
     type: file
+    # gpgcheck=0 (unsigned packages, see README "Security limitations"): Sinter's package trust check
+    # refuses it unless the allowance is declared here and the run passes --accept-risk package-trust.
+    accept_risk: [package-trust]
     with:
       path: /etc/yum.repos.d/sinter-openstack-rdo-deps.repo
       owner: root
@@ -65,6 +71,9 @@ resources:
         module_hotfixes=1
   - id: repo_gazpacho
     type: file
+    # gpgcheck=0 (unsigned packages, see README "Security limitations"): Sinter's package trust check
+    # refuses it unless the allowance is declared here and the run passes --accept-risk package-trust.
+    accept_risk: [package-trust]
     with:
       path: /etc/yum.repos.d/sinter-openstack-gazpacho.repo
       owner: root

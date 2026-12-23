@@ -1,0 +1,170 @@
+# Candidate Sinter recipe converted from an Ansible playbook by `sinter convert ansible`.
+# NOT APPLIED and nothing was contacted. Review it, run `sinter validate`, then
+# `sinter plan` against a test host, before any apply.
+# Source: 01-converted.yml (sha256 1b7a020d439b88d8fc9459d85137f96aa46b74e30c67d78331f3a47cc702f950)
+# Report: 01-converted.report.json
+# Result: COMPLETE: all 21 items converted.
+# Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
+# Play 1: The play uses become: run sinter plan, apply and audit with --sudo.
+version: 1
+resources:
+  # [1] 01-converted.yml:8 task "Install the base tools" (ansible.builtin.package) CONVERTED
+  - id: "pkg-curl"
+    type: package
+    with:
+      name: "curl"
+      state: "present"
+  - id: "pkg-tree"
+    type: package
+    with:
+      name: "tree"
+      state: "present"
+  # [2] 01-converted.yml:15 task "Install the web server (apt)" (apt) CONVERTED
+  - id: "pkg-nginx"
+    type: package
+    with:
+      name: "nginx"
+      state: "present"
+  # [3] 01-converted.yml:18 task "Install chrony (dnf)" (ansible.builtin.dnf) CONVERTED
+  - id: "pkg-chrony"
+    type: package
+    with:
+      name: "chrony"
+      state: "present"
+  # [4] 01-converted.yml:22 task "Remove telnet (yum)" (yum) CONVERTED
+  - id: "pkg-telnet"
+    type: package
+    with:
+      name: "telnet"
+      state: "absent"
+  # [5] 01-converted.yml:26 task "Application group" (ansible.builtin.group) CONVERTED
+  - id: "group-appsvc"
+    type: group
+    with:
+      name: "appsvc"
+      gid: 2501
+      system: true
+  # [6] 01-converted.yml:31 task "Old group is gone" (group) CONVERTED
+  - id: "group-legacy"
+    type: group
+    with:
+      name: "legacy"
+      state: "absent"
+  # [7] 01-converted.yml:35 task "Application user" (ansible.builtin.user) CONVERTED
+  - id: "user-appsvc"
+    type: user
+    with:
+      name: "appsvc"
+      uid: 2501
+      group: "appsvc"
+      groups: ["systemd-journal"]
+      shell: "/usr/sbin/nologin"
+      home: "/srv/appsvc"
+      create_home: false
+      system: true
+    depends_on: ["group-appsvc"]
+  # [8] 01-converted.yml:46 task "Old user is gone" (user) CONVERTED
+  - id: "user-olduser"
+    type: user
+    with:
+      name: "olduser"
+      state: "absent"
+  # [9] 01-converted.yml:50 task "Application directory" (ansible.builtin.file) CONVERTED
+  - id: "dir-srv-appsvc"
+    type: directory
+    with:
+      path: "/srv/appsvc"
+      owner: "appsvc"
+      group: "appsvc"
+      mode: "0750"
+    depends_on: ["user-appsvc", "group-appsvc"]
+  # [10] 01-converted.yml:57 task "Configuration directory" (file) CONVERTED
+  - id: "dir-etc-appsvc"
+    type: directory
+    with:
+      path: "/etc/appsvc"
+      mode: "0755"
+  # [11] 01-converted.yml:62 task "Message of the day" (ansible.builtin.copy) CONVERTED
+  - id: "file-etc-motd"
+    type: file
+    with:
+      path: "/etc/motd"
+      content: "Managed host. Unauthorized use is prohibited.\n"
+      owner: "root"
+      group: "root"
+      mode: "0644"
+  # [12] 01-converted.yml:70 task "Application configuration" (copy) CONVERTED
+  - id: "file-etc-appsvc-app-conf"
+    type: file
+    with:
+      path: "/etc/appsvc/app.conf"
+      content: "listen = 8080\nworkers = 4\n"
+      owner: "root"
+      group: "appsvc"
+      mode: "0640"
+    depends_on: ["group-appsvc"]
+    notify: ["handler-restart-appsvc"]
+  # [13] 01-converted.yml:79 task "Current release link" (file) CONVERTED
+  - id: "link-srv-appsvc-current"
+    type: link
+    with:
+      path: "/srv/appsvc/current"
+      target: "/srv/appsvc/releases/1.0"
+  # [14] 01-converted.yml:84 task "Worker count in the INI file" (community.general.ini_file) CONVERTED
+  - id: "ini-etc-appsvc-settings-ini"
+    type: ini_file
+    with:
+      path: "/etc/appsvc/settings.ini"
+      create: true
+      create_sections: true
+      mode: "0640"
+      settings:
+        - { section: "main", key: "workers", value: "4" }
+    notify: ["handler-reload-appsvc"]
+  # [15] 01-converted.yml:93 task "Legacy option is removed" (ini_file) CONVERTED
+  - id: "ini-etc-appsvc-legacy-ini"
+    type: ini_file
+    with:
+      path: "/etc/appsvc/legacy.ini"
+      create: false
+      create_sections: true
+      settings:
+        - { section: "compat", key: "old_mode", state: "absent" }
+  # [16] 01-converted.yml:100 task "Web server runs" (ansible.builtin.service) CONVERTED
+  - id: "svc-nginx"
+    type: service
+    with:
+      name: "nginx"
+      state: "running"
+      enabled: true
+  # [17] 01-converted.yml:105 task "Chrony runs" (ansible.builtin.systemd) CONVERTED
+  - id: "svc-chronyd-service"
+    type: service
+    with:
+      name: "chronyd.service"
+      state: "running"
+  # [18] 01-converted.yml:110 task "Debug shell is disabled" (ansible.builtin.systemd_service) CONVERTED
+  - id: "svc-debug-shell-service"
+    type: service
+    with:
+      name: "debug-shell.service"
+      enabled: false
+  # [19] 01-converted.yml:114 task "Secret settings file" (copy) CONVERTED
+  - id: "file-etc-appsvc-token-conf"
+    type: file
+    with:
+      path: "/etc/appsvc/token.conf"
+      content: "token = synthetic-not-a-secret\n"
+      mode: "0600"
+    sensitive: true
+handlers:
+  # [20] 01-converted.yml:122 handler "restart appsvc" (ansible.builtin.service) CONVERTED
+  - id: "handler-restart-appsvc"
+    type: service
+    service: "appsvc"
+    action: restart
+  # [21] 01-converted.yml:126 handler "reload appsvc" (systemd) CONVERTED
+  - id: "handler-reload-appsvc"
+    type: service
+    service: "appsvc"
+    action: reload

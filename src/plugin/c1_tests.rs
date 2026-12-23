@@ -426,7 +426,10 @@ fn the_gate_reads_every_resource_whatever_it_will_observe() {
         f.permanent.insert(("public".into(), "http".into()));
     }
     let m = s.model(&body).unwrap();
-    assert!(require_allowed_mutations(&m).is_err());
+    // A first-party plugin: the advice is the trust.toml key.
+    let e = require_allowed_mutations(&m).unwrap_err().message;
+    assert!(e.contains("allow them under allowed_mutate"), "{}", e);
+    assert!(!e.contains("plugin permit"), "{}", e);
     refused(run(m, Mode::Plan, &fw));
     assert!(fw.lock().unwrap().received.is_empty());
     // A model without plugins, or whose resources need nothing missing,

@@ -68,15 +68,16 @@ MCP: whether `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host`
 | `user` | v1.2.0 | Local user | `name`, `state`, `uid`, `group`, `groups`, `groups_absent`, `shell`, `home`, `create_home`, `system`, `password_hash`, `password_locked` / `password_aging` (v1.18.0+) | all | yes (no secret) |
 | `postgresql_role` | v1.5.1 | Role of a local PostgreSQL server | `name`, `state`, role attributes, `connection_limit`, `password_verifier`, `os_user`, `psql`, `port`, `database` | RHEL family | yes (no secret) |
 | `systemd_timer` | v1.15.0 | Timer unit file, enablement, run state | `name`, `unit`, `on_calendar`, `on_boot_sec`, `persistent`, `state`, `enabled` | all | no |
-| `nm_connection` | v1.15.0 | NetworkManager Ethernet profile | `name`, `ifname`, `autoconnect`, `ipv4`, `ipv6`, `state`, `active` | NetworkManager hosts | yes (v1.17.0+, read-only) |
+| `nm_connection` | v1.15.0 | NetworkManager Ethernet profile | `name`, `ifname`, `autoconnect`, `ipv4`, `ipv6`, `state`, `active`, `mtu`, `zone` (since v1.22.0) | NetworkManager hosts | yes (v1.17.0+, read-only) |
 | `file_merge` | v1.16.0 | One part of an existing text file | `path`, `merge` (`line` / `block` / `key_value`), `line` / `marker` + `content` / `key` + `value`, `state`, `create`, `validate` (v1.21.0+) | all | no |
 | `ini_file` | v1.19.0 | Declared keys in named sections of one INI-style file | `path`, `settings` (`section`, `key`, `value` / `state: absent`), `create`, `create_sections` | all | no |
 | `dnf_repository` | v1.16.0 | One `[id]` section in `/etc/yum.repos.d` | `name`, `file`, `enabled`, `baseurl`, `gpgcheck`, `gpgkey`, `state`; `excludepkgs`, `includepkgs`, `priority`, `cost`, `proxy` and other options (v1.19.0+) | DNF 4: RHEL family 9 / 10 | yes (v1.17.0+, read-only) |
 | `dnf_module` | v1.16.0 | DNF 4 module stream state | `name`, `stream`, `state` (`enabled`, `disabled`, `reset`) | DNF 4: RHEL family 9 | yes (v1.17.0+, read-only) |
-| `crypto_policy` | v1.16.0 | System-wide crypto policy | `policy`, `allow_weaker` | RHEL family 9 / 10 | no |
+| `crypto_policy` | v1.16.0 | System-wide crypto policy | `policy` | RHEL family 9 / 10 | no |
 | `sysctl` | v1.16.0 | One kernel parameter, runtime and file | `name`, `value`, `state`, `runtime`, `persist` | all | yes (v1.17.0+, read-only) |
 | `hostname` | v1.16.0 | Static host name | `name` | all | no |
 | `timezone` | v1.16.0 | System time zone | `name` | all | yes (v1.17.0+, read-only) |
+| `selinux_boolean` | v1.22.0 | One SELinux boolean, runtime and persistent | `name`, `value`, `persist` | RHEL family 9 / 10 with SELinux enabled | no |
 | `locale` | v1.16.0 | System default locale | `lang`, `lc` | all | yes (v1.17.0+, read-only) |
 | `kernel_module` | v1.16.0 | Module loaded now and at boot, or blacklisted | `name`, `state`, `runtime`, `persist` | all | no |
 | `tuned` | v1.16.0 | Selected TuneD profile | `profile` / `recommended` / `state: off`, `verify` | RHEL family 9 / 10; Ubuntu with `tuned` installed | no |
@@ -90,12 +91,21 @@ Safety-relevant behaviour to mention when a recipe uses these types:
 
 - `nm_connection` changes are connection-risk class C (see
   `sinter-safe-apply`).
-- `dnf_repository` never writes `gpgcheck=0` and refuses to enable a
-  repository without `gpgcheck=1`.
-- `crypto_policy` refuses silent weakening unless `allow_weaker` is declared.
+- `dnf_repository` writes `gpgcheck=0` and enables a repository without
+  `gpgcheck=1` only with the allowance `package-trust` (v1.22.0+:
+  `accept_risk: [package-trust]` on the resource and
+  `--accept-risk package-trust` on the run); otherwise it refuses.
+- Any writer of DNF, RPM or APT trust configuration (`file`, `template`,
+  `file_merge`, `ini_file`) is checked by the same content rule
+  `package-trust` at plan and apply (v1.22.0+); ordinary edits there need
+  nothing.
+- `crypto_policy` refuses silent weakening unless the allowance
+  `crypto-policy-weaker` is in effect (v1.22.0+; `allow_weaker` before).
 - `locale` refuses a locale that is not installed; `kernel_module` never
   unloads a module; `timezone` never touches the clock or NTP; `tuned` never
-  installs TuneD or starts its service.
+  installs TuneD or starts its service; `selinux_boolean` never enables
+  SELinux and fails on a host without it, and its persistent comparison is
+  the local customization only (the policy default is not read).
 - `package` `state: absent` removes exactly the named package and fails if
   other packages depend on it (v1.8.0+).
 - `user` `state: absent` runs `userdel` without `-r` or `-f`.

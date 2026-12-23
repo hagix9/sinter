@@ -1,0 +1,85 @@
+# Candidate Sinter recipe converted from an Ansible playbook by `sinter convert ansible`.
+# NOT APPLIED and nothing was contacted. Review it, run `sinter validate`, then
+# `sinter plan` against a test host, before any apply.
+# Source: 02-partial.yml (sha256 2a16ec883bbd4dc7c0a7985e4a0f9751f5315923f50761ed4b7fb6c4b2af8255)
+# Report: 02-partial.report.json
+# Result: INCOMPLETE: 0 converted, 11 partial, 1 unconverted of 12 items. This recipe does NOT do everything the playbook does.
+# Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
+# Play 1: The play uses become: run sinter plan, apply and audit with --sudo.
+version: 1
+resources:
+  # [1] 02-partial.yml:7 task "Refresh the package lists and install" (apt) PARTIAL: update_cache_not_converted (update_cache), update_cache_not_converted (cache_valid_time)
+  - id: "pkg-postgresql"
+    type: package
+    with:
+      name: "postgresql"
+      state: "present"
+  # [2] 02-partial.yml:13 task "Swappiness" (ansible.posix.sysctl) PARTIAL: sysctl_persistent_file_differs (/etc/sysctl.conf)
+  - id: "sysctl-vm-swappiness"
+    type: sysctl
+    with:
+      name: "vm.swappiness"
+      value: "10"
+  # [3] 02-partial.yml:17 task "Forwarding, file only" (sysctl) PARTIAL: sysctl_persistent_file_differs (/etc/sysctl.conf)
+  - id: "sysctl-net-ipv4-ip-forward"
+    type: sysctl
+    with:
+      name: "net.ipv4.ip_forward"
+      value: 1
+      runtime: false
+  # [4] 02-partial.yml:22 task "Configuration with a backup copy" (copy) PARTIAL: backup_not_converted (Ansible keeps a timestamped copy beside the file when it changes; Sinter's recipe backup.paths copies into its own store before every apply, so it is not added)
+  - id: "file-etc-db-tuning-conf"
+    type: file
+    with:
+      path: "/etc/db-tuning.conf"
+      content: "shared_buffers = 128MB\n"
+      mode: "0644"
+  # [5] 02-partial.yml:28 task "Operator with exact groups" (user) PARTIAL: groups_exact_membership
+  - id: "user-operator1"
+    type: user
+    with:
+      name: "operator1"
+      groups: ["wheel", "adm"]
+      create_home: false
+  # [6] 02-partial.yml:33 task "Account with home creation and a comment" (user) PARTIAL: home_created_for_existing_user
+  - id: "user-report"
+    type: user
+    with:
+      name: "report"
+      comment: "Report generator"
+      create_home: true
+  # [7] 02-partial.yml:37 task "Account with a password hash" (user) PARTIAL: password_not_embedded
+  - id: "user-dbadmin"
+    type: user
+    with:
+      name: "dbadmin"
+      create_home: false
+  # [8] 02-partial.yml:42 task "Removed account with home" (user) PARTIAL: home_not_removed
+  - id: "user-tempuser"
+    type: user
+    with:
+      name: "tempuser"
+      state: "absent"
+  # [9] 02-partial.yml:47 task "Registered result" (ansible.builtin.service) PARTIAL: register_not_converted
+  - id: "svc-postgresql"
+    type: service
+    with:
+      name: "postgresql"
+      state: "running"
+  # [10] 02-partial.yml:52 task "Notify a handler that is not converted" (copy) PARTIAL: notify_dropped
+  - id: "file-etc-db-extra-conf"
+    type: file
+    with:
+      path: "/etc/db-extra.conf"
+      content: "x = 1\n"
+      mode: "0644"
+  # [11] 02-partial.yml:58 task "INI backup" (ini_file) PARTIAL: backup_not_converted (Ansible keeps a timestamped copy beside the file when it changes; Sinter's recipe backup.paths copies into its own store before every apply, so it is not added)
+  - id: "ini-etc-db-ini"
+    type: ini_file
+    with:
+      path: "/etc/db.ini"
+      create: true
+      create_sections: true
+      settings:
+        - { section: "server", key: "port", value: "5432" }
+  # [12] 02-partial.yml:66 handler "run migration" (ansible.builtin.command) UNCONVERTED: handler_module_unsupported

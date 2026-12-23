@@ -124,6 +124,10 @@ pub struct FrozenResource {
     /// model is frozen). Bound per resource by a local approval
     /// (`inputs_digest`) and checked on approval paths (design §11.7).
     pub fact_refs: crate::facts::FactRefs,
+    /// `accept_risk` as declared (v1.22.0, DESIGN §1.6), copied to every
+    /// loop item. Empty when absent; bound into the declared part of the
+    /// applied body only when present.
+    pub accept_risk: BTreeSet<crate::allowance::RiskRule>,
 }
 
 impl FrozenResource {
@@ -209,10 +213,6 @@ pub struct Model {
     /// The Resource Plugins the entry recipe enables, verified (DESIGN §38).
     /// `None` when it enables none: then no plugin type exists.
     pub plugins: Option<std::sync::Arc<crate::plugin::PluginSet>>,
-    /// `allow_writable_parents` of the entry recipe (DESIGN §63): directories
-    /// other accounts can write to in which this recipe, and only this one,
-    /// may publish or remove whole files. Never merged across recipes.
-    pub writable_parents: Vec<String>,
     /// The variables and environment files consulted for this execution,
     /// lowest precedence first, with the SHA-256 of the bytes read (v1.18.0
     /// LOW-3 stage 1). Empty without any file. Bound, as digests only, by a
@@ -246,6 +246,8 @@ pub struct RawResource {
     /// Set by Core only, when the resource was expanded from a format-2
     /// plugin resource (plugin-platform §6.1.1).
     pub plugin_origin: Option<crate::plugin::expand::PluginOrigin>,
+    /// See [`FrozenResource::accept_risk`] (v1.22.0).
+    pub accept_risk: BTreeSet<crate::allowance::RiskRule>,
 }
 
 impl Model {
@@ -281,7 +283,6 @@ impl Model {
             targets,
             warnings: Vec::new(),
             plugins: None,
-            writable_parents: Vec::new(),
             var_files: Vec::new(),
             probes: Vec::new(),
         }
@@ -416,7 +417,6 @@ fn prepare_in_budget(
         entry: None,
         targets: None,
         recipe_env: None,
-        writable_parents: Vec::new(),
         probe_decls: Vec::new(),
         refs,
         plugin_ctx: plugin_ctx.clone(),
@@ -986,8 +986,6 @@ struct LoadState {
     targets: Option<TargetSelector>,
     /// Recipe-wide default `env` of the entry recipe (DESIGN §27.1).
     recipe_env: Option<Value>,
-    /// `allow_writable_parents` of the entry recipe (DESIGN §63).
-    writable_parents: Vec<String>,
     /// `probes` of the entry recipe (v1.18.0 F3), resolved when frozen.
     probe_decls: Vec<crate::probes::ProbeDecl>,
     /// How strictly secret references are checked (strict unless listing).
@@ -1097,6 +1095,8 @@ struct Declaration {
     /// `resources.<id>` read by `when` and the `with` values (v1.18.0 W1).
     resource_refs: BTreeSet<String>,
     sensitive: bool,
+    /// `accept_risk` as declared (v1.22.0).
+    accept_risk: BTreeSet<crate::allowance::RiskRule>,
 }
 
 impl LoadState {
@@ -1113,7 +1113,6 @@ impl LoadState {
             self.entry = Some(canon.clone());
             self.targets = doc.targets.clone();
             self.recipe_env = doc.env.clone();
-            self.writable_parents = doc.writable_parents.clone();
             self.probe_decls = doc.probes.clone();
             // Only a recipe that enables plugins reads the plugin root.
             if !doc.plugins.is_empty() {
@@ -1130,14 +1129,6 @@ impl LoadState {
             // fragment pulled in by `include` (no implicit merging).
             return Err(SinterError::schema(format!(
                 "{}: targets may only be declared in the top-level recipe, not in an included file",
-                canon.display()
-            )));
-        } else if !doc.writable_parents.is_empty() {
-            // Which directories others can write to a run may publish in is
-            // decided by the recipe that is run, never by a fragment.
-            return Err(SinterError::schema(format!(
-                "{}: allow_writable_parents may only be declared in the top-level recipe, not in \
-                 an included file",
                 canon.display()
             )));
         } else if !doc.probes.is_empty() {
@@ -1238,7 +1229,7 @@ fn secret_writes_of(
             // does not track; when one is secret, its files are unresolved
             // (fail closed, audit A-04).
             "hostname" | "locale" | "timezone" | "tuned" | "crypto_policy" | "nm_connection"
-            | "dnf_module"
+            | "dnf_module" | "selinux_boolean"
                 if secret =>
             {
                 push(&mut out, None)
@@ -1511,6 +1502,7 @@ fn expand_resource(canon: &Path, decl: &ResourceDecl, state: &mut LoadState) -> 
                 loop_item: None,
                 register_refs: register_refs.clone(),
                 plugin_origin: None,
+                accept_risk: decl.accept_risk.clone(),
             });
             state.declarations.push(Declaration {
                 id: decl.id.clone(),
@@ -1522,6 +1514,7 @@ fn expand_resource(canon: &Path, decl: &ResourceDecl, state: &mut LoadState) -> 
                 register_refs,
                 resource_refs,
                 sensitive: decl.sensitive,
+                accept_risk: decl.accept_risk.clone(),
             });
         }
         Some(items) => {
@@ -1546,6 +1539,7 @@ fn expand_resource(canon: &Path, decl: &ResourceDecl, state: &mut LoadState) -> 
                     loop_item: Some(item.clone()),
                     register_refs: register_refs.clone(),
                     plugin_origin: None,
+                    accept_risk: decl.accept_risk.clone(),
                 });
             }
             state.declarations.push(Declaration {
@@ -1558,7 +1552,126 @@ fn expand_resource(canon: &Path, decl: &ResourceDecl, state: &mut LoadState) -> 
                 register_refs,
                 resource_refs,
                 sensitive: decl.sensitive,
+                accept_risk: decl.accept_risk.clone(),
             });
+        }
+    }
+    Ok(())
+}
+
+/// The unit systemctl acts on for a name: a name without a unit type
+/// suffix means `<name>.service` (`nginx` and `nginx.service` are one
+/// unit).
+pub(crate) fn canonical_unit(name: &str) -> String {
+    const UNIT_TYPES: &[&str] = &[
+        "service",
+        "socket",
+        "target",
+        "device",
+        "mount",
+        "automount",
+        "swap",
+        "timer",
+        "path",
+        "slice",
+        "scope",
+    ];
+    match name.rsplit_once('.') {
+        Some((stem, suffix)) if !stem.is_empty() && UNIT_TYPES.contains(&suffix) => {
+            name.to_string()
+        }
+        _ => format!("{}.service", name),
+    }
+}
+
+/// v1.22.0 P2A-05: the persistent mask of a unit, the link `systemctl mask`
+/// creates (to `/dev/null`) and `systemctl unmask` removes.
+pub(crate) fn mask_link_path(unit: &str) -> String {
+    format!("/etc/systemd/system/{}", unit)
+}
+
+/// v1.22.0 P2A-05: a canonical unit name that can be masked: one file name
+/// of systemd's unit name alphabet (`[A-Za-z0-9:_.@\-]`), at most 255
+/// bytes, not starting with `.` or `-`, so the mask link is always a direct
+/// entry of `/etc/systemd/system` and the name can never be read as an
+/// option.
+pub(crate) fn valid_mask_unit(unit: &str) -> bool {
+    let b = unit.as_bytes();
+    !b.is_empty()
+        && b.len() <= 255
+        && b[0] != b'.'
+        && b[0] != b'-'
+        && b.iter().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, b':' | b'_' | b'.' | b'@' | b'\\' | b'-')
+        })
+}
+
+/// v1.22.0 P2A-05: the OpenSSH server units of the supported families
+/// (`sshd` on the EL family, `ssh` on Ubuntu; service, socket, and the
+/// per-connection templates). `masked: true` on one of them is refused at
+/// load: it would stop remote management at the next restart or boot.
+pub(crate) fn is_ssh_unit(unit: &str) -> bool {
+    let (stem, suffix) = unit.rsplit_once('.').unwrap_or((unit, ""));
+    let stem = stem.split_once('@').map(|(s, _)| s).unwrap_or(stem);
+    matches!(stem, "ssh" | "sshd") && matches!(suffix, "service" | "socket")
+}
+
+/// The shape of a `service` `with` map (load time, both the declaration
+/// check and the freeze): at least one of `state`, `enabled` and `masked`;
+/// `state` running or stopped; `enabled` a boolean (or an interpolation);
+/// `masked` (v1.22.0 P2A-05) the literal `true` or `false`. `masked: true`
+/// with a literal `state: running` or `enabled: true` is a contradiction (a
+/// masked unit cannot be started or enabled); interpolated values are held
+/// to the same rule when they are evaluated.
+fn check_service_with(with: &BTreeMap<String, Value>, ctx: &str) -> Result<()> {
+    let state = with.get("state");
+    let enabled = with.get("enabled");
+    let masked = with.get("masked");
+    if state.is_none() && enabled.is_none() && masked.is_none() {
+        return Err(SinterError::schema(format!(
+            "{}: service requires at least one of state, enabled or masked",
+            ctx
+        )));
+    }
+    if state.is_some() {
+        validate_desired_enum(
+            with,
+            "state",
+            &["running", "stopped"],
+            ctx,
+            "service state must be running or stopped",
+        )?;
+    }
+    if let Some(e) = enabled {
+        if e.as_bool().is_none()
+            && !matches!(e, Value::Str(s) if crate::expressions::has_interpolation(s))
+        {
+            return Err(SinterError::schema(format!(
+                "{}: service enabled must be a boolean",
+                ctx
+            )));
+        }
+    }
+    if let Some(m) = masked {
+        let Value::Bool(m) = m else {
+            return Err(SinterError::schema(format!(
+                "{}: service masked must be the literal true or false",
+                ctx
+            )));
+        };
+        if *m {
+            if matches!(state, Some(Value::Str(s)) if s == "running") {
+                return Err(SinterError::schema(format!(
+                    "{}: service masked: true cannot be combined with state: running (a masked unit cannot be started; use state: stopped or leave state out)",
+                    ctx
+                )));
+            }
+            if matches!(enabled, Some(Value::Bool(true))) {
+                return Err(SinterError::schema(format!(
+                    "{}: service masked: true cannot be combined with enabled: true (a masked unit cannot be enabled; use enabled: false or leave enabled out)",
+                    ctx
+                )));
+            }
         }
     }
     Ok(())
@@ -1597,30 +1710,6 @@ fn check_expanded_collisions(frozen: &[FrozenResource]) -> Result<()> {
                 .map(|n| ("service", canonical_unit(&n)))
                 .collect(),
             _ => Vec::new(),
-        }
-    }
-    /// The unit systemctl acts on for a name: a name without a unit type
-    /// suffix means `<name>.service` (`nginx` and `nginx.service` are one
-    /// unit).
-    fn canonical_unit(name: &str) -> String {
-        const UNIT_TYPES: &[&str] = &[
-            "service",
-            "socket",
-            "target",
-            "device",
-            "mount",
-            "automount",
-            "swap",
-            "timer",
-            "path",
-            "slice",
-            "scope",
-        ];
-        match name.rsplit_once('.') {
-            Some((stem, suffix)) if !stem.is_empty() && UNIT_TYPES.contains(&suffix) => {
-                name.to_string()
-            }
-            _ => format!("{}.service", name),
         }
     }
     for (i, a) in frozen.iter().enumerate() {
@@ -1703,6 +1792,7 @@ fn expand_plugin_resource(
                 loop_item: loop_item.clone(),
                 register_refs: BTreeSet::new(),
                 plugin_origin: Some(part.origin.clone()),
+                accept_risk: BTreeSet::new(),
             });
             if loop_index.is_none() || *loop_index == Some(0) {
                 part_decls.push(Declaration {
@@ -1715,6 +1805,7 @@ fn expand_plugin_resource(
                     register_refs: BTreeSet::new(),
                     resource_refs: BTreeSet::new(),
                     sensitive: decl.sensitive,
+                    accept_risk: BTreeSet::new(),
                 });
             }
             previous = Some(part.id.clone());
@@ -1746,6 +1837,7 @@ fn expand_plugin_resource(
         register_refs: BTreeSet::new(),
         resource_refs: declared_resource_refs(decl.when.as_deref(), &decl.with),
         sensitive: decl.sensitive,
+        accept_risk: decl.accept_risk.clone(),
     });
     state.declarations.extend(part_decls);
     Ok(())
@@ -2229,6 +2321,7 @@ fn validate_declaration_shape_inner(
             }
             validate_package_timeout(&d.with, ctx)?;
             package_accounts(&d.with, ctx)?;
+            validate_package_install_options(&d.with, ctx)?;
             require_static_string_field(&d.with, "name", ctx, field_sensitive("name"))?;
             if let Some(Value::Str(s)) = d.with.get("name") {
                 // Literal names are validated here; interpolated names are
@@ -2250,33 +2343,7 @@ fn validate_declaration_shape_inner(
         "service" => {
             validate_with_fields(&d.with, SERVICE_FIELDS, ctx)?;
             require_static_string_field(&d.with, "name", ctx, field_sensitive("name"))?;
-            let state = d.with.get("state");
-            let enabled = d.with.get("enabled");
-            if state.is_none() && enabled.is_none() {
-                return Err(SinterError::schema(format!(
-                    "{}: service requires at least one of state or enabled",
-                    ctx
-                )));
-            }
-            if state.is_some() {
-                validate_desired_enum(
-                    &d.with,
-                    "state",
-                    &["running", "stopped"],
-                    ctx,
-                    "service state must be running or stopped",
-                )?;
-            }
-            if let Some(e) = enabled {
-                if e.as_bool().is_none()
-                    && !matches!(e, Value::Str(s) if crate::expressions::has_interpolation(s))
-                {
-                    return Err(SinterError::schema(format!(
-                        "{}: service enabled must be a boolean",
-                        ctx
-                    )));
-                }
-            }
+            check_service_with(&d.with, ctx)?;
         }
         "nm_connection" => {
             validate_with_fields(&d.with, crate::nm::NM_FIELDS, ctx)?;
@@ -2290,6 +2357,12 @@ fn validate_declaration_shape_inner(
             require_static_string_field(&d.with, "name", ctx, field_sensitive("name"))?;
             require_optional_static_string(&d.with, "file", ctx, field_sensitive("file"))?;
             crate::dnf_repository::RepoSpec::check(&d.with, ctx, true)?;
+            crate::dnf_repository::check_trust_declaration(
+                &d.with,
+                ctx,
+                d.accept_risk
+                    .contains(&crate::allowance::RiskRule::PackageTrust),
+            )?;
         }
         "dnf_module" => {
             validate_with_fields(&d.with, crate::dnfmod::FIELDS, ctx)?;
@@ -2303,8 +2376,15 @@ fn validate_declaration_shape_inner(
             require_optional_static_string(&d.with, "stream", ctx, field_sensitive("stream"))?;
         }
         "crypto_policy" => {
+            crate::cryptopol::PolicySpec::check_removed_fields(&d.with, ctx)?;
             validate_with_fields(&d.with, crate::cryptopol::FIELDS, ctx)?;
-            crate::cryptopol::PolicySpec::check_literals(&d.with, ctx, field_sensitive("policy"))?;
+            crate::cryptopol::PolicySpec::check_literals(
+                &d.with,
+                ctx,
+                field_sensitive("policy"),
+                d.accept_risk
+                    .contains(&crate::allowance::RiskRule::CryptoPolicyWeaker),
+            )?;
             require_static_string_field(&d.with, "policy", ctx, field_sensitive("policy"))?;
         }
         "tuned" => {
@@ -2315,6 +2395,15 @@ fn validate_declaration_shape_inner(
         "hostname" => {
             validate_with_fields(&d.with, crate::hostname::FIELDS, ctx)?;
             crate::hostname::check_literals(&d.with, ctx, field_sensitive("name"))?;
+            require_static_string_field(&d.with, "name", ctx, field_sensitive("name"))?;
+        }
+        "selinux_boolean" => {
+            validate_with_fields(&d.with, crate::selinux_boolean::FIELDS, ctx)?;
+            crate::selinux_boolean::SeboolSpec::check_literals(
+                &d.with,
+                ctx,
+                field_sensitive("name"),
+            )?;
             require_static_string_field(&d.with, "name", ctx, field_sensitive("name"))?;
         }
         "timezone" => {
@@ -3338,6 +3427,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 register_refs: BTreeSet::new(),
                 plugin_origin: r.plugin_origin.clone(),
                 fact_refs: Default::default(),
+                accept_risk: r.accept_risk.clone(),
             };
 
             let resource_ctx = r.id.clone();
@@ -3626,6 +3716,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                         }
                         validate_package_timeout(&r.with, &resource_ctx)?;
                         package_accounts(&r.with, &resource_ctx)?;
+                        validate_package_install_options(&r.with, &resource_ctx)?;
                         Ok(())
                     })?;
                     let name_sensitive = field_sensitive("name");
@@ -3678,35 +3769,61 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                     })?;
                     fr.service_name = name;
                     staged(&mut stage, Stage::ValueFree, || {
-                        let state = r.with.get("state");
-                        let enabled = r.with.get("enabled");
-                        if state.is_none() && enabled.is_none() {
-                            return Err(SinterError::schema(format!(
-                                "{}: service requires at least one of state or enabled",
-                                resource_ctx
-                            )));
-                        }
-                        if state.is_some() {
-                            validate_desired_enum(
-                                &r.with,
-                                "state",
-                                &["running", "stopped"],
-                                &resource_ctx,
-                                "service state must be running or stopped",
-                            )?;
-                        }
-                        if let Some(e) = enabled {
-                            if e.as_bool().is_none()
-                                && !matches!(e, Value::Str(s) if crate::expressions::has_interpolation(s))
-                            {
+                        check_service_with(&r.with, &resource_ctx)
+                    })?;
+                    // v1.22.0 P2A-05: a declared `masked` owns the mask link
+                    // `/etc/systemd/system/<unit>` (a `link` or `file` of the
+                    // same path is a load-time conflict), and the unit must
+                    // be a plain unit file name. Masking an SSH unit is
+                    // refused: it would cut the management connection at
+                    // the next restart or boot.
+                    if r.with.contains_key("masked") {
+                        if let Some(n) = &fr.service_name {
+                            let unit = canonical_unit(n);
+                            let redact = field_sensitive("name");
+                            let shown = if redact {
+                                "(value redacted)".to_string()
+                            } else {
+                                format!("{:?}", n)
+                            };
+                            if !valid_mask_unit(&unit) {
+                                stage = Stage::ValueFree;
                                 return Err(SinterError::schema(format!(
-                                    "{}: service enabled must be a boolean",
-                                    resource_ctx
+                                    "{}: service name {} cannot be masked: masked needs a plain unit file name ([A-Za-z0-9:_.@\\-], at most 255 bytes, not starting with . or -)",
+                                    resource_ctx, shown
                                 )));
                             }
+                            if matches!(r.with.get("masked"), Some(Value::Bool(true)))
+                                && is_ssh_unit(&unit)
+                            {
+                                stage = Stage::ValueFree;
+                                return Err(SinterError::schema(format!(
+                                    "{}: masking the SSH unit {} is refused: it would stop remote management at the next restart or boot (mask it at the console if that is intended)",
+                                    resource_ctx, shown
+                                )));
+                            }
+                            let paths = [mask_link_path(&unit)];
+                            if let Some((peer, message)) = owned::claim(
+                                &mut path_owner,
+                                &merge_owners,
+                                &paths,
+                                &r.id,
+                                "service masked",
+                            ) {
+                                if !ownership_may_depend_on_values(&tol, &peer_refs, "path", &peer)
+                                    && !ownership_may_depend_on_values(
+                                        &tol, &peer_refs, "name", &peer,
+                                    )
+                                {
+                                    stage = Stage::Ownership {
+                                        field: "path",
+                                        peer,
+                                    };
+                                    return Err(SinterError::schema(message));
+                                }
+                            }
                         }
-                        Ok(())
-                    })?;
+                    }
                 }
                 "file_merge" => file_merge::freeze_fields(
                     r,
@@ -3904,14 +4021,20 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 }
                 "crypto_policy" => {
                     let redact = field_sensitive("policy");
-                    let allow_weaker = staged(&mut stage, Stage::ValueFree, || {
+                    // v1.22.0: the declaration decides at load; the run flag
+                    // is decided at plan and apply.
+                    let allow_weaker = r
+                        .accept_risk
+                        .contains(&crate::allowance::RiskRule::CryptoPolicyWeaker);
+                    staged(&mut stage, Stage::ValueFree, || {
+                        crate::cryptopol::PolicySpec::check_removed_fields(&r.with, &resource_ctx)?;
                         validate_with_fields(&r.with, crate::cryptopol::FIELDS, &resource_ctx)?;
                         crate::cryptopol::PolicySpec::check_literals(
                             &r.with,
                             &resource_ctx,
                             redact,
-                        )?;
-                        crate::cryptopol::PolicySpec::literal_allow_weaker(&r.with, &resource_ctx)
+                            allow_weaker,
+                        )
                     })?;
                     // `policy` is static: resolved here and held to the
                     // rules against silent weakening before any target is
@@ -3921,9 +4044,13 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                             static_string(&r.with, "policy", &scope, &resource_ctx, true, redact)?;
                         let mut resolved = BTreeMap::new();
                         resolved.insert("policy".to_string(), Value::Str(policy));
-                        resolved.insert("allow_weaker".to_string(), Value::Bool(allow_weaker));
-                        crate::cryptopol::PolicySpec::from_values(&resolved, &resource_ctx, redact)
-                            .map(|_| ())
+                        crate::cryptopol::PolicySpec::from_values(
+                            &resolved,
+                            &resource_ctx,
+                            redact,
+                            allow_weaker,
+                        )
+                        .map(|_| ())
                     })?;
                     // One system-wide policy: one resource per recipe.
                     if let Some(owner) = account_name_owner
@@ -3996,6 +4123,59 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                             "conflicting ownership of the host name by resources {} and {} (a recipe may hold one hostname)",
                             owner, r.id
                         )));
+                    }
+                }
+                "selinux_boolean" => {
+                    let redact = field_sensitive("name");
+                    staged(&mut stage, Stage::ValueFree, || {
+                        validate_with_fields(
+                            &r.with,
+                            crate::selinux_boolean::FIELDS,
+                            &resource_ctx,
+                        )?;
+                        crate::selinux_boolean::SeboolSpec::check_literals(
+                            &r.with,
+                            &resource_ctx,
+                            redact,
+                        )
+                    })?;
+                    // `name` is static: resolved here and held to the name
+                    // grammar before any target is reached.
+                    let name = staged_field(&mut stage, &tol, "name", || {
+                        let name =
+                            static_string(&r.with, "name", &scope, &resource_ctx, true, redact)?;
+                        let mut resolved = r.with.clone();
+                        resolved.insert("name".to_string(), Value::Str(name.clone()));
+                        crate::selinux_boolean::SeboolSpec::from_values(
+                            &resolved,
+                            &resource_ctx,
+                            redact,
+                        )?;
+                        Ok(name)
+                    })?;
+                    if let Some(name) = name {
+                        // One resource per boolean.
+                        if let Some(owner) = account_name_owner
+                            .insert(("selinux_boolean".to_string(), name.clone()), r.id.clone())
+                        {
+                            if !ownership_may_depend_on_values(&tol, &peer_refs, "name", &owner) {
+                                stage = Stage::Ownership {
+                                    field: "name",
+                                    peer: owner.clone(),
+                                };
+                                return Err(SinterError::schema(if redact {
+                                    format!(
+                                        "conflicting ownership of an SELinux boolean by resources {} and {}",
+                                        owner, r.id
+                                    )
+                                } else {
+                                    format!(
+                                        "conflicting ownership of SELinux boolean {} by resources {} and {}",
+                                        name, owner, r.id
+                                    )
+                                }));
+                            }
+                        }
                     }
                 }
                 "timezone" => {
@@ -4921,14 +5101,21 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
     // `{{ ... }}` inside one is not evaluated and would be rendered literally.
     let mut warnings = loop_notes;
     warnings.extend(deferred);
-    // DESIGN §63.2: every listed directory is named once per load.
-    for d in &state.writable_parents {
-        warnings.push(format!(
-            "allow_writable_parents lists {}: Sinter publishes and removes whole files in it \
-             although other accounts can write to it; those accounts can still replace or \
-             remove what Sinter wrote there",
-            d
-        ));
+    // DESIGN §63.2 (v1.22.0: per resource): every resource that may publish
+    // in a directory others can write to is named once per load.
+    for r in &state.resources {
+        if r.accept_risk
+            .contains(&crate::allowance::RiskRule::WritableParent)
+            && r.loop_index.unwrap_or(0) == 0
+        {
+            let base = r.id.split('[').next().unwrap_or(&r.id);
+            warnings.push(format!(
+                "{} declares accept_risk writable-parent: with --accept-risk writable-parent, \
+                 Sinter publishes and removes whole files directly in a directory other accounts \
+                 can write to; those accounts can still replace or remove what Sinter wrote there",
+                base
+            ));
+        }
     }
     // v1.18.0 MIG-BACKUP-SAFETY (supersedes the MIG-E4 warning, design
     // §11.6): the files the resources write as secrets. A declared backup
@@ -5026,7 +5213,6 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
         targets: state.targets,
         warnings,
         plugins: state.plugins,
-        writable_parents: state.writable_parents,
         var_files: Vec::new(),
         probes: probe_specs,
     })
@@ -5651,7 +5837,7 @@ pub(crate) fn package_accounts(
                 }
                 _ => {
                     return Err(SinterError::schema(format!(
-                        "{}: creates_accounts.{} must list literal account names ([A-Za-z_][A-Za-z0-9_-]*, at most 32 bytes)",
+                        "{}: creates_accounts.{} must list literal account names ([A-Za-z_][A-Za-z0-9_.-]*, at most 32 bytes)",
                         ctx, key
                     )))
                 }
@@ -6026,7 +6212,75 @@ pub const PACKAGE_FIELDS: &[&str] = &[
     "env",
     "creates_accounts",
     "timeout_seconds",
+    // v1.22.0 P2A-01 (design `package-install-weak-deps.md`): DNF only.
+    // (string literals, not the constants: docs-site check-webmcp reads them)
+    "install_weak_deps",
+    // v1.22.0 P2A-07 (Owner decision OD-W1): APT only.
+    "install_recommends",
 ];
+
+/// `install_weak_deps` of a `package` (v1.22.0 P2A-01): a literal boolean,
+/// the DNF `install_weak_deps` setting of this resource's install
+/// transaction. DNF targets only.
+pub const PACKAGE_INSTALL_WEAK_DEPS: &str = "install_weak_deps";
+/// `install_recommends` of a `package` (v1.22.0 P2A-07, OD-W1): a literal
+/// boolean, APT's `APT::Install-Recommends` for this resource's install.
+/// APT targets only. Never mapped onto `install_weak_deps` or back.
+pub const PACKAGE_INSTALL_RECOMMENDS: &str = "install_recommends";
+
+/// Validate a package's optional `install_weak_deps` / `install_recommends`
+/// (v1.22.0 P2A-01, P2A-07): each a literal YAML boolean, so the value that
+/// runs is the value written (a string such as `"false"`, a number, `null`
+/// or an expression is refused); not both on one resource (one is a DNF and
+/// the other an APT option, so no target could take both); and never with a
+/// literal `state: absent` (removal never asks the resolver). A `state`
+/// written as an expression is checked again when the resource runs.
+pub(crate) fn validate_package_install_options(
+    with: &BTreeMap<String, Value>,
+    ctx: &str,
+) -> Result<()> {
+    for key in [PACKAGE_INSTALL_WEAK_DEPS, PACKAGE_INSTALL_RECOMMENDS] {
+        match with.get(key) {
+            None | Some(Value::Bool(_)) => {}
+            Some(_) => {
+                return Err(SinterError::schema(format!(
+                    "{}: {} must be the literal true or false",
+                    ctx, key
+                )))
+            }
+        }
+    }
+    if with.contains_key(PACKAGE_INSTALL_WEAK_DEPS) && with.contains_key(PACKAGE_INSTALL_RECOMMENDS)
+    {
+        return Err(SinterError::schema(format!(
+            "{}: install_weak_deps (DNF) and install_recommends (APT) cannot both be set on one resource; \
+             use one resource per OS family (for example with when: on facts.os.family)",
+            ctx
+        )));
+    }
+    if matches!(with.get("state"), Some(Value::Str(s)) if s == "absent") {
+        if let Some(key) = [PACKAGE_INSTALL_WEAK_DEPS, PACKAGE_INSTALL_RECOMMENDS]
+            .into_iter()
+            .find(|k| with.contains_key(*k))
+        {
+            return Err(SinterError::schema(format!(
+                "{}: {} only affects an install and cannot be used with state: absent",
+                ctx, key
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The recipe's literal value of `install_weak_deps` or
+/// `install_recommends` (validated at load; anything but a boolean reads as
+/// not given here and is refused again by the run).
+pub(crate) fn package_install_option(with: &BTreeMap<String, Value>, key: &str) -> Option<bool> {
+    match with.get(key) {
+        Some(Value::Bool(b)) => Some(*b),
+        _ => None,
+    }
+}
 /// Seconds a package mutation (the install or removal command itself) may
 /// run when the recipe gives no `timeout_seconds`, and the ceiling of that
 /// field. The default is the value every release before v1.17.0 used.
@@ -6063,7 +6317,11 @@ fn package_timeout_from(with: &BTreeMap<String, Value>) -> std::result::Result<u
 pub(crate) fn package_timeout_secs(res: &FrozenResource) -> Result<u64> {
     package_timeout_from(&res.with).map_err(|_| package_timeout_error(&res.id))
 }
-pub const SERVICE_FIELDS: &[&str] = &["name", "state", "enabled"];
+pub const SERVICE_FIELDS: &[&str] = &[
+    "name", "state", "enabled",
+    // v1.22.0 P2A-05: literal boolean; `systemctl mask` / `unmask`.
+    "masked",
+];
 pub const SYSTEMD_TIMER_FIELDS: &[&str] = &[
     "name",
     "unit",
@@ -6088,6 +6346,8 @@ pub const USER_FIELDS: &[&str] = &[
     "groups_absent",
     "shell",
     "home",
+    // v1.22.0 P2A-04: the GECOS field (`useradd -c` / `usermod -c`).
+    "comment",
     "create_home",
     "system",
     "password_hash",
@@ -7225,6 +7485,7 @@ mod vars_tests {
             loop_item: None,
             register_refs: BTreeSet::new(),
             plugin_origin: None,
+            accept_risk: BTreeSet::new(),
         };
         let o = ov(&[("root", s(CANARY))], "hosts.web01");
         let refs = override_refs(&r.with, &o);

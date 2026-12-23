@@ -30,7 +30,8 @@ available**.
 
 Anyone can write, sign and distribute a plugin without a change to Sinter.
 A package is a directory, `.tar` or `.tar.gz` with a manifest
-(`sinter-plugin.toml`), one catalog and one plugin file (format 1 only), and an
+(`sinter-plugin.toml`), one catalog and one plugin file (file format 1; packages
+for external HTTPS APIs are described below), and an
 SSH signature (`ssh-keygen -Y sign -n sinter-plugin@v1`, Ed25519 or ECDSA).
 
 ```sh
@@ -48,7 +49,17 @@ shows who published the files, not that they are safe. `--unsigned` with
 `--dev-plugins` is for development with disposable targets; it is not an OS
 sandbox. MCP and the tunnel offer no plugin. Author guide and sample in the
 Sinter repository: `docs/design/v1.19.0/third-party-plugin-guide.en.md`,
-`examples/third-party-plugin/`.
+`examples/third-party-plugin/`; a starter to copy and change:
+`examples/plugin-starter/` (`rename.sh` gives it another id or version, `check.sh`
+checks it without a server, `package.sh` packages and signs it).
+
+External HTTPS APIs (v1.22.0+): a package with `compat.plugin_format = 2` and
+`transport = "https"` describes requests to a web API. Sinter checks,
+describes, installs and verifies it. **No operation of it can run**: a recipe that
+names it is refused, nothing is sent, no credential is read. Do not present it as a
+way to manage a service. Its `read` entries are the author's declaration, not a
+proof. `aws` and `cloudflare` are reserved ids. Sample:
+`examples/plugin-starter-api/`.
 
 ## Layers
 
@@ -78,7 +89,7 @@ Sinter repository: `docs/design/v1.19.0/third-party-plugin-guide.en.md`,
   `timeout_secs`, `slots`, `exit` (code -> state) and, observe only,
   `stdout_map`.
 - Plugin, file format 1: `id`, `version`, `catalog = { id, version }`, `[[type]]` with
-  `name`, `fields` (`ident`, `port_spec`, `port_single`, `enum`), `precheck`,
+  `name`, `fields` (`ident`, `port_spec`, `port_single`, `enum`, `ifname`, `cidr`, `ifaddr`), `precheck`,
   optional `deny`, and `[[type.facet]]` with `name`, `observe`, `want`,
   `ensure`. A plugin file has no key for a program, argv, environment, working
   directory or standard input. Files must not contain secrets.
@@ -107,7 +118,7 @@ Sinter repository: `docs/design/v1.19.0/third-party-plugin-guide.en.md`,
   `ok`.
 - An observe operation whose literals look like a change is refused (a
   supplementary lint, not the safety argument).
-- `deny` rules (at most 8 per type) only refuse; for example removing the
+- `deny` rules (at most 16 per type) only refuse; for example removing the
   `ssh` service or `22/tcp`. They do not cover every lockout path.
 - Sinter cannot prove that an operation classed `observe` is read-only on the
   host; that rests on the catalog review and the owner's attestation.
@@ -205,8 +216,9 @@ not implemented in this Sinter:
 - Plugins for Samba, MariaDB, Squid and Caddy, and the generic Core editors
   (`config.ini`, `config.directive`, `config.block`).
 - A typed SQL channel.
-- A public plugin registry, downloading plugins, file format 2 for third-party
-  plugins, and `sinter plugin test`.
+- A public plugin registry, downloading plugins, the nginx/apache kind of file
+  format 2 (`config`, `expand`) for third-party plugins, and `sinter plugin test`.
+- Running the operations of an external HTTPS API plugin.
 - Exposing plugin types through MCP or the tunnel.
 
 Do not describe any of these as usable. If a product is not covered by a

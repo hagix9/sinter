@@ -3,8 +3,8 @@ title: service
 description: systemd サービスの起動状態と有効化を管理する。
 ---
 
-**目的:** systemd ユニットが `running`/`stopped` および/または
-`enabled`/`disabled` であることを保証する。
+**目的:** systemd ユニットが `running`/`stopped`、`enabled`/`disabled`、
+マスク/マスク解除のいずれか（または複数）であることを保証する。
 
 ## 書式
 
@@ -24,8 +24,53 @@ description: systemd サービスの起動状態と有効化を管理する。
 | `name` | はい | string | — | systemd ユニット名。 |
 | `state` | いいえ | string | — | `running` または `stopped`。 |
 | `enabled` | いいえ | boolean | — | `true`/`false`。 |
+| `masked` | いいえ | boolean | —（管理しない） | `true` はユニットをマスクし（`systemctl mask`）、`false` はマスクを解除します（`systemctl unmask`）。リテラルの `true` または `false` に限ります。未指定ならマスクは管理しません。 |
 
-`state` と `enabled` の少なくとも一方が必須です。
+`state`、`enabled`、`masked` の少なくとも 1 つが必須です。
+
+`masked: true` は `state: running` や `enabled: true` と組み合わせられません
+（読み込み時エラー。読み込み時に値が分かる変数経由の場合も同じです）。
+SSH ユニット（`ssh`/`sshd` の `.service` または `.socket`、テンプレートを
+含む）のマスクは、レシピが自分の接続を切らないよう読み込み時に拒否します。
+`masked: false` は許可します。ユニット名は単純なユニットファイル名
+（英数字と `:_.@-`、先頭が `.` や `-` でない）でなければなりません。
+
+## マスク
+
+- 管理するのは永続的なマスク、つまり `systemctl mask` が作るシンボリック
+  リンク `/etc/systemd/system/<unit>` → `/dev/null` だけです。サフィックスの
+  ないユニット名は `<name>.service` を意味します。service リソースがこの
+  パスを所有するため、同じパスへの `file`、`template`、`link` リソースは
+  読み込み時エラー（"conflicting ownership"）になります。
+- **`masked: true` の順序:** `stop`（`state: stopped` で必要なとき）、
+  `disable`（`enabled: false` で必要なとき）、最後に `mask`。`masked: true`
+  だけでは実行中のユニットを停止しません。マスクは以後の起動を防ぐだけ
+  なので、停止も必要なら `state: stopped` を宣言してください。
+- **`masked: false` の順序:** 最初に `unmask`、続いて（マネージャ同期を
+  含む）新しい観測を行い、その新しい状態で通常の enable/start を判断します。
+  `unmask` 後もマスクされたままのユニット、または `enabled` を宣言して
+  いるのに `static` だったユニットは verification failed で失敗します
+  （unmask は変更として残ります）。
+- **実ファイルは置き換えません。** `/etc/systemd/system/<unit>` が存在し、
+  `/dev/null` へのリンクでない場合（ローカルのユニットファイル、
+  ディレクトリ、エイリアスのリンク）、`systemctl mask` はそれを置き換え
+  られず、Sinter も削除しません。`plan` はプランエラーで止まり、`apply` は
+  何も変更せずにリソースを失敗にします。
+- **他の場所のマスクは解除しません。** ユニットはマスクされているが
+  `/etc/systemd/system` のリンクがない場合（`/usr/lib/systemd/system` の
+  ベンダーマスク、空のユニットファイル）、`systemctl unmask` では解除
+  できないため、`masked: false` も同様に拒否します。
+- **ランタイムマスクは拒否します。** ランタイムだけのマスク
+  （`UnitFileState=masked-runtime`、`/run/systemd` のリンク）は、どちらの
+  値でも拒否します。`systemctl unmask --runtime` で外すか、`masked` を
+  外してください。
+- `systemctl mask`/`unmask` は `enable`/`disable` と同じく systemctl 自身の
+  暗黙の reload をそのまま使います。
+- `masked` がなければ何も変わりません。マスクリンクは調べず、プランの
+  表示、承認ダイジェスト、audit の項目は従来と同じです。
+- **operate トンネル / MCP:** `masked` を宣言した service（値はどちらでも）は
+  `high` に分類され、ターゲットの `services` 許可リスト（ユニット名の完全
+  一致）の対象のままです。既存の拒否は緩めません。
 
 ## 期待される動作
 
@@ -162,6 +207,13 @@ drop-in、`system.conf`）には、「manager consistency not verified…」と�
 （集約結果は `indeterminate`）となり、`no_drift` になることはありません。
 `link` リソースには audit でマネージャの観点は付きません。
 
+`masked` を宣言すると、プランの差分では active と enabled の値の後に
+` masked=<true|false>` が表示されます。マスクされたユニットに
+`masked: false` を宣言すると、注記 "the unit is unmasked first; …"
+が付きます。`audit` は `masked` を宣言したときだけ `masked` の項目を報告
+します。観測した `UnitFileState`（`masked` かどうか）が宣言と異なるとき、
+およびランタイムだけのマスク（`masked-runtime`）のときは常にドリフトです。
+
 ## 冪等性
 
 完全に冪等です — すでに目的の状態にあるユニットは再起動も再有効化も
@@ -177,8 +229,10 @@ drop-in、`system.conf`）には、「manager consistency not verified…」と�
   1 回目は成功しますが、再度 apply すると失敗します
   （「service unit … was not found」）。ユニットを廃止したら `service`
   リソースを外し、`state: absent` の `file` リソースを残してください。
-- `masked` ユニットに `running` を要求 → 失敗。`static` ユニットに
-  `enabled` → 失敗。
+- `masked` ユニットに `running` を要求 → 失敗（`masked: false` を宣言して
+  いれば先にマスクを解除します）。`static` ユニットに `enabled` → 失敗。
+- `systemctl mask` または `unmask` が非ゼロで終了 → 失敗。その前に実行した
+  stop や disable は変更として残ります（ロールバックはしません）。
 - 観測の失敗は失敗/indeterminate として報告され、変更として報告
   されることはありません。
 - `daemon-reload` が非ゼロで終了 → 失敗（`apply_failed`）。依存する

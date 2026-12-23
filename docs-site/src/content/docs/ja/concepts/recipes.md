@@ -20,10 +20,13 @@ description: レシピの構造 — version、vars、includes、resources、hand
 | `backup` | map | apply が何かを変更する前にターゲット上でコピーするパス（v1.1.0 から）。 |
 | `env` | map | `package` と `command` リソースの既定の環境変数。 |
 | `plugins` | list | レシピで有効にする [Resource Plugins](/ja/reference/resource-plugins/)（v1.9.0 から。トップレベルのレシピのみ）。 |
-| `allow_writable_parents` | list | 他のアカウントが書き込めるディレクトリのうち、このレシピがファイル全体を配置してよいもの（トップレベルのレシピのみ）。 |
 
 これ以外のトップレベルフィールドは許可されません。各フィールドの詳細は
-[レシピフォーマット](/ja/reference/recipe-format/)を参照してください。
+[レシピフォーマット](/ja/reference/recipe-format/)を参照してください。（以前のバージョンの
+トップレベル `allow_writable_parents` は、v1.22.0 でリソース単位の
+[`accept_risk`](/ja/reference/recipe-format/#accept_riskv1220-から) に置き換わりました。
+リソースはいくつかの安全規則について管理者許可を宣言でき、その許可は実行が
+`--accept-risk` も渡したときだけ効きます。）
 
 ## 変数
 

@@ -119,6 +119,116 @@ impl ConditionResult {
     }
 }
 
+/// Where the effective install-resolution value of a package came from
+/// (v1.22.0 P2A-01, P2A-07).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallOptionSource {
+    /// `--install-weak-deps` of `plan` / `apply`.
+    CommandLine,
+    /// The resource's own `install_weak_deps` / `install_recommends`.
+    Recipe,
+}
+
+impl InstallOptionSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            InstallOptionSource::CommandLine => "command_line",
+            InstallOptionSource::Recipe => "recipe",
+        }
+    }
+}
+
+/// What an install-resolution option did for one package resource of this
+/// run (v1.22.0 P2A-01, P2A-07).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallOptionStatus {
+    /// An install is planned (plan) or ran (apply) with the effective value.
+    Applies,
+    /// Nothing to install: the package is installed already, or the resource
+    /// removes it. Nothing is ever removed because of the option.
+    NothingToInstall,
+    /// `--install-weak-deps` on an APT target: not applied (APT has
+    /// `install_recommends` instead; the two are never mapped).
+    NotAppliedAptTarget,
+    /// `--install-weak-deps` and a package a plugin type installs: not
+    /// applied (plugin types have their own validated argv).
+    NotAppliedPluginType,
+}
+
+impl InstallOptionStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            InstallOptionStatus::Applies => "applies",
+            InstallOptionStatus::NothingToInstall => "nothing_to_install",
+            InstallOptionStatus::NotAppliedAptTarget => "not_applied_apt_target",
+            InstallOptionStatus::NotAppliedPluginType => "not_applied_plugin_type",
+        }
+    }
+
+    /// Whether the value reached the package manager of this resource (or
+    /// would have, had there been something to install).
+    pub fn applied(self) -> bool {
+        matches!(
+            self,
+            InstallOptionStatus::Applies | InstallOptionStatus::NothingToInstall
+        )
+    }
+}
+
+/// One install-resolution option of one package resource (v1.22.0
+/// P2A-01, P2A-07): the effective value (`None` when it is not applied), its
+/// source, the recipe's own value when it has one, and what it did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InstallOptionUse {
+    pub effective: Option<bool>,
+    pub source: InstallOptionSource,
+    pub recipe: Option<bool>,
+    pub status: InstallOptionStatus,
+}
+
+impl InstallOptionUse {
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut v = serde_json::json!({
+            "effective": self.effective,
+            "source": self.source.label(),
+            "status": self.status.label(),
+        });
+        if let Some(r) = self.recipe {
+            v["recipe"] = serde_json::json!(r);
+        }
+        v
+    }
+}
+
+/// The install-resolution options of one package resource of a run
+/// (v1.22.0 P2A-01, P2A-07). Recorded only for a resource that has one (a
+/// recipe value, or `--install-weak-deps`), so every other result keeps its
+/// shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PackageInstallOptions {
+    pub install_weak_deps: Option<InstallOptionUse>,
+    pub install_recommends: Option<InstallOptionUse>,
+}
+
+impl PackageInstallOptions {
+    pub fn is_empty(&self) -> bool {
+        self.install_weak_deps.is_none() && self.install_recommends.is_none()
+    }
+
+    /// Once observation decided whether an install happens: an applied
+    /// option of a resource that installs nothing has no effect.
+    pub fn settle(&mut self, installs: bool) {
+        for u in [&mut self.install_weak_deps, &mut self.install_recommends]
+            .into_iter()
+            .flatten()
+        {
+            if u.status == InstallOptionStatus::Applies && !installs {
+                u.status = InstallOptionStatus::NothingToInstall;
+            }
+        }
+    }
+}
+
 /// The record of one evaluated `when` (v1.18.0 W1): the result, a reason
 /// code for `unknown` and `error` (never a value), and the names the
 /// condition reads. `sensitive`: the names are withheld.

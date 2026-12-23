@@ -186,6 +186,11 @@ enum Command {
     /// as plan would select them for a recipe without `targets`. Nothing is
     /// contacted, `ssh -G` is not run and no variables file is read.
     Inventory(InventoryArgs),
+    /// Convert another tool's configuration into a candidate recipe
+    /// (offline). `ansible` converts an Ansible playbook; nothing is
+    /// contacted, run or evaluated, and what cannot be converted with the
+    /// same meaning is listed in a report, never dropped silently.
+    Convert(sinter::convert::ConvertArgs),
 }
 
 #[derive(Args, Debug)]
@@ -468,6 +473,11 @@ enum PluginCommand {
     /// with --dev-plugins. github: sources and URLs are refused: download
     /// the file yourself (offline install).
     ///
+    /// A package for an external HTTPS API (plugin format 2) is checked and
+    /// stored the same way, but this Sinter cannot run it: nothing is
+    /// attested, --allow-mutate is refused, and a recipe that enables it is
+    /// refused before any contact.
+    ///
     /// The confirmation attests that the catalog's observe operations are
     /// read-only (and approves a third-party catalog); mutate operations are
     /// allowed only by --allow-mutate / --allow-mutate-for (by default none:
@@ -519,7 +529,10 @@ struct PluginDescribeArgs {
     /// The first-party plugin, as ID@VERSION (see `sinter plugin list`), or
     /// a local third-party package (a directory, .tar or .tar.gz file): its
     /// manifest, digests, operations and types, before it is installed
-    /// (nothing is written, the signature is not checked here).
+    /// (nothing is written, the signature is not checked here). For an
+    /// external HTTPS API package (plugin format 2): hosts, requests and
+    /// every problem found; no host is contacted. Exit 2 when install would
+    /// refuse its content.
     #[arg(value_name = "ID@VERSION|PACKAGE")]
     plugin: String,
     /// Only this resource type of the plugin.
@@ -1442,6 +1455,15 @@ struct ExecOpts {
     /// (no project file, environment variable or recipe can).
     #[arg(long)]
     dev_plugins: bool,
+    /// plan and apply only: install every built-in `package` resource of the
+    /// run that installs on a DNF target with (true) or without (false) its
+    /// weak dependencies (DNF install_weak_deps), over the recipe's own
+    /// install_weak_deps. Not applied on APT targets (use the recipe's
+    /// install_recommends there) or to packages of plugin types; plan says per
+    /// host which resources take it. Nothing already installed is removed.
+    /// Bound into an approval. validate, audit and vars explain refuse it.
+    #[arg(long, value_name = "true|false", value_parser = ["true", "false"])]
+    install_weak_deps: Option<String>,
 }
 
 /// What a run took from its project file (DESIGN §40), and what its static checks
@@ -1486,6 +1508,24 @@ struct Resolved {
 }
 
 impl ExecOpts {
+    /// `--install-weak-deps` (v1.22.0 P2A-01): `None` when not given. clap
+    /// accepts only `true` and `false`.
+    fn install_weak_deps(&self) -> Option<bool> {
+        self.install_weak_deps.as_deref().map(|v| v == "true")
+    }
+
+    /// OD-W2: `--install-weak-deps` is refused, never ignored, by a command
+    /// that installs nothing (exit 2).
+    fn refuse_install_weak_deps(&self, command: &str) -> Result<(), SinterError> {
+        if self.install_weak_deps.is_some() {
+            return Err(SinterError::schema(format!(
+                "--install-weak-deps is for plan and apply; {} installs nothing, so it is refused rather than ignored",
+                command
+            )));
+        }
+        Ok(())
+    }
+
     fn backup_store(&self) -> Option<String> {
         self.resolved.backup_dir.clone()
     }
@@ -2489,6 +2529,20 @@ struct TargetArgs {
     /// the loopback interface (DESIGN §43.3). Only `loopback` exists.
     #[arg(long, value_parser = ["loopback"])]
     management_path: Option<String>,
+    /// plan and apply only: enable the administrator allowance RULE for this
+    /// run (repeatable): package-trust, crypto-policy-weaker or
+    /// writable-parent. It takes effect only for resources that declare it
+    /// (`accept_risk: [RULE]`); plan lists every allowance used. Never a
+    /// project default or an environment variable.
+    #[arg(long = "accept-risk", value_name = "RULE")]
+    accept_risk: Vec<String>,
+    /// apply only: stop before the backup and the first change (exit 3) when
+    /// a program this run needs is missing on a target (/usr/bin/getfattr,
+    /// package attr) and no earlier package resource is sure to install it.
+    /// With several executions every host is checked before any is changed.
+    /// Sinter never installs it on its own.
+    #[arg(long)]
+    require_target_tools: bool,
     /// The approvals of this run, per host, once checked and spent.
     #[arg(skip)]
     risk_run: std::cell::OnceCell<std::collections::BTreeMap<String, serde_json::Value>>,
@@ -2553,6 +2607,7 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<u8, SinterError> {
     match cli.command {
         Command::Validate(a) => {
+            a.exec.refuse_install_weak_deps("validate")?;
             let (recipe, selector, mut exec) = apply_project(
                 None,
                 &a.recipe,
@@ -2580,6 +2635,7 @@ fn run(cli: Cli) -> Result<u8, SinterError> {
         Command::Vars(VarsArgs {
             command: VarsCommand::Explain(a),
         }) => {
+            a.exec.refuse_install_weak_deps("vars explain")?;
             let (recipe, selector, mut exec) = apply_project(
                 None,
                 &a.recipe,
@@ -2607,6 +2663,11 @@ fn run(cli: Cli) -> Result<u8, SinterError> {
         Command::Runs(a) => runs_command(a),
         Command::Discover(a) => discover_command(a),
         Command::Snapshot(a) => sinter::snapshot_cli::run(a, &mut std::io::stdout().lock()),
+        Command::Convert(a) => sinter::convert::run(
+            a,
+            &mut std::io::stdout().lock(),
+            &mut std::io::stderr().lock(),
+        ),
         Command::Inventory(InventoryArgs {
             command: InventoryCommand::List(a),
         }) => inventory_list(&a, &mut std::io::stdout().lock()),
@@ -4729,6 +4790,13 @@ fn consumer_factory_for(mode: ProgressMode) -> ConsumerFactory {
 fn run_phase(phase: Phase, a: &TargetArgs) -> Result<u8, SinterError> {
     // An invalid --format is refused before the project file is read.
     parse_format(&a.format)?;
+    if phase == Phase::Audit {
+        a.exec.refuse_install_weak_deps("audit")?;
+    }
+    // v1.22.0 (DESIGN §1.6): --accept-risk is for plan and apply, with known
+    // rule ids only; checked before anything is read or contacted.
+    accept_risk_flags(phase, a)?;
+    require_target_tools_flag(phase, a)?;
     let (recipe, selector, mut exec) = apply_project(
         Some(phase),
         &a.recipe,
@@ -4754,6 +4822,8 @@ fn run_phase(phase: Phase, a: &TargetArgs) -> Result<u8, SinterError> {
         approval_request: a.approval_request.clone(),
         approvals: a.approvals.clone(),
         management_path: a.management_path.clone(),
+        accept_risk: a.accept_risk.clone(),
+        require_target_tools: a.require_target_tools,
         risk_run: Default::default(),
     };
     print_resolved(
@@ -6332,6 +6402,15 @@ fn run_executions(
         plan.skipped_secrets.as_ref(),
     )?;
     risk_gate(phase, a, &gate_models)?;
+    if phase == Phase::Apply && a.require_target_tools {
+        let checks: Vec<(usize, Target, Model)> = plan
+            .executions
+            .iter()
+            .zip(&gate_models)
+            .map(|(ex, (_, m))| (ex.unit, ex.target.clone(), m.clone()))
+            .collect();
+        target_tools_gate(a, units, &checks)?;
+    }
     let run_id = sinter::backup::new_run_id();
     let mut results: Vec<ExecResult> = Vec::new();
     let mut stopped_by: Option<String> = None;
@@ -6653,10 +6732,13 @@ fn execute(
             // part of the content compared below (early stop).
             let engine = engine
                 .with_observation_batching(false)
+                .with_install_weak_deps(a.exec.install_weak_deps())
+                .with_plan_package_simulation(true)
                 .with_secrets(sinter::secret_source::process_secrets())
                 .with_approval_binding(sinter::approved_plan::Binding::Keyed(
                     zeroize::Zeroizing::new(key.clone()),
                 ))
+                .with_accept_risk(accept_risk_flags(phase, a)?)
                 .with_risk(risk_ctx(None));
             let log = engine.risk_log();
             let mut report = engine.run()?;
@@ -6752,6 +6834,15 @@ fn execute(
         }
     }
     let mut engine = built?.with_secrets(sinter::secret_source::process_secrets());
+    // v1.22.0 P2A-01: plan and apply only (audit refused it earlier).
+    if phase != Phase::Audit {
+        engine = engine.with_install_weak_deps(a.exec.install_weak_deps());
+    }
+    // v1.22.0 Phase 2-D: the terminal CLI's plan may run the read-only APT
+    // install simulation (MCP, the tunnel and the operate runner do not).
+    if phase == Phase::Plan {
+        engine = engine.with_plan_package_simulation(true);
+    }
     if let Some(id) = backup_run_id {
         engine = engine.with_backup_run_id(id.to_string());
     }
@@ -6768,6 +6859,25 @@ fn execute(
     }
     if phase != Phase::Audit {
         engine = engine.with_risk(risk_ctx(approval.clone()));
+        // v1.22.0 (DESIGN §1.6): the only place a run's allowances are set.
+        engine = engine.with_accept_risk(accept_risk_flags(phase, a)?);
+    }
+    // v1.22.0 P2D-F04.
+    if phase == Phase::Apply {
+        engine = engine.with_require_target_tools(a.require_target_tools);
+    }
+    // v1.22.0 P2C-F01: a program some resources need is missing on the
+    // target. Said once on stderr before the run reaches its first resource
+    // (a plan that stops at the refusal prints no report; an apply has not
+    // changed anything yet). A report repeats it at its top, and in JSON as
+    // `target_notices`.
+    // P2D-F04: audit says it too, in its own words.
+    let notices = match phase {
+        Phase::Audit => engine.audit_target_notices(),
+        _ => engine.target_notices().to_vec(),
+    };
+    for n in notices {
+        eprintln!("sinter: note: {}", sanitize_line(&n.text()));
     }
     let log = engine.risk_log();
     let outcome = match phase {
@@ -7158,6 +7268,13 @@ fn approve_command(a: ApproveArgs) -> Result<u8, SinterError> {
                 n,
                 sanitize_line(vars["digest"].as_str().unwrap_or("?"))
             ),
+        }
+        // v1.22.0 P2A-01: the command-line `--install-weak-deps` of the
+        // planned run, only when it was given (its value is bound).
+        if let Some(v) = content["install_weak_deps"]["command_line"].as_bool() {
+            println!(
+                "install weak deps: --install-weak-deps={v} (command line; DNF package installs only)"
+            );
         }
         if let Some(rs) = content["resources"].as_array() {
             for r in rs {
@@ -7709,6 +7826,84 @@ fn backup_secret_gate(
     Ok(())
 }
 
+/// v1.22.0 (DESIGN §1.6): the rules `--accept-risk` enables for this run.
+/// A usage error (exit 2) for audit and for an unknown rule id.
+fn accept_risk_flags(
+    phase: Phase,
+    a: &TargetArgs,
+) -> Result<std::collections::BTreeSet<sinter::allowance::RiskRule>, SinterError> {
+    if phase == Phase::Audit && !a.accept_risk.is_empty() {
+        return Err(SinterError::schema(
+            "--accept-risk is for plan and apply; audit only observes and never needs an \
+             allowance",
+        ));
+    }
+    sinter::allowance::parse_flags(&a.accept_risk)
+}
+
+/// v1.22.0 P2D-F04: `--require-target-tools` is for apply (exit 2 elsewhere).
+fn require_target_tools_flag(phase: Phase, a: &TargetArgs) -> Result<(), SinterError> {
+    if a.require_target_tools && phase != Phase::Apply {
+        return Err(SinterError::schema(
+            "--require-target-tools is for apply; plan and audit change nothing and say in a note \
+             which program is missing on the target",
+        ));
+    }
+    Ok(())
+}
+
+/// `--require-target-tools` of an apply with several executions: every host
+/// is checked (read-only) before any of them is changed, so the run stops
+/// before its first change and not only before that of the execution that
+/// needs the program. An earlier recipe that is sure to install the package
+/// on a host counts for the later recipes on that host. A host that cannot
+/// be checked stops the run too. Each execution checks its own host again.
+fn target_tools_gate(
+    a: &TargetArgs,
+    units: &[RecipeUnit],
+    executions: &[(usize, Target, Model)],
+) -> Result<(), SinterError> {
+    let mut refusals = Vec::new();
+    // Per host: whether it has nothing more to check.
+    let mut settled: BTreeMap<String, bool> = BTreeMap::new();
+    for (unit, target, model) in executions {
+        if settled.get(&target.name).copied().unwrap_or(false) {
+            continue;
+        }
+        let what = format!("{} @ {}", units[*unit].label, target.name);
+        let opts = RunOptions {
+            mode: Mode::Plan,
+            sudo: a.exec.sudo,
+            target: target.spec.clone(),
+            verbose: false,
+            fault: None,
+            fake_target: test_fake_target(),
+        };
+        let mut engine = Engine::new(model.clone(), opts).map_err(|e| SinterError {
+            message: format!(
+                "--require-target-tools: [{}] the target could not be checked, so nothing was \
+                 changed on any host: {}",
+                what, e.message
+            ),
+            ..e
+        })?;
+        let r = engine.required_tools(false)?;
+        // Once the program is there, or is sure to be installed by this
+        // recipe, the later recipes on this host have it.
+        settled.insert(target.name.clone(), engine.has_target_tools() || r.installs);
+        if let Some(why) = r.refusal {
+            refusals.push(format!("[{}] {}", what, why));
+        }
+    }
+    if refusals.is_empty() {
+        return Ok(());
+    }
+    Err(SinterError::connect(format!(
+        "{}; no host was changed",
+        refusals.join("; ")
+    )))
+}
+
 /// Connection-risk control before any contact (DESIGN §43.2, §43.4): the
 /// static gate for every execution, and, for apply, the approvals: each
 /// checked (with the variables they bind), then all spent. Audit is not
@@ -7998,6 +8193,7 @@ mod tests {
                 .collect();
             let summary = AuditSummary::from_results(&resources);
             let outcome = Outcome::Audit(AuditReport {
+                target_notices: Vec::new(),
                 resources,
                 summary,
                 commands: vec![],
@@ -9011,6 +9207,215 @@ mod tests {
             .unwrap(),
             8
         );
+    }
+
+    // ---- v1.22.0 P2D-F04: --require-target-tools --------------------------
+
+    const TT_ATTR: &str = "version: 1\nresources:\n  - id: tools\n    type: package\n    with: { name: attr, state: present }\n";
+    const TT_FILE: &str = "version: 1\nresources:\n  - id: f\n    type: file\n    with: { path: /etc/perf/a, content: x }\n";
+
+    fn no_getfattr() -> FakeTarget {
+        let mut t = base();
+        t.executables.remove("/usr/bin/getfattr");
+        t
+    }
+
+    /// The exit code, the results and how many scripted targets were left.
+    fn tt_apply(
+        argv: &[&str],
+        targets: Vec<FakeTarget>,
+    ) -> (Result<u8, SinterError>, Vec<ResultRow>, usize) {
+        RUN_RESULTS.with(|r| r.borrow_mut().clear());
+        FAKE_TARGETS.with(|f| *f.borrow_mut() = targets.into());
+        let a = target_args(Phase::Apply, argv);
+        let w = wiring(ProgressMode::Disabled);
+        let format = parse_format(&a.format).unwrap();
+        let r = run_phase_with(Phase::Apply, &a, format, &w.opts);
+        let left = FAKE_TARGETS.with(|f| f.borrow_mut().drain(..).count());
+        (r, RUN_RESULTS.with(|r| r.borrow_mut().split_off(0)), left)
+    }
+
+    #[test]
+    fn require_target_tools_stops_a_single_target_with_exit_3() {
+        let dir = fixture();
+        let r = write(&dir, "r.yaml", TT_FILE);
+        let (e, rows, _) = tt_apply(&[&r, "--require-target-tools"], vec![no_getfattr()]);
+        let e = e.expect_err("stopped");
+        assert_eq!(e.kind.exit_code(), 3);
+        assert!(
+            e.message.starts_with("--require-target-tools: ")
+                && e.message.contains("nothing was changed"),
+            "{}",
+            e.message
+        );
+        assert!(rows.is_empty());
+        // Without the flag: the resource is refused at apply (exit 5).
+        let (code, _, _) = tt_apply(&[&r], vec![no_getfattr()]);
+        assert_eq!(code.map_err(|e| e.message), Ok(5));
+        // With the program there the flag changes nothing.
+        let (code, _, _) = tt_apply(&[&r, "--require-target-tools"], vec![base()]);
+        assert_eq!(code.map_err(|e| e.message), Ok(0));
+    }
+
+    /// Every host is checked before any is changed: the first host is fine
+    /// and still gets nothing when the second lacks the program.
+    #[test]
+    fn require_target_tools_checks_every_host_before_the_first_change() {
+        let dir = fixture();
+        let r = write(
+            &dir,
+            "r.yaml",
+            &TT_FILE.replace("resources:", "targets:\n  groups: [web]\nresources:"),
+        );
+        let inv = limit_inventory(&dir);
+        let argv = [
+            r.as_str(),
+            "--hosts",
+            &inv,
+            "--no-ssh-config",
+            "--require-target-tools",
+        ];
+        let (e, rows, left) = tt_apply(&argv, vec![base(), no_getfattr(), base(), no_getfattr()]);
+        let e = e.expect_err("stopped");
+        assert_eq!(e.kind.exit_code(), 3);
+        assert!(e.message.contains("web02"), "{}", e.message);
+        assert!(!e.message.contains("web01"), "{}", e.message);
+        assert!(
+            e.message.ends_with("; no host was changed"),
+            "{}",
+            e.message
+        );
+        assert!(rows.is_empty(), "{rows:?}");
+        assert_eq!(left, 2, "no execution started");
+        // Both fine: checked, then run.
+        let (code, rows, left) = tt_apply(&argv, vec![base(), base(), base(), base()]);
+        assert_eq!(code.map_err(|e| e.message), Ok(0));
+        assert_eq!((rows.len(), left), (2, 0));
+    }
+
+    /// A bundle whose first recipe installs the package on the host: the
+    /// flag accepts it, and the second recipe finds the program.
+    #[test]
+    fn require_target_tools_counts_an_earlier_recipe_of_the_bundle() {
+        let dir = fixture();
+        write(&dir, "base.yaml", TT_ATTR);
+        write(&dir, "app.yaml", TT_FILE);
+        let good = write(
+            &dir,
+            "g.yaml",
+            "version: 1\nrecipes: [base.yaml, app.yaml]\n",
+        );
+        let bad = write(
+            &dir,
+            "b.yaml",
+            "version: 1\nrecipes: [app.yaml, base.yaml]\n",
+        );
+        // One connection to check, then one per recipe.
+        let (code, rows, left) = tt_apply(
+            &[&good, "--require-target-tools"],
+            vec![no_getfattr(), no_getfattr(), base()],
+        );
+        assert_eq!(code.map_err(|e| e.message), Ok(0));
+        assert_eq!((rows.len(), left), (2, 0));
+        let (e, rows, _) = tt_apply(
+            &[&bad, "--require-target-tools"],
+            vec![no_getfattr(), no_getfattr(), no_getfattr(), no_getfattr()],
+        );
+        assert_eq!(e.expect_err("stopped").kind.exit_code(), 3);
+        assert!(rows.is_empty());
+    }
+
+    /// v1.22.0 Phase 3-A: with `--approval` every approval of the run is
+    /// spent before a target is looked at, so a stop for a missing program
+    /// uses them all up although nothing was changed. One target: the
+    /// read-only re-plan of the approval finds it first (exit 4). Several
+    /// executions: the flag does (exit 3).
+    #[test]
+    fn require_target_tools_stops_after_the_approvals_are_spent() {
+        let fx = ApprovalFx::new();
+        let r = fx.write("r.yaml", TT_FILE);
+        let (id, _) = fx.plan_and_approve(&[&r]);
+        assert_eq!(fx.state_of(&id), "unused");
+        let argv = [r.as_str(), "--approval", &id, "--require-target-tools"];
+        let run = fx.run_on(Phase::Apply, &argv, vec![no_getfattr(), no_getfattr()]);
+        let e = run.result.expect_err("stopped");
+        assert_eq!(e.kind.exit_code(), 4, "{}", e.message);
+        assert!(
+            e.message.contains("the target has no /usr/bin/getfattr"),
+            "{}",
+            e.message
+        );
+        assert_eq!(e.mutation, sinter::error::MutationState::None);
+        assert_eq!(run.untouched_targets, 1, "no apply was started");
+        assert_eq!(fx.state_of(&id), "used");
+        // The program is there now: the spent approval still does not apply.
+        let again = fx.run_on(Phase::Apply, &argv, vec![base(), base()]);
+        let e = again.result.expect_err("spent");
+        assert_eq!(e.kind.exit_code(), 2, "{}", e.message);
+        assert_eq!(again.untouched_targets, 2, "{}", e.message);
+        // A new plan and approval do.
+        let (id, _) = fx.plan_and_approve(&[&r]);
+        let argv = [r.as_str(), "--approval", &id, "--require-target-tools"];
+        let run = fx.run_on(Phase::Apply, &argv, vec![base(), base()]);
+        assert_eq!(run.result.map_err(|e| e.message), Ok(0));
+
+        // Two hosts: only web02 lacks the program, both approvals are spent.
+        let r = fx.write(
+            "g.yaml",
+            &TT_FILE.replace("resources:", "targets:\n  groups: [web]\nresources:"),
+        );
+        let inv = limit_inventory(&fx.dir);
+        let reqs = fx.state.path().join("two");
+        let reqs_s = reqs.display().to_string();
+        let hosts = [r.as_str(), "--hosts", &inv, "--no-ssh-config"];
+        let mut plan = hosts.to_vec();
+        plan.extend_from_slice(&["--approval-request", &reqs_s]);
+        let run = fx.run(Phase::Plan, &plan, 2);
+        assert_eq!(run.result.map_err(|e| e.message), Ok(0));
+        let ids: Vec<String> = ["web01", "web02"]
+            .iter()
+            .map(|h| {
+                let p = reqs.join(format!("{h}.request.json"));
+                let rec = fx.store().approve(&p, 600, "test", |_| Ok(true)).unwrap();
+                rec["approval_id"].as_str().unwrap().to_string()
+            })
+            .collect();
+        let mut apply = hosts.to_vec();
+        apply.extend_from_slice(&["--require-target-tools"]);
+        for id in &ids {
+            apply.extend_from_slice(&["--approval", id]);
+        }
+        let run = fx.run_on(
+            Phase::Apply,
+            &apply,
+            vec![base(), no_getfattr(), base(), no_getfattr()],
+        );
+        let e = run.result.expect_err("stopped");
+        assert_eq!(e.kind.exit_code(), 3, "{}", e.message);
+        assert!(e.message.contains("--require-target-tools: "));
+        assert!(e.message.ends_with("no host was changed"), "{}", e.message);
+        assert_eq!(run.untouched_targets, 2, "no execution started");
+        for id in &ids {
+            assert_eq!(fx.state_of(id), "used");
+        }
+    }
+
+    /// A plan of the bundle defers the second recipe's file.
+    #[test]
+    fn a_bundle_plan_defers_what_follows_the_recipe_that_installs_attr() {
+        let dir = fixture();
+        write(&dir, "base.yaml", TT_ATTR);
+        write(&dir, "app.yaml", TT_FILE);
+        let b = write(
+            &dir,
+            "g.yaml",
+            "version: 1\nrecipes: [base.yaml, app.yaml]\n",
+        );
+        let (code, rows) = drive_results(Phase::Plan, &[&b], vec![no_getfattr(), no_getfattr()]);
+        assert_eq!(code.map_err(|e| e.message), Ok(0));
+        let f = rows.iter().find(|r| r.0.ends_with(":f")).unwrap();
+        assert!(f.1, "{f:?}");
+        assert!(f.2.contains("package resource tools (recipe "), "{f:?}");
     }
 
     #[test]
@@ -13416,6 +13821,118 @@ resources:
         let run = fx.run(Phase::Apply, &[&r, "--approval", &id], 2);
         assert_eq!(run.result.as_ref().map_err(|e| e.message.clone()), Ok(&0));
         assert_eq!(fx.state_of(&id), "used");
+    }
+
+    /// v1.22.0 P2A-01, OD-W2/OD-W4: `--install-weak-deps` takes exactly
+    /// `true` or `false` (`=value` or a separate word), on plan and apply;
+    /// validate, audit and vars explain refuse it explicitly (exit 2) before
+    /// reading anything, never ignore it.
+    #[test]
+    fn p2a01_install_weak_deps_is_for_plan_and_apply_only() {
+        for phase in [Phase::Plan, Phase::Apply] {
+            for (argv, want) in [
+                (vec!["r.yaml", "--install-weak-deps=false"], Some(false)),
+                (vec!["r.yaml", "--install-weak-deps", "true"], Some(true)),
+                (vec!["r.yaml"], None),
+            ] {
+                assert_eq!(target_args(phase, &argv).exec.install_weak_deps(), want);
+            }
+            for bad in ["yes", "no", "1", "0", "True", "FALSE", ""] {
+                let flag = format!("--install-weak-deps={bad}");
+                assert!(
+                    Cli::try_parse_from(["sinter", phase.name(), "r.yaml", flag.as_str()]).is_err(),
+                    "{bad}"
+                );
+            }
+        }
+        for argv in [
+            vec![
+                "sinter",
+                "validate",
+                "missing.yaml",
+                "--install-weak-deps=false",
+            ],
+            vec![
+                "sinter",
+                "audit",
+                "missing.yaml",
+                "--install-weak-deps",
+                "true",
+            ],
+            vec![
+                "sinter",
+                "vars",
+                "explain",
+                "missing.yaml",
+                "--install-weak-deps=true",
+            ],
+        ] {
+            let e = run(Cli::try_parse_from(argv.clone()).unwrap()).expect_err("refused");
+            assert_eq!(e.kind, ErrorKind::Schema, "{argv:?}");
+            assert_eq!(e.kind.exit_code(), 2);
+            assert!(
+                e.message
+                    .contains("--install-weak-deps is for plan and apply")
+                    && e.message.contains("refused rather than ignored"),
+                "{argv:?}: {}",
+                e.message
+            );
+            // Refused before the recipe is read (it does not exist).
+            assert!(!e.message.contains("missing.yaml"), "{}", e.message);
+        }
+    }
+
+    /// v1.22.0 P2A-01 design §6: a plan with `--approval-request` records
+    /// `--install-weak-deps` in the request (the approver sees it); the apply
+    /// with the same value applies; with another value, or without it, its
+    /// read-only re-plan differs and it stops before any change. Applied on
+    /// an APT target too: the binding does not depend on the backend.
+    #[test]
+    fn p2a01_an_approval_binds_install_weak_deps() {
+        const R: &str = "version: 1\nresources:\n  - id: p\n    type: package\n    with: { name: nano, state: present }\n";
+        let fx = ApprovalFx::new();
+        let r = fx.write("r.yaml", R);
+        for (planned, applied) in [
+            (
+                "--install-weak-deps=false",
+                Some("--install-weak-deps=true"),
+            ),
+            ("--install-weak-deps=true", None),
+        ] {
+            let (id, req) = fx.plan_and_approve(&[&r, planned]);
+            let doc: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&req).unwrap()).unwrap();
+            assert_eq!(
+                doc["content"]["install_weak_deps"],
+                serde_json::json!({"command_line": planned.ends_with("true")}),
+                "{doc}"
+            );
+            let mut argv = vec![r.as_str(), "--approval", id.as_str()];
+            argv.extend(applied);
+            let run = fx.run(Phase::Apply, &argv, 2);
+            let e = run.result.as_ref().expect_err("another value refused");
+            assert!(
+                e.message
+                    .contains("the re-observed plan differs from the approved plan")
+                    && e.message.contains("nothing was changed"),
+                "{}",
+                e.message
+            );
+            assert_eq!(run.untouched_targets, 1, "the apply did not run");
+        }
+        // The same value: applies.
+        let (id, _) = fx.plan_and_approve(&[&r, "--install-weak-deps=false"]);
+        let run = fx.run(
+            Phase::Apply,
+            &[&r, "--approval", &id, "--install-weak-deps=false"],
+            2,
+        );
+        assert_eq!(run.result.as_ref().map_err(|e| e.message.clone()), Ok(&0));
+        assert_eq!(fx.state_of(&id), "used");
+        // Without the option, the request carries no such key (unchanged).
+        let (_, req) = fx.plan_and_approve(&[&r]);
+        let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&req).unwrap()).unwrap();
+        assert!(doc["content"].get("install_weak_deps").is_none());
     }
 
     #[test]

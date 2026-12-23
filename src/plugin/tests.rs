@@ -1052,6 +1052,12 @@ fn ancestors_must_not_be_writable_by_others_unless_sticky() {
         "{}",
         e.message
     );
+    assert!(
+        e.message
+            .contains("(or HOME) must be below directories that only you or root can change"),
+        "{}",
+        e.message
+    );
     std::fs::set_permissions(&mid, std::fs::Permissions::from_mode(0o1777)).unwrap();
     PluginRoot::open_below(&root, tmp.path()).expect("a sticky ancestor (like /tmp) is accepted");
 }

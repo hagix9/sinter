@@ -1,6 +1,6 @@
 # Sinter × hagistack (rocky10.2): ALL-IN-ONE — the controller and the compute role on one node.
 # One recipe, one resource set: the controller's components plus nova-compute.yaml, so nothing is managed twice.
-# Run: sinter apply all-in-one.yaml --host <node> --sudo
+# Run: sinter apply all-in-one.yaml --host <node> --sudo --accept-risk package-trust
 # Acceptance target of the demo: a single Rocky Linux 10.2 x86_64 node (GCE with nested virtualisation).
 version: 1
 

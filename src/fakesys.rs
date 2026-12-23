@@ -37,6 +37,9 @@ pub enum NeedOverride {
 pub struct FakeManager {
     /// Vendor preset per unit for `list-unit-files` (`disabled` when absent).
     pub presets: BTreeMap<String, String>,
+    /// v1.22.0 P2A-05: the UnitFileState a unit had before `systemctl mask`,
+    /// restored by `unmask` (`disabled` when unknown).
+    pub masked_from: BTreeMap<String, String>,
     /// Complete answer to the UnitPath query; `None` serves the default.
     pub unit_path_output: Option<Output>,
     /// Disk revision per unit (absent = no unit file on disk).
@@ -240,6 +243,7 @@ impl Default for FakeManager {
             present_after_reload: BTreeMap::new(),
             net: FakeNet::default(),
             presets: BTreeMap::new(),
+            masked_from: BTreeMap::new(),
         }
     }
 }
@@ -2004,6 +2008,9 @@ pub struct FakeAccounts {
     pub initial_shadow: String,
     /// Local users whose shadow record does not exist (`getent` exit 2).
     pub no_shadow_users: BTreeSet<String>,
+    /// v1.22.0 P2A-04: the GECOS field (`comment`) by user name; empty
+    /// when absent. Set by `useradd -c` / `usermod -c`.
+    pub gecos: BTreeMap<String, String>,
     /// Forced answer to the shadow lookup (an unreadable database, ...).
     pub forced_shadow: Option<Output>,
     /// Shadow fields 3–9 by user name, joined by `:` (v1.18.0 MIG-E3). A
@@ -2030,6 +2037,7 @@ impl Default for FakeAccounts {
         FakeAccounts {
             users: Vec::new(),
             groups: Vec::new(),
+            gecos: BTreeMap::new(),
             nss_users: Vec::new(),
             nss_groups: Vec::new(),
             running_users: BTreeSet::new(),
@@ -2066,8 +2074,11 @@ fn out(code: i32, stdout: String, stderr: String) -> Output {
     }
 }
 
-fn user_line(u: &FakeUser) -> String {
-    format!("{}:x:{}:{}::{}:{}\n", u.name, u.uid, u.gid, u.home, u.shell)
+fn user_line(u: &FakeUser, gecos: &str) -> String {
+    format!(
+        "{}:x:{}:{}:{}:{}:{}\n",
+        u.name, u.uid, u.gid, gecos, u.home, u.shell
+    )
 }
 
 fn group_line(g: &FakeGroup) -> String {
@@ -2123,6 +2134,11 @@ impl FakeAccounts {
         v
     }
 
+    /// The GECOS field of a local user (v1.22.0 P2A-04; empty by default).
+    fn gecos_of(&self, u: &FakeUser) -> &str {
+        self.gecos.get(&u.name).map(String::as_str).unwrap_or("")
+    }
+
     /// `getent [-s files] passwd|group [key]`.
     pub(crate) fn getent(
         &self,
@@ -2160,14 +2176,18 @@ impl FakeAccounts {
                     all.extend(self.nss_users.iter().cloned());
                 }
                 match key {
-                    None => out(0, all.iter().map(user_line).collect(), String::new()),
+                    None => out(
+                        0,
+                        all.iter().map(|u| user_line(u, self.gecos_of(u))).collect(),
+                        String::new(),
+                    ),
                     Some(k) => {
                         let hit = match k.parse::<u32>() {
                             Ok(id) => all.iter().find(|u| u.uid == id),
                             Err(_) => all.iter().find(|u| u.name == k),
                         };
                         match hit {
-                            Some(u) => out(0, user_line(u), String::new()),
+                            Some(u) => out(0, user_line(u, self.gecos_of(u)), String::new()),
                             None => out(2, String::new(), String::new()),
                         }
                     }
@@ -2547,6 +2567,7 @@ impl FakeAccounts {
             None::<String>,
         );
         let (mut system, mut name) = (false, None::<String>);
+        let mut comment = None::<String>;
         let mut i = 0;
         while i < args.len() {
             let a = args[i].as_str();
@@ -2562,6 +2583,7 @@ impl FakeAccounts {
                 "-G" => groups = val(&mut i),
                 "-s" => shell = val(&mut i),
                 "-d" => home = val(&mut i),
+                "-c" => comment = val(&mut i),
                 o if o.starts_with('-') => {
                     return out(2, String::new(), format!("useradd: invalid option {}", o))
                 }
@@ -2646,6 +2668,9 @@ impl FakeAccounts {
                 x.members.push(name.clone());
             }
         }
+        if let Some(c) = comment {
+            self.gecos.insert(name.clone(), c);
+        }
         self.users.push(FakeUser {
             home: home.unwrap_or_else(|| format!("/home/{}", name)),
             shell: shell.unwrap_or_else(|| "/bin/sh".into()),
@@ -2665,6 +2690,7 @@ impl FakeAccounts {
         );
         let (mut append, mut name) = (false, None::<String>);
         let mut lock = false;
+        let mut comment = None::<String>;
         let mut i = 0;
         while i < args.len() {
             let a = args[i].as_str();
@@ -2683,6 +2709,7 @@ impl FakeAccounts {
                 "-s" => shell = val(&mut i),
                 "-d" => home = val(&mut i),
                 "-G" => groups = val(&mut i),
+                "-c" => comment = val(&mut i),
                 o if o.starts_with('-') => {
                     return out(2, String::new(), format!("usermod: invalid option {}", o))
                 }
@@ -2703,7 +2730,12 @@ impl FakeAccounts {
         if lock {
             // usermod -L puts `!` in front of the password field unless it is
             // there already (shadow-utils).
-            if group.is_some() || shell.is_some() || home.is_some() || groups.is_some() {
+            if group.is_some()
+                || shell.is_some()
+                || home.is_some()
+                || groups.is_some()
+                || comment.is_some()
+            {
                 return out(
                     2,
                     String::new(),
@@ -2769,6 +2801,9 @@ impl FakeAccounts {
         }
         if let Some(h) = home {
             self.users[pos].home = h;
+        }
+        if let Some(c) = comment {
+            self.gecos.insert(name.clone(), c);
         }
         for g in &supp {
             if let Some(x) = self.groups.iter_mut().find(|x| &x.name == g) {
@@ -2847,6 +2882,7 @@ impl FakeAccounts {
             );
         }
         let gone = self.users.remove(pos);
+        self.gecos.remove(&gone.name);
         self.shadows.remove(name);
         for g in &mut self.groups {
             g.members.retain(|m| m != name);
@@ -3885,6 +3921,8 @@ const NM_SETTABLE: &[&str] = &[
     "ipv6.addresses",
     "ipv6.gateway",
     "ipv6.dns",
+    crate::nm::MTU_SETTING,
+    crate::nm::ZONE_SETTING,
 ];
 
 impl FakeNm {
@@ -3925,6 +3963,10 @@ impl FakeNm {
         }
         m.insert("ipv4.method".into(), "auto".into());
         m.insert("ipv6.method".into(), "auto".into());
+        // v1.22.0 settings, printed only when asked for (NOT VERIFIED form:
+        // `auto` for the automatic MTU, empty for no zone).
+        m.insert(crate::nm::MTU_SETTING.into(), "auto".into());
+        m.insert(crate::nm::ZONE_SETTING.into(), String::new());
         m
     }
 
@@ -4059,7 +4101,18 @@ impl FakeNm {
                 Self::out(0, body, "")
             }
             ["-t", "-e", "yes", "-f", fields, "connection", "show", "uuid", u] => {
-                if *fields != crate::nm::PROFILE_FIELDS.join(",") {
+                // The measured list, optionally followed by the v1.22.0
+                // settings in the order Sinter asks for them.
+                let base = crate::nm::PROFILE_FIELDS.join(",");
+                let Some(rest) = fields.strip_prefix(base.as_str()) else {
+                    return Self::out(2, String::new(), "Error: unmodeled field list");
+                };
+                let extra: Vec<&str> = rest.split(',').filter(|s| !s.is_empty()).collect();
+                let allowed = [crate::nm::MTU_SETTING, crate::nm::ZONE_SETTING];
+                if !(rest.is_empty() || rest.starts_with(','))
+                    || extra.iter().any(|f| !allowed.contains(f))
+                    || (extra.len() == 2 && extra[0] != allowed[0])
+                {
                     return Self::out(2, String::new(), "Error: unmodeled field list");
                 }
                 if let Some(r) = self.raw.get("profile") {
@@ -4074,7 +4127,8 @@ impl FakeNm {
                 let p = &self.profiles[i];
                 let body: String = crate::nm::PROFILE_FIELDS
                     .iter()
-                    .map(|f| format!("{}:{}\n", f, p[*f]))
+                    .chain(extra.iter())
+                    .map(|f| format!("{}:{}\n", f, p.get(*f).cloned().unwrap_or_default()))
                     .collect();
                 Self::out(0, body, "")
             }

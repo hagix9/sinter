@@ -155,14 +155,17 @@ machines against Enterprise Linux 9 and Ubuntu 24.04, not with the release artif
   its parent directory, as with manual work; `selinux_relabel` reports a difference
   from the policy default.
 - **Timeout message:** when a remote command reaches its timeout, the error reads
-  either `remote command timed out …` or `SSH operation deadline exceeded` (v1.20.0
-  behaves the same). Both end with exit 6 (indeterminate) within the time limit; do
-  not depend on the wording.
+  `remote command timed out after <N>s after dispatch`. v1.20.0 and v1.21.0 could
+  also print `SSH operation deadline exceeded` for the same timeout. Every version
+  ends with exit 6 (indeterminate) within the time limit; do not depend on the
+  wording.
 - **Encrypted collection** (`discover --secrets`) and the `password_locked` /
   `password_aging` expiry fence work on x86_64 on Rocky Linux 9 / 10,
   AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04, and from v1.21.1 on Rocky Linux 8 and
-  AlmaLinux 8 as SSH targets (8.10 measured). They are **refused on RHEL 8 / 9 / 10**,
-  which is not measured. On Ubuntu 26.04 a collection with `--sudo` is refused.
+  AlmaLinux 8 as SSH targets (8.10 measured). From v1.22.0 the expiry fence, and lock and
+  aging without a password hash, also work on RHEL 9 / 10 on x86_64 (9.9 and 10.3 measured).
+  Encrypted collection is **refused on RHEL 8 / 9 / 10** and the expiry fence on RHEL 8:
+  they are not measured there. On Ubuntu 26.04 a collection with `--sudo` is refused.
 - **Red Hat family package queries:** `package-config` and the package list of
   `discover` stay refused on every platform.
 - **nginx plugin 0.1.1** is measured on x86_64 on Rocky Linux 10 only and
@@ -177,6 +180,13 @@ machines against Enterprise Linux 9 and Ubuntu 24.04, not with the release artif
 - **ChatGPT through Secure MCP Tunnel** did not complete its formal acceptance
   test (HOLD / NOT-RUN; not a PASS; for v1.21.1 under an exception for that version only) and is not verified end to end. Treat it as
   a preview in an isolated, single-owner setup.
+- **Host lock of Tunnel apply:** the lock that keeps the runners of two stores from
+  changing one host at the same time belongs to the pinned host key. If one machine is
+  written under two names (its host name and its IP address, say) **and** a different host
+  key is pinned for each, the two are not seen as one host and can be changed at the same
+  time. Use one name per machine, or pin the same key for every name. `sinter apply` on the
+  terminal takes no host lock. Details:
+  [Tunnel apply](/en/guides/tunnel-apply/#starting-and-stopping-the-runner).
 - **Third-party plugins** rely on trusted publishers: a valid signature shows
   who published the files, not that they are safe, and `observe` is not an OS
   sandbox. NFSv4, MDM-managed and Windows ACLs are not verified.
@@ -290,20 +300,53 @@ All managed targets require:
 ### The `attr` package is a target requirement
 
 Sinter enumerates the extended attributes and POSIX ACLs of every path it
-writes (or whose parent it must trust) before touching it, so a path whose
-security metadata cannot be proved safe is refused rather than copied over.
-Enumeration uses `/usr/bin/getfattr`, provided by the `attr` package.
+writes or reads (and of the parent directories it must trust) before touching
+it, so a path whose security metadata cannot be proved safe is refused rather
+than copied over. Enumeration uses `/usr/bin/getfattr`, provided by the `attr`
+package. `/usr/bin/getfacl` (package `acl`) is optional: without it Sinter
+reads the ACLs through `getfattr`.
 
-Check `test -x /usr/bin/getfattr` on each target. If it is missing, every
-`file`, `template`, `directory`, and `link` resource fails closed with an
-error that names the missing program and how to install it:
+Minimal and cloud images often lack `attr` (the Rocky Linux 8 and Ubuntu cloud
+images did in v1.22.0 testing). Check `test -x /usr/bin/getfattr` on each
+target. Sinter looks for it when a run connects and never installs it on its own;
+a recipe can (see below).
+
+The resource types that need it are `file`, `template`, `directory`, `link`,
+`file_merge`, `ini_file`, `dnf_repository`, `dnf_module`, `systemd_timer`,
+`kernel_module`, `sysctl`, `tuned`, `locale`, `timezone`, `selinux_boolean`,
+`crypto_policy` and plugin configuration-file types, as well as `backup.paths`
+and `sinter collect`. Other types (`package`, `service`, `user`, `group`,
+`command`, `hostname`, `nm_connection`, `postgresql_role`) do not need it.
+
+When it is missing and the run has resources that need it, `sinter plan` and
+`sinter apply` print one note for the target on stderr before the run reaches
+its first resource, and a run report repeats it at its top (JSON:
+`target_notices`). `sinter audit` prints a note too, and lists those resources
+as errors; its exit codes are unchanged. For an SSH target the note says to install the package on
+the managed host, not on the controller:
 
 ```text
-cannot inspect access metadata of parent path /; refusing unsafe path;
-the target has no /usr/bin/getfattr, so access metadata cannot be inspected
-(install the 'attr' package: apt install attr on Debian/Ubuntu,
-dnf install attr on RHEL family)
+sinter: note: SSH target 192.0.2.10 (hostname web1) has no /usr/bin/getfattr (package 'attr'):
+Sinter cannot inspect access metadata (POSIX ACLs, SELinux labels, other extended attributes)
+there, so it refuses what needs it before that changes anything: 2 resource(s): app-conf,
+app-dir. Resources that do not need it run normally. Install the package on the managed host,
+not on the controller that runs sinter: apt install attr, or put a package resource that installs
+it (name: attr, state: present) before them in the recipe. Sinter never installs it on its own
 ```
+
+Each resource that needs it still fails closed, before it changes anything,
+with an error that names the missing program:
+
+```text
+app-conf: the target has no /usr/bin/getfattr, so the access metadata (POSIX ACLs, SELinux
+labels, other extended attributes) of parent path / cannot be inspected and Sinter refuses to
+read or change the path; this is a missing program on the target, not an unsafe path (install
+the 'attr' package on the managed host: apt install attr; Sinter never installs it)
+```
+
+The plan stops at the first such resource (exit 4). Apply stops at the first
+such resource like at any failure: resources before it are applied, later ones
+are not run.
 
 Install it once per target — the refusal is by design and is not bypassed:
 
@@ -312,7 +355,60 @@ sudo apt install attr          # Debian / Ubuntu
 sudo dnf install attr          # RHEL family (Rocky, etc.)
 ```
 
-Do not assume image defaults: install `attr` only if the required tool is missing.
+### Installing `attr` from the recipe
+
+A `package` resource that installs `attr` (`state: present`; on the RHEL family
+also `attr.x86_64` and the like) before the resources that need it works in one
+run:
+
+```yaml
+version: 1
+resources:
+  - id: tools
+    type: package
+    with: { name: attr, state: present }
+  - id: app-conf
+    type: file
+    with: { path: /etc/app.conf, content: "a = 1\n" }
+```
+
+Plan does not refuse the later resources then. It reports them as `unknown`,
+because it could not check them, not as changes that will succeed:
+
+```text
+parent path check deferred to apply: the target has no /usr/bin/getfattr now, and package
+resource tools is to install the 'attr' package earlier in this run; apply looks for
+/usr/bin/getfattr again after it, then checks the path in full (parent directories, ACLs,
+extended attributes, SELinux labels) and refuses it if the program is still missing or the path
+is not safe; nothing at the path was observed
+```
+
+Apply looks for the program again once that resource has succeeded and then runs
+every ordinary check on the later resources. If the program is still missing, or
+a parent directory, an ACL or a label is not safe, the resource is refused. A
+failed installation stops the run as any failure does.
+
+- Execution order counts (`depends_on` included). A `package` resource after the
+  resource that needs the program does not help it, nor does one whose condition
+  is known to be false. When the condition cannot be decided before the run, the
+  plan says "may install". A `command` that installs the package is not
+  recognised: plan refuses what comes after it.
+- If the package is installed already but the program is missing, the resource
+  changes nothing and plan refuses what comes after it. Reinstall the package on
+  the host.
+- `backup.paths` is copied before the first resource, so a recipe that declares
+  it needs the package before the run.
+- An [approved plan](/en/reference/cli/#connection-risk-approvals-approve-approvals) cannot contain a resource that is
+  `unknown`. Install the package with a recipe of its own first, then plan and
+  approve the rest.
+- For unattended runs,
+  [`sinter apply --require-target-tools`](/en/reference/cli/#require-target-tools-v1220)
+  stops before the first change when the program is missing and nothing in the
+  recipe is sure to install it in time. With `--approval`, such a stop uses the
+  approval up.
+
+Do not assume image defaults: install `attr` only if the required tool is
+missing.
 
 ## Controller
 

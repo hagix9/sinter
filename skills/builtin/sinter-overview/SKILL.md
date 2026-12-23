@@ -86,7 +86,8 @@ MCP deliberately cannot:
 - read controller files: `include:` and `source:` are refused;
 - decrypt secrets: a manifest with `{ secret: ... }` is refused;
 - load plugins: a manifest that declares `plugins` is refused;
-- use `allow_writable_parents`;
+- use `accept_risk` (an administrator allowance, v1.22.0+) or the removed
+  `allow_writable_parents`;
 - use the types `systemd_timer`, `file_merge`, `crypto_policy`, `hostname`,
   `kernel_module` or `tuned` (refused until their observations are confirmed
   read-only on real hosts; `nm_connection`, `dnf_repository`, `dnf_module`,

@@ -283,7 +283,7 @@ impl BootView {
     pub fn of(cfg: &BootConfig, name: &str) -> Self {
         let own = conf_path(name);
         let own_base = base_name(&own);
-        let slash = name.replace('.', "/");
+        let slash = slash_form(name);
         let own_at = cfg.files.iter().position(|f| f.path == own);
         let mut v = BootView::default();
         for (i, f) in cfg.files.iter().enumerate() {
@@ -339,11 +339,18 @@ pub const NOT_RUNNING_NOTE: &str = "the running value is not changed (runtime: f
 /// Carried by a result that removes the persistent file.
 pub const ABSENT_NOTE: &str = "only Sinter's file is removed; the running value is not reset (there is no previous value to restore) and keeps its current value until a reboot or another change";
 
-const NAME_RULE: &str = "[a-z0-9_]+(\\.[A-Za-z0-9_-]+)+, at most 128 bytes";
+const NAME_RULE: &str = "[a-z0-9_]+(\\.[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*)+, at most 128 bytes";
 
 /// A kernel parameter name in the dotted form:
-/// `[a-z0-9_]+(\.[A-Za-z0-9_-]+)+`, at most [`MAX_NAME`] bytes. No `/`, no
-/// `*`, no leading `-`, no empty segment.
+/// `[a-z0-9_]+(\.[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*)+`, at most [`MAX_NAME`]
+/// bytes. No `*`, no leading `-`, no empty segment. Since v1.22.0
+/// (safe-system-config-edit §2, GS-38) a `/` is accepted inside a segment
+/// after the first: it is how the dotted form spells a `.` of an interface
+/// name (`net.ipv4.conf.eth0/100.rp_filter` is
+/// `/proc/sys/net/ipv4/conf/eth0.100/rp_filter`; `sysctl` and
+/// systemd-sysctl swap `.` and `/` when the first separator is a `.`). A
+/// `/` is never first or last in a segment and never doubled, so the path
+/// component it maps to is never empty, `.` or `..`.
 pub fn valid_name(s: &str) -> bool {
     if s.is_empty() || s.len() > MAX_NAME {
         return false;
@@ -359,11 +366,12 @@ pub fn valid_name(s: &str) -> bool {
     }
     let mut more = 0;
     for seg in segments {
-        if seg.is_empty()
-            || !seg
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        {
+        if !seg.split('/').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        }) {
             return false;
         }
         more += 1;
@@ -371,9 +379,24 @@ pub fn valid_name(s: &str) -> bool {
     more >= 1
 }
 
-/// The file Sinter owns for one parameter.
+/// The slash form of a dotted name (`.` and `/` swapped), as the kernel
+/// parameter's path below `/proc/sys`.
+pub fn slash_form(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            '.' => '/',
+            '/' => '.',
+            other => other,
+        })
+        .collect()
+}
+
+/// The file Sinter owns for one parameter. A `/` of the name (never in a
+/// name before v1.22.0) is written as `@`, which no name contains, so the
+/// file name stays one path component and different names never share a
+/// file.
 pub fn conf_path(name: &str) -> String {
-    format!("{}/90-sinter-{}.conf", CONF_DIR, name)
+    format!("{}/90-sinter-{}.conf", CONF_DIR, name.replace('/', "@"))
 }
 
 /// The form values are compared in: trimmed, and every run of spaces and
@@ -546,7 +569,7 @@ impl SysctlSpec {
         Err(bad(
             ctx,
             &format!(
-                "name is not a kernel parameter name in dotted form ({}; no /, no *)",
+                "name is not a kernel parameter name in dotted form ({}; no *)",
                 NAME_RULE
             ),
         ))
@@ -678,6 +701,9 @@ mod tests {
             "net.ipv4.conf.br-lan.rp_filter",
             "kernel.core_pattern",
             "net.ipv4.conf.Eth0.rp_filter",
+            // A `.` of an interface name (v1.22.0, GS-38).
+            "net.ipv4.conf.eth0/100.rp_filter",
+            "net.ipv6.conf.bond0/10/2.forwarding",
         ] {
             assert!(valid_name(ok), "{ok}");
         }
@@ -691,7 +717,12 @@ mod tests {
             "Vm.swappiness",
             "vm/swappiness",
             "net.ipv4.conf.*.rp_filter",
-            "net.ipv4.conf.eth0/1.rp_filter",
+            "net.ipv4.conf.eth0/*.rp_filter",
+            "net.ipv4.conf./eth0.rp_filter",
+            "net.ipv4.conf.eth0/.rp_filter",
+            "net.ipv4.conf.eth0//1.rp_filter",
+            "net/ipv4.ip_forward",
+            "net.ipv4.conf.eth0/../x",
             "-vm.swappiness",
             "vm.swappiness ",
             "vm.swap piness",
@@ -702,6 +733,31 @@ mod tests {
             assert!(!valid_name(bad), "{bad:?}");
         }
         assert!(valid_name(&format!("a.{}", "b".repeat(126))));
+    }
+
+    #[test]
+    fn a_slash_name_has_its_own_file_and_slash_form() {
+        let n = "net.ipv4.conf.eth0/100.rp_filter";
+        assert_eq!(
+            conf_path(n),
+            "/etc/sysctl.d/90-sinter-net.ipv4.conf.eth0@100.rp_filter.conf"
+        );
+        assert_ne!(conf_path(n), conf_path("net.ipv4.conf.eth0.100.rp_filter"));
+        assert_eq!(slash_form(n), "net/ipv4/conf/eth0.100/rp_filter");
+        assert_eq!(dotted_key(&slash_form(n)), n);
+        // A boot file in either spelling sets the same key.
+        for line in [
+            "net.ipv4.conf.eth0/100.rp_filter = 2",
+            "net/ipv4/conf/eth0.100/rp_filter = 2",
+        ] {
+            assert_eq!(
+                parse_setting(line),
+                Ok(Some(BootSetting::Plain {
+                    key: n.to_string(),
+                    value: "2".to_string()
+                }))
+            );
+        }
     }
 
     #[test]

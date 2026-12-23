@@ -141,7 +141,24 @@ fn ubuntu2604_apt_install_keeps_the_v021_argv() {
     let p = find(&r, "p");
     assert_eq!(p.change, Change::Changed);
     assert_eq!(p.verification, Verification::Verified);
-    let apt = commands_with(&r, "/usr/bin/apt-get");
+    // v1.22.0 Phase 2-D: the read-only side-effect simulation runs right
+    // before the install; the install argv itself is unchanged.
+    let (sim, apt): (Vec<_>, Vec<_>) = commands_with(&r, "/usr/bin/apt-get")
+        .into_iter()
+        .partition(|c| c.args.iter().any(|a| a == "-s"));
+    assert_eq!(sim.len(), 1);
+    assert_eq!(
+        sim[0].args,
+        vec![
+            "-o",
+            "Dir::Cache::pkgcache=",
+            "-o",
+            "Dir::Cache::srcpkgcache=",
+            "-s",
+            "install",
+            "hello"
+        ]
+    );
     assert_eq!(apt.len(), 1);
     assert_eq!(apt[0].args, vec!["-y", "install", "hello"]);
 }

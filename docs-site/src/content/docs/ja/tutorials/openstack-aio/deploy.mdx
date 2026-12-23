@@ -97,7 +97,7 @@ ok: 172 resource(s), 12 handler(s), 40 var(s)
 ```sh title="ビルダー"
 cd ~/sinter/examples/openstack
 . ~/sinter-os.env
-sinter plan all-in-one.yaml --host "$AIO_IP" --user "$USER" --identity "$SSH_KEY" --sudo 2>&1 | tee ~/os-plan.log
+sinter plan all-in-one.yaml --host "$AIO_IP" --user "$USER" --identity "$SSH_KEY" --sudo --accept-risk package-trust 2>&1 | tee ~/os-plan.log
 grep -c '^?' ~/os-plan.log
 ```
 
@@ -121,6 +121,25 @@ plan はコマンドを実行しないため、コマンドの結果に依存す
 | `--user "$USER"` | SSH のユーザー（ビルダーと同じユーザー名） |
 | `--identity "$SSH_KEY"` | 手順 2 で作った鍵 |
 | `--sudo` | AIO サーバーでの操作を、パスワードなしの `sudo -n` で root として実行する |
+| `--accept-risk package-trust` | 3 つのリポジトリのファイルが宣言している許可を、この実行に限って有効にする（下を参照） |
+
+<Aside type="caution" title="--accept-risk package-trust を付ける理由">
+自前ビルド、NFV SIG、RDO のリポジトリは署名されていないため、そのリポジトリのファイル（`components/repos.yaml` の `repo_nfv_ovs`、`repo_rdo_deps`、
+`repo_gazpacho`）は `gpgcheck=0` を設定します
+（[セキュリティ上の制限](/ja/tutorials/openstack-aio/overview/#セキュリティ上の制限)を参照）。
+署名の検証を無効にするリポジトリのファイルを書くことを、Sinter は既定で拒否します（内容のルール `package-trust`）。
+これらを書けるのは、次の 2 つがそろったときだけです。
+
+- リソースが許可を宣言している: `accept_risk: [package-trust]`（レシピで宣言済み）
+- 実行がそれを有効にしている: `plan` と `apply` に `--accept-risk package-trust`
+
+これは、これらのファイルに限ってリスクを受け入れるという管理者の明示的な判断で、それ以外のことは何も許可しません。
+オプションを付けないと、`plan` と `apply` はこれらのリソースを拒否し、ルール `package-trust` を示すメッセージを出します
+（[トラブルシューティング](/ja/tutorials/openstack-aio/troubleshooting/#package-trust-のルールで拒否される)を参照）。
+実行が許可を使ったときは、`plan` と `apply` がリソースの行の後に、
+`allowance package-trust on <resource> (host <host>): <file and setting>` の形で 1 行ずつ表示します。
+このページの出力例は、許可の仕組みが無かった受入当時の Sinter のものなので、この行は含みません。
+</Aside>
 
 ## 4-5. 初回の apply <Badge text="受入で実行" variant="success" />
 
@@ -129,7 +148,7 @@ OpenStack を構築します。受入では約 21 分かかりました。`tmux`
 ```sh title="ビルダー（tmux の中）"
 cd ~/sinter/examples/openstack
 . ~/sinter-os.env
-sinter apply all-in-one.yaml --host "$AIO_IP" --user "$USER" --identity "$SSH_KEY" --sudo 2>&1 | tee ~/os-apply1.log
+sinter apply all-in-one.yaml --host "$AIO_IP" --user "$USER" --identity "$SSH_KEY" --sudo --accept-risk package-trust 2>&1 | tee ~/os-apply1.log
 ```
 
 ```text title="成功時の出力（最後の部分。受入時の値）"
@@ -169,7 +188,7 @@ grep -E '^(FAILED|INDET|blocked)' ~/os-apply1.log
 ```sh title="ビルダー"
 cd ~/sinter/examples/openstack
 . ~/sinter-os.env
-sinter apply all-in-one.yaml --host "$AIO_IP" --user "$USER" --identity "$SSH_KEY" --sudo 2>&1 | tee ~/os-apply2.log
+sinter apply all-in-one.yaml --host "$AIO_IP" --user "$USER" --identity "$SSH_KEY" --sudo --accept-risk package-trust 2>&1 | tee ~/os-apply2.log
 ```
 
 ```text title="成功時の出力（最後の部分）"
@@ -181,12 +200,16 @@ summary: 0 changed, 0 possible, 0 failed, 0 indeterminate, 172 total
 status: success
 ```
 
+4-5 と同じオプションを、`--accept-risk package-trust` も含めて付けます。
+何も変わらないときはリポジトリのファイルを書かないので、許可の行は表示されません。
+
 **成功の判断**: `0 changed` であること。変更が残るときは
 [再 apply で変更が残る](/ja/tutorials/openstack-aio/troubleshooting/#再-apply-で変更が残る)を見てください。
 
 ## 4-7. audit <Badge text="受入で実行" variant="success" />
 
 `audit` は、何も変更せずに、実際の状態がレシピどおりかを調べます。
+許可は必要なく、`--accept-risk` も付けません（`audit` に付けると Sinter はオプションを拒否します）。
 
 ```sh title="ビルダー"
 cd ~/sinter/examples/openstack

@@ -518,7 +518,22 @@ pub enum KeyOwner {
 /// configuration keeps the v1.16.0 checks unchanged.
 #[cfg(unix)]
 pub fn check_key_file_as(p: &Path, owner: KeyOwner, single_link: bool) -> Result<(), SinterError> {
+    check_key_file_seam(p, owner, single_link, &mut || {})
+}
+
+/// [`check_key_file_as`] with a test seam between the path checks and the
+/// open (production passes a no-op).
+#[cfg(unix)]
+fn check_key_file_seam(
+    p: &Path,
+    owner: KeyOwner,
+    single_link: bool,
+    before_open: &mut dyn FnMut(),
+) -> Result<(), SinterError> {
     use std::os::unix::fs::MetadataExt;
+    // The path is looked at first only so that a symbolic link, a FIFO or a
+    // device is refused without being opened. Every attribute is judged
+    // again, decisively, on the descriptor that was opened (V117-L11).
     let meta = std::fs::symlink_metadata(p).map_err(|e| {
         invalid(format!(
             "cannot use tunnel.api_key_file {}: {e}",
@@ -531,6 +546,48 @@ pub fn check_key_file_as(p: &Path, owner: KeyOwner, single_link: bool) -> Result
             p.display()
         )));
     }
+    judge_key_file(p, &meta, owner, single_link)?;
+    before_open();
+    // Opened only to prove it is readable; not a single byte is read. The
+    // open does not follow a symbolic link planted after the check above,
+    // and O_NONBLOCK keeps a FIFO swapped in from blocking the open.
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags_nofollow()
+        .open(p)
+        .map_err(|e| {
+            invalid(format!(
+                "cannot open tunnel.api_key_file {}: {e}",
+                p.display()
+            ))
+        })?;
+    let m2 = f.metadata().map_err(|e| {
+        invalid(format!(
+            "cannot inspect tunnel.api_key_file {}: {e}",
+            p.display()
+        ))
+    })?;
+    if m2.dev() != meta.dev() || m2.ino() != meta.ino() {
+        return Err(invalid(format!(
+            "tunnel.api_key_file {} changed while it was checked",
+            p.display()
+        )));
+    }
+    // The opened file itself: a change of its mode, size, owner or links
+    // between the path check and the open is refused too.
+    judge_key_file(p, &m2, owner, single_link)
+}
+
+/// The rules of [`check_key_file_as`] on one set of attributes (of the path
+/// before the open, then of the opened descriptor).
+#[cfg(unix)]
+fn judge_key_file(
+    p: &Path,
+    meta: &std::fs::Metadata,
+    owner: KeyOwner,
+    single_link: bool,
+) -> Result<(), SinterError> {
+    use std::os::unix::fs::MetadataExt;
     if !meta.is_file() {
         return Err(invalid(format!(
             "tunnel.api_key_file {} is not a regular file",
@@ -568,40 +625,16 @@ pub fn check_key_file_as(p: &Path, owner: KeyOwner, single_link: bool) -> Result
             )));
         }
     }
-    if mode_of(&meta) & 0o077 != 0 {
+    if mode_of(meta) & 0o077 != 0 {
         return Err(invalid(format!(
             "tunnel.api_key_file {} has group or other permissions (mode {:04o}); use chmod 600",
             p.display(),
-            mode_of(&meta)
+            mode_of(meta)
         )));
     }
     if single_link && meta.nlink() != 1 {
         return Err(invalid(format!(
             "tunnel.api_key_file {} has more than one hard link",
-            p.display()
-        )));
-    }
-    // Opened only to prove it is readable; not a single byte is read. The
-    // open does not follow a symbolic link planted after the check above.
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags_nofollow()
-        .open(p)
-        .map_err(|e| {
-            invalid(format!(
-                "cannot open tunnel.api_key_file {}: {e}",
-                p.display()
-            ))
-        })?;
-    let m2 = f.metadata().map_err(|e| {
-        invalid(format!(
-            "cannot inspect tunnel.api_key_file {}: {e}",
-            p.display()
-        ))
-    })?;
-    if m2.dev() != meta.dev() || m2.ino() != meta.ino() {
-        return Err(invalid(format!(
-            "tunnel.api_key_file {} changed while it was checked",
             p.display()
         )));
     }
@@ -1633,6 +1666,95 @@ mod tests {
                 .unwrap_err()
                 .message
                 .contains("not a regular file"));
+        }
+
+        /// V117-L11: what is judged is the file that was opened. A change
+        /// made between the path checks and the open is refused, not only
+        /// a replacement by another inode. `change` runs in that window.
+        fn changed_in_window(single_link: bool, change: fn(&Path)) -> SinterError {
+            let d = tempfile::tempdir().unwrap();
+            let k = write(d.path(), "key", b"sk-SYNTHETIC-NOT-A-KEY\n", 0o600);
+            let k2 = k.clone();
+            let e = check_key_file_seam(&k, KeyOwner::Euid, single_link, &mut || change(&k2))
+                .unwrap_err();
+            assert!(!e.message.contains("SYNTHETIC"), "{}", e.message);
+            e
+        }
+
+        #[test]
+        fn g3_key_mode_widened_before_open_is_refused() {
+            let e = changed_in_window(false, |k| {
+                std::fs::set_permissions(k, std::fs::Permissions::from_mode(0o644)).unwrap()
+            });
+            assert!(
+                e.message.contains("group or other permissions"),
+                "{}",
+                e.message
+            );
+        }
+
+        #[test]
+        fn g3_key_grown_before_open_is_refused() {
+            let e = changed_in_window(false, |k| std::fs::write(k, vec![b'x'; 5000]).unwrap());
+            assert!(e.message.contains("larger than"), "{}", e.message);
+        }
+
+        #[test]
+        fn g3_key_emptied_before_open_is_refused() {
+            let e = changed_in_window(false, |k| std::fs::write(k, b"").unwrap());
+            assert!(e.message.contains("is empty"), "{}", e.message);
+        }
+
+        #[test]
+        fn g3_key_second_link_before_open_is_refused() {
+            let e = changed_in_window(true, |k| {
+                std::fs::hard_link(k, k.with_file_name("key-2")).unwrap()
+            });
+            assert!(
+                e.message.contains("more than one hard link"),
+                "{}",
+                e.message
+            );
+        }
+
+        /// V117-L11, kept: a symbolic link or another file swapped in
+        /// between the path checks and the open is refused; a FIFO is
+        /// refused by the path check before any open (nothing blocks).
+        #[test]
+        fn g3_key_file_swapped_between_check_and_open_is_refused() {
+            let d = tempfile::tempdir().unwrap();
+            let k = write(d.path(), "key", b"sk-SYNTHETIC-NOT-A-KEY\n", 0o600);
+            let other = write(d.path(), "other", b"sk-SYNTHETIC-OTHER\n", 0o600);
+            let (k2, o2) = (k.clone(), other.clone());
+            let e = check_key_file_seam(&k, KeyOwner::Euid, false, &mut || {
+                std::fs::remove_file(&k2).unwrap();
+                std::os::unix::fs::symlink(&o2, &k2).unwrap();
+            })
+            .unwrap_err();
+            assert!(e.message.contains("cannot open"), "{}", e.message);
+            let k = write(d.path(), "key2", b"sk-SYNTHETIC-NOT-A-KEY\n", 0o600);
+            let (k2, o2) = (k.clone(), other.clone());
+            let e = check_key_file_seam(&k, KeyOwner::Euid, false, &mut || {
+                std::fs::copy(&o2, d.path().join("tmp-copy")).unwrap();
+                std::fs::rename(d.path().join("tmp-copy"), &k2).unwrap();
+            })
+            .unwrap_err();
+            assert!(
+                e.message.contains("changed while it was checked"),
+                "{}",
+                e.message
+            );
+            let fifo = d.path().join("fifo");
+            let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            let e = check_key_file_seam(&fifo, KeyOwner::Euid, false, &mut || {
+                panic!("a FIFO must be refused before the open")
+            })
+            .unwrap_err();
+            assert!(e.message.contains("not a regular file"), "{}", e.message);
+            // Unchanged: accepted, and the message never shows the content.
+            let k = write(d.path(), "key3", b"sk-SYNTHETIC-NOT-A-KEY\n", 0o600);
+            check_key_file_seam(&k, KeyOwner::Euid, true, &mut || {}).unwrap();
         }
 
         #[test]

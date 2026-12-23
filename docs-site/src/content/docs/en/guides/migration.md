@@ -382,7 +382,7 @@ was refused. RHEL was not verified.
   `usermod -L` and `chage`.
 - `password_locked` and `password_aging` are applied only on operating
   systems where the `chage` / `usermod -L` forms were measured:
-  Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64 and, from v1.21.1, Rocky Linux 8 and AlmaLinux 8 on x86_64 as SSH targets (8.10 measured; not RHEL 8).
+  Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64 and, from v1.21.1, Rocky Linux 8 and AlmaLinux 8 on x86_64 as SSH targets (8.10 measured; not RHEL 8) and, from v1.22.0, RHEL 9 / 10 on x86_64 (9.9 and 10.3 measured).
   Elsewhere the user is refused and the hash is not
   applied either (a restore that dropped the lock or expiry would widen
   login).
@@ -569,13 +569,13 @@ The supported targets stay those of
 [Supported Platforms](/en/compatibility/platforms/); the controller may also be
 macOS. For this feature these were measured on real hosts (native
 virtualization): **Rocky Linux 10 on aarch64** (v1.18.0) and, from v1.20.0,
-**Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64** (2026-12-19), and from v1.21.1 **Rocky Linux 8.10 and AlmaLinux 8.10 on x86_64** (Hyper-V, SELinux enforcing, 2026-12-21; as SSH targets: the released controller needs glibc 2.34, and RHEL 8 is not measured).
+**Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64** (2026-12-19), and from v1.21.1 **Rocky Linux 8.10 and AlmaLinux 8.10 on x86_64** (Hyper-V, SELinux enforcing, 2026-12-21; as SSH targets: the released controller needs glibc 2.34, and RHEL 8 is not measured). From v1.22.0 the expiry fence, but not encrypted collection, was also measured on **RHEL 9.9 and RHEL 10.3 on x86_64** (Hyper-V, SELinux enforcing, 2026-12-24).
 Ubuntu is admitted by its full version, the others by the major version. Encrypted collection (`--secrets preview|encrypt`) and the
 expiry fence of `password_locked` / `password_aging` check the target's OS
 id, major version and architecture against the measured list before any of
 their commands runs, and refuse elsewhere (`… has not been measured for this
 feature`); an OS or architecture that cannot be determined is refused the
-same way. RHEL on x86_64 and, on aarch64,
+same way. Encrypted collection on RHEL, the expiry fence on RHEL 8 and, on aarch64,
 everything except Rocky Linux 10 are therefore refused until they are
 measured. On Ubuntu 26.04 `sudo` is sudo-rs, for which the recording check
 refuses a collection with `--sudo`. The

@@ -3,7 +3,7 @@ title: Resource Reference
 description: All built-in Sinter resource types implemented in v1.21.1.
 ---
 
-Sinter v1.21.1 implements twenty-three built-in resource types (`postgresql_role` is new in v1.5.1; `systemd_timer` and `nm_connection` are new in v1.15.0; `file_merge`, `dnf_repository`, `dnf_module`, `crypto_policy`, `sysctl`, `hostname`, `tuned`, `timezone`, `locale` and `kernel_module` are new in v1.16.0; `ini_file` and the `dnf_repository` options are new in v1.19.0); [Resource Plugins](/en/reference/resource-plugins/) can add more. Parameters below are the
+Sinter v1.21.1 implements twenty-three built-in resource types; the v1.22.0 development line adds a twenty-fourth, `selinux_boolean` (not released) (`postgresql_role` is new in v1.5.1; `systemd_timer` and `nm_connection` are new in v1.15.0; `file_merge`, `dnf_repository`, `dnf_module`, `crypto_policy`, `sysctl`, `hostname`, `tuned`, `timezone`, `locale` and `kernel_module` are new in v1.16.0; `ini_file` and the `dnf_repository` options are new in v1.19.0); [Resource Plugins](/en/reference/resource-plugins/) can add more. Parameters below are the
 complete supported set — unknown `with` fields are schema errors.
 
 | Type | Purpose | Key parameters |
@@ -23,11 +23,12 @@ complete supported set — unknown `with` fields are schema errors.
 | [ini_file](/en/reference/resources/ini_file/) | Declared keys in named sections of one INI-style file, keeping unmanaged bytes (since v1.19.0) | `path`, `settings` (`section`, `key`, `value` or `state: absent`), `create`, `create_sections`, `owner`, `group`, `mode` |
 | [dnf_repository](/en/reference/resources/dnf_repository/) | One repository section in `/etc/yum.repos.d` (since v1.16.0) | `name`, `file`, `enabled`, `baseurl`, `gpgcheck`, `gpgkey`, `state`; options since v1.19.0: `priority`, `cost`, `excludepkgs`, `includepkgs`, `module_hotfixes`, `skip_if_unavailable`, `metadata_expire`, `countme`, `timeout`, `retries`, `proxy` |
 | [dnf_module](/en/reference/resources/dnf_module/) | DNF 4 module stream state (since v1.16.0) | `name`, `stream`, `state` |
-| [crypto_policy](/en/reference/resources/crypto_policy/) | System-wide cryptographic policy, RHEL family (since v1.16.0) | `policy`, `allow_weaker` |
+| [crypto_policy](/en/reference/resources/crypto_policy/) | System-wide cryptographic policy, RHEL family (since v1.16.0) | `policy` |
 | [sysctl](/en/reference/resources/sysctl/) | One kernel parameter: running value and persistent setting (since v1.16.0) | `name`, `value`, `state`, `runtime`, `persist` |
 | [hostname](/en/reference/resources/hostname/) | The static host name (since v1.16.0) | `name` |
 | [tuned](/en/reference/resources/tuned/) | The selected TuneD profile (since v1.16.0) | `profile` / `recommended` / `state: off`, `verify` |
 | [timezone](/en/reference/resources/timezone/) | The system time zone (since v1.16.0) | `name` |
+| [selinux_boolean](/en/reference/resources/selinux_boolean/) | One SELinux boolean, runtime and persistent (v1.22.0 development line, not released) | `name`, `value`, `persist` |
 | [locale](/en/reference/resources/locale/) | The system default locale (since v1.16.0) | `lang`, `lc` |
 | [kernel_module](/en/reference/resources/kernel_module/) | A kernel module loaded now and at boot, or blacklisted (since v1.16.0) | `name`, `state`, `runtime`, `persist` |
 | [postgresql_role](/en/reference/resources/postgresql_role/) | Role of a local PostgreSQL server (since v1.5.1) | `name`, `state`, `login`, `superuser`, …, `connection_limit`, `password_verifier` |

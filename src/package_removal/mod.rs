@@ -165,6 +165,28 @@ impl PackageIdentity {
     pub(crate) fn is_requested_name(&self, requested: &str) -> bool {
         self.name == requested
     }
+
+    /// Whether this identity is the requested package as `backend` reads the
+    /// request. APT: the name verbatim ([`Self::is_requested_name`]). DNF
+    /// (v1.22.0 Phase 2-D): a plain name as on APT; DNF's arch-qualified
+    /// `NAME.ARCH` ([`crate::platform::split_rpm_arch`]) is the identity of
+    /// that name AND that architecture only, so another architecture of the
+    /// name in the same transaction is NOT the requested package (it is an
+    /// unexpected removal the exact-set decision refuses). An identity
+    /// without an architecture never matches an arch-qualified request.
+    pub(crate) fn is_request(&self, backend: RemovalBackend, requested: &str) -> bool {
+        match backend {
+            RemovalBackend::Apt => self.is_requested_name(requested),
+            RemovalBackend::Dnf4 | RemovalBackend::Dnf5 => {
+                match crate::platform::split_rpm_arch(requested) {
+                    (_, None) => self.is_requested_name(requested),
+                    (base, Some(arch)) => {
+                        self.name == base && self.architecture.as_deref() == Some(arch)
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl fmt::Debug for PackageIdentity {
@@ -544,7 +566,7 @@ pub(crate) fn evaluate(
     let requested_identities: Vec<&PlannedRemoval> = preview
         .planned_removals
         .iter()
-        .filter(|p| p.identity.is_requested_name(requested))
+        .filter(|p| p.identity.is_request(preview.backend, requested))
         .collect();
     if requested_identities.is_empty() {
         return RemovalSafetyDecision::Indeterminate {
@@ -554,7 +576,8 @@ pub(crate) fn evaluate(
     // A requested name that resolves to more than one architecture is an
     // ambiguous identity, even though the user asked only by name. A name
     // with several versions on one architecture is a normal installonly case
-    // and remains allowed.
+    // and remains allowed. (DNF's `NAME.ARCH` request only ever matches one
+    // architecture; another architecture of the name is unexpected below.)
     let requested_architectures: BTreeSet<Option<&str>> = requested_identities
         .iter()
         .map(|p| p.identity.architecture())
@@ -568,7 +591,8 @@ pub(crate) fn evaluate(
     // An allowed extra whose name matches more than one architecture or more
     // than one version cannot be authorized by a name-only allow-list entry.
     for planned in &preview.planned_removals {
-        if planned.identity.is_requested_name(requested) || !allow.contains(planned.identity.name())
+        if planned.identity.is_request(preview.backend, requested)
+            || !allow.contains(planned.identity.name())
         {
             continue;
         }
@@ -593,7 +617,9 @@ pub(crate) fn evaluate(
     let unexpected: Vec<PlannedRemoval> = preview
         .planned_removals
         .iter()
-        .filter(|p| !p.identity.is_requested_name(requested) && !allow.contains(p.identity.name()))
+        .filter(|p| {
+            !p.identity.is_request(preview.backend, requested) && !allow.contains(p.identity.name())
+        })
         .cloned()
         .collect();
     if !unexpected.is_empty() {
@@ -603,7 +629,7 @@ pub(crate) fn evaluate(
     let additional: Vec<PlannedRemoval> = preview
         .planned_removals
         .iter()
-        .filter(|p| !p.identity.is_requested_name(requested))
+        .filter(|p| !p.identity.is_request(preview.backend, requested))
         .cloned()
         .collect();
     RemovalSafetyDecision::Allowed {

@@ -39,6 +39,6 @@ What to know before using the feature (details in the guide
   and file capabilities are collected but **not restored** (reported per
   entry).
 - Not a backup, not a database-consistent backup, not a point-in-time
-  snapshot. Measured on real hosts: Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64. Encrypted collection and the expiry fence refuse every OS and
+  snapshot. Measured on real hosts: Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64 (the expiry fence, from v1.22.0, also RHEL 9 / 10 on x86_64). Encrypted collection and the expiry fence refuse every OS and
   architecture that is not measured; the released x86_64
   binaries up to v1.19.0 refuse them on every supported platform.

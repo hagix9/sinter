@@ -2387,6 +2387,7 @@ fn audit_template_genuine_parse_error_is_error() {
 
 fn record(program: &str, args: &[&str]) -> AuditReport {
     AuditReport {
+        target_notices: Vec::new(),
         resources: Vec::new(),
         summary: sinter::audit::AuditSummary::default(),
         commands: vec![sinter::executor::CommandRecord {

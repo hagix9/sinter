@@ -43,10 +43,18 @@ fail-fast (no retry). For one target, `run-target.sh`:
    the automatic-update timers and waits (at most `SINTER_PREP_QUIET_SECONDS`,
    default 900; the call itself is bounded by `SINTER_PREP_TIMEOUT`, default
    1200) for any package manager already running; a stale, missing or non-zero
-   result → `ERROR`;
+   result → `ERROR`. From v1.22.0 (block `pkg-prep`, V0 findings H-8/H-9)
+   it refreshes the APT package lists once on the Debian family before
+   anything is installed (Sinter never runs `apt-get update`; a failed
+   refresh stops it, exit 8) and installs `attr` when `getfattr` is missing
+   (still missing: exit 3);
 5. optionally refreshes dnf metadata; a non-zero `dnf makecache` → `ERROR`;
 6. runs the frozen `acceptance-target.sh` in a private per-run directory,
-   hashes the raw log on the target, fetches it, and stops with
+   hashes the raw log on the target, fetches it (from v1.22.0 the script
+   first checks the documented target prerequisites, block
+   `acc-precondition`: a missing `/usr/bin/getfattr` stops it before any
+   check with `== acceptance precondition MISSING ...`, exit 94, verdict
+   `PRECONDITION_MISSING`, an environment failure and never a product FAIL), and stops with
    `RAW_SHA_MISMATCH` unless the fetched copy has the same SHA-256;
 7. derives the verdict with `raw-verdict.py`, cleans up only its own per-run
    directory, and stops the instance on every path.
@@ -75,7 +83,11 @@ if any of the run's identifiers would remain.
 
 `acceptance-target.sh` defines the checks; `derive-expected-checks.sh`
 writes their ids to `expected-check-ids.txt` (60 from v1.12.0, 76 from
-v1.15.0, 104 from v1.16.0 RC 2, 105 from RC 3 with `v116-secrets-keygen`, 112 from v1.17.0 with the seven `v117-*` checks below). From RC 3 the
+v1.15.0, 104 from v1.16.0 RC 2, 105 from RC 3 with `v116-secrets-keygen`, 112 from v1.17.0 with the seven `v117-*` checks below, 116 from the v1.22.0 kit revision
+(OD-P2B-2): three checks replaced by seven `v122-*` checks, below; 119 with the three
+`v122-dnf-arch-qualified*` checks of the DNF `NAME.ARCH` regression fix, below; 154 with the
+13 checks of the v1.22.0 configuration groups, sections `v122-kb-*`, and the 22 checks of the
+groups W, T, L, package side effects and target dependency guidance, below). From RC 3 the
 changed v1.16.0 checks (`v116-bundle-nested`, `v116-locale`, `v116-tuned-verify`, `v116-pg-plan`,
 `v116-secrets-keygen`) add `   DIAG` lines on a FAIL: the command, its exit code, the JSON results
 (or the start of a non-JSON stdout) and stderr, each capped; a private key is never printed. Each prints one `== check <id> ok|FAIL` line, or
@@ -135,7 +147,7 @@ From v1.16.0 the `v1160-checks` section (before `fw03-checks`;
 nested bundles, the plan carry across recipes (a `group` and a `user` resource
 before a directory they own), `parents: true`, the audit of a fresh host
 (drift, exit 7), an undeclared template variable (exit 2), the backups of a
-partial run; `allow_writable_parents` in a 0777 directory of its own
+partial run; the writable-parent exception in a 0777 directory of its own
 (`/opt/sinter-acc-writable`: publish, replace, a planted 0600 file that plan
 does not show and `file_merge` does not widen, the refused mode-only change
 and directory, the staging cleanup); `file_merge`, `dnf_repository` (a
@@ -145,6 +157,40 @@ refused), `sysctl` (`vm.dirty_expire_centisecs`, the `boot` dimension with a
 later file), `hostname`, `tuned`, `timezone`, `locale`, `kernel_module`
 (`dummy`), the shipped PostgreSQL bundle (embedded byte for byte as heredocs
 written into the work directory; PGDG over the network) and `v116-no-residue`.
+
+The v1.22.0 kit revision (Owner decision OD-P2B-2; mapping and reasons in
+`docs/design/v1.22.0/phase2b-scope-and-acceptance.md` §4) moves the checks that
+encoded the v1.16-v1.21 switches to the limited allowance of DESIGN §1.6
+(`accept_risk: [<rule>]` on the resource and `--accept-risk <rule>` on the run,
+both needed). In the `v116-writable` block, `v122-writable-publish` replaces
+`v116-writable-publish` (both halves; the run lists the allowance),
+`v122-writable-half-refused` refuses the declaration without the flag, the flag
+without the declaration and neither (plan 4, apply 5, nothing written) and
+`v122-writable-old-form-refused` expects the load error (exit 2) of the
+top-level `allow_writable_parents`; `v116-writable-refusals`, `-planted` and
+`-staging-cleanup` keep their ids and expectations, now with both halves.
+`v122-dnf-repository-package-trust-refused` (gpgcheck: false without the
+declaration is a load error, also with the flag; declared without the flag is
+refused at plan and apply on DNF 4) and `-allowed` (both halves: the section is
+written with `gpgcheck=0`, read by dnf, listed as an allowance, compliant,
+removed; off DNF 4 the type is refused) replace
+`v116-dnf-repository-gpgcheck-refused` and run on every label.
+`v122-crypto-policy` replaces `v116-crypto-policy` (on EL 9 the way back to
+`DEFAULT` needs both halves; each half alone is refused) and
+`v122-crypto-policy-old-form-refused` expects the load error of
+`with.allow_weaker` on every label. The kit is not frozen by this revision:
+freezing and binding it to a candidate is part of stage V1.
+
+The Phase 2-D revision (V0 findings, `docs/design/v1.22.0/v1-acceptance-plan.md`
+§3.1) adds no check id. The `tuned` and PostgreSQL restores remove exactly the
+packages their block added, dependencies included, and the rpm key imports it
+added (`v6_pkg_snap`/`v6_pkg_back`; a snapshot that cannot be read removes
+nothing); `v116-no-residue` also compares the installed packages and the key
+imports with the section start (`pkgs=`). A refusal that ends a plan prints no
+run report, so the run notes of `v122-writable-half-refused`,
+`v122-crypto-policy` (with a flag-only apply) and
+`v122-dnf-repository-package-trust-refused` are judged in the refused apply;
+whether the plan printed them is only recorded (`== observe v122-*-plan-notes`).
 Screening exceptions for the embedded bundle (`SCREENING_EXCEPTIONS` in
 `release/check_acceptance_manifest.py`, applied by the release checker's scan
 and so by the publishable-harness test): one record, the exact literals
@@ -229,15 +275,24 @@ policy 30 s: 165 s) + the final residue reads (about 90 s) = 3015 s, about
 50.3 min.
 
 Per target (worst): the base checks 23 min (v1.15.0 p5 measured 12-23 min,
-rhel10 the longest) + 50.3 min = 73.3 min on the target. The runner waits
-`POLL_TRIES=280` polls of `POLL_INT=15` s plus a 4-5 s ssh each, about
-89 min (15.4 min margin; it was 200, about 65 min, a test keeps the margin at
-10 min or more). The R8 kit's `TMO_TARGET` must cover start, upload,
+rhel10 the longest) + 50.3 min = 73.3 min on the target. v1.22.0 adds the
+`v122-kb-*` sections: `KB_BUDGET=1200` s for all of their commands together and
+about 300 s for restores after it, so 98.3 min. (The V0 runs of the same
+steps took 3-6 min in all on EL and less on Ubuntu; these are bounds, not
+waits.) The groups W, T, L, side effects and target dependency add an
+estimated 18-25 min (EL) or 15-22 min (Ubuntu). They have a limit for every
+command but none for all of them together, so 40 min are planned for them (the
+estimate plus 60 %, not a bound): 138.3 min in all. A normal run is expected to need
+about 45-75 min (sum of the measured parts and the estimates; not measured as a
+whole). The runner waits `POLL_TRIES=480` polls of `POLL_INT=15` s plus a 4-5 s
+ssh each, about 152 min (13.7 min margin; it was 280, about 89 min, until v1.22.0;
+a test keeps the margin at 10 min or more). It stops waiting as soon as the run ends,
+so a normal run takes no longer. The R8 kit's `TMO_TARGET` must cover start, upload,
 preparation (measured 1-14 min in RC 3; from RC 4 at most about 80 s more
-for the firewalld state wait), the 73.3 min and fetch and stop
-(about 2 min): about 90 min; the kit for the next RC must set at least
-5700 s (95 min; 4200 s, the RC 3 kit's value, is too short for the new
-worst case).
+for the firewalld state wait), the 138.3 min and fetch and stop
+(about 2 min): about 155 min; a kit of v1.22.0 must set at least 9600 s
+(160 min; it was 5700 s for the worst case of 73.3 min). A run that needs more ends as
+`TIMEOUT`, never as a pass.
 Not covered: a preparation that waits its full
 `SINTER_PREP_QUIET_SECONDS` for a running package manager together with the
 worst case above; such a run ends as `TIMEOUT` (non-PASS, no change to the
@@ -272,7 +327,24 @@ v116-tuned installed=no candidate=none`, from `apt-cache policy`), and
 v116-kmod loaded=no modprobe_n_rc=1`). v1.17.0 adds `KERNEL_SINGLE_VERSION` for
 `v117-kernel-core-multiversion` on the six EL targets (`== observe v117-kernel-core
 family=redhat versions=<0|1>`) and lists the same check with `NOT_DNF_HOST` on
-Ubuntu. Any other observation runs the check.
+Ubuntu. v1.22.0 lists the three `v122-dnf-arch-qualified*` checks with
+`NOT_DNF_HOST` on Ubuntu, and adds `MULTILIB_NOT_INSTALLABLE` for
+`v122-dnf-arch-qualified` and `v122-dnf-arch-qualified-remove` on the six EL
+targets (`== observe v122-dnf-multiarch family=redhat probe=zlib.i686
+installed=no transaction=<none|other> source=<cache|refresh>`: dnf's own dry run
+of `install zlib.i686` finds no i686 build, or would change installed packages).
+The `v122-kb-*` sections add `NOT_RHEL_FAMILY` (`v122-sysctl-slash-name` on Ubuntu,
+from the `v116-os` line), `SELINUX_NOT_INSTALLED` and `SELINUX_PRESENT` (the two
+`v122-selinux-boolean*` checks, on Ubuntu and on EL, from `== observe v122-selinux
+getenforce=<present|absent> mode=<...>`) and `NOT_EL10_CRYPTO_CASE`
+(`v122-crypto-policy-el10-weaker` on Ubuntu and EL 9, from `== observe v122-crypto
+tool=<...> nosha1=<...> legacy=<...>`), and list the two `v122-nm-*` checks with
+`NM_NOT_INSTALLED` on Ubuntu.
+The groups W, T and package side
+effects (below) add `NOT_DNF_HOST` on Ubuntu for their eight DNF checks and
+`NOT_APT_HOST` on the six EL targets for their five APT checks (`== observe
+v116-os family=redhat major=<n> dnf=<file|link:path>`).
+Any other observation runs the check.
 
 Tests: `python3 -m unittest discover -s release/tests`
 (`test_acceptance_harness.py` drives these scripts against a fake `gcloud`;
@@ -286,7 +358,11 @@ NOT APPLICABLE cases with and without table entry and proof, and the raw
 verdict of the resulting logs;
 `test_acceptance_v190_checks.py` and `test_acceptance_v1120_checks.py` run the
 check sections against a fake `sinter` with one defect at a time, and the
-plugin section against a built binary when `SINTER_ACCEPTANCE_REAL_BIN` is set).
+plugin section against a built binary when `SINTER_ACCEPTANCE_REAL_BIN` is set;
+`test_acceptance_v122_groups.py` runs the `v122-kb-*` sections and
+`test_acceptance_el8_ssh.py` the EL8 SSH-target group against the synthetic host
+of `v122_kb_fakehost.py`: one product defect at a time, every product call broken
+in turn, a stop in the middle, and the host compared before and after).
 
 ## Local drivers, compatibility profiles and result classes (v1.17.0)
 
@@ -385,6 +461,157 @@ directory:
 | | `v117-kernel-core-multiversion` | EL with two or more kernel-core versions: the plan of `kernel-core` present exits 0 with change none. Fewer than two: NOT_APPLICABLE `KERNEL_SINGLE_VERSION` (the harness never installs a kernel); Ubuntu: NOT_APPLICABLE `NOT_DNF_HOST` |
 | `v117-obsbatch` | `v117-obsbatch-plan`, `v117-obsbatch-audit` | plan and audit of six read-only resources over SSH (loopback management path) with observation batching (default) and with `SINTER_OBSERVATION_BATCH=0` give the same exit code (plan 0, audit 7) and the same per-resource results |
 
+### v1.22.0 DNF arch-qualified names (`v122-multiarch-checks`)
+
+Three checks in the gated block `v122-dnf-multiarch`, after the v1.17.0 section
+(docs/design/v1.22.0/v1-acceptance-plan.md §4.4, DESIGN §27.3). The product
+installs and removes the probe; the harness observes with `rpm -q` and one dnf
+dry run, adds no repository and never upgrades, downgrades or removes a package
+that was installed before. The probe is `zlib.i686` beside the host's own
+`zlib`; it runs only when `dnf install --assumeno zlib.i686` (cache first, one
+refresh when the cache is missing) lists additions only.
+
+| Check | What it shows |
+|---|---|
+| `v122-dnf-arch-qualified` | `audit` of `zlib.i686` / `zlib.<host arch>` / `zlib` present: exit 7, drift / compliant / compliant; `plan` of `zlib.i686`: change; `apply`: change, exactly one `zlib-….i686` installed, the host's zlib unchanged, nothing of the snapshot replaced; a second `apply`: no change; `audit`: exit 0, all three compliant |
+| `v122-dnf-arch-qualified-remove` | `apply` of `zlib.i686` absent: change; only that i686 NEVRA is gone and nothing new appeared; the host's zlib unchanged; `audit` compliant. Then the harness removes, with one `rpm -e` (never `--nodeps`), exactly the packages the install added (the i686 dependencies) and only when every package of the snapshot is still installed; the installed set must equal the snapshot (`restored=yes`). The restore also runs from the EXIT/TERM trap |
+| `v122-dnf-arch-qualified-unavailable` | every DNF host: `apply` of `zlib.s390x` (`zlib.ppc64le` on s390x), an architecture the repositories never offer: exit 5, change none, the reason names dnf's no-match refusal; the installed set is unchanged |
+
+NOT_APPLICABLE: Ubuntu `NOT_DNF_HOST` (all three); EL `MULTILIB_NOT_INSTALLABLE`
+(the first two) when the dry run finds no `zlib.i686` (EL 10 may ship none, and
+aarch64 hosts have no i686 build) or would change installed packages. A
+`zlib.i686` already installed before the run, or an unrecognised dry run,
+fails both checks (never a pass for something not exercised). The block runs
+on Alma and RHEL too (profile version 4).
+
+### v1.22.0 configuration groups (`v122-kb-*`)
+
+Thirteen checks (v1-acceptance-plan.md §4.5) after the multiarch section, in the
+fixed order of the plan, one gated block each: `v122-ansible` (X), `v122-account-names`
+(A), `v122-user-fields` (U), `v122-sysctl-slash` (S), `v122-service-masked` (M),
+`v122-selinux-boolean` (B), `v122-nm-mtu-zone` (N) and `v122-crypto-el10` (C). X first:
+it needs the kernel module `dummy` not loaded. Only disposable names (`sinter-acc-*`,
+`sac*`) are used, and one that exists before is a failed check and is not touched.
+The state is recorded first and restored at the end of the block and from the
+EXIT/TERM trap; the last step compares the host with the record. Every step prints
+`V122_KB <check>/<step> [observed]` or `... MISMATCH got=[...] want=[...]`, and a check
+passes only with its fixed number of steps.
+
+- The network checks never name or change the management interface or its
+  profile. `v122-nm-mtu-zone` uses a profile on a disposable interface name.
+  `v122-nm-checkpoint-rollback` needs a change that Sinter classes as affecting the
+  management path (only then is a checkpoint taken): its disposable profile is on
+  `lo`, the path of the in-VM loopback ssh connection that the check itself uses.
+- `v122-ansible-equivalence` compares with the documented state of the Ansible
+  modules (`sinter convert`, then apply); Ansible is not installed and not run.
+- `semanage` (exact restore of SELinux booleans) comes from `target-prep.sh`, block
+  `kb-prep`: package `policycoreutils-python-utils`, only when missing. The packages
+  it added are recorded and removed exactly at the end. The name was measured on
+  Rocky 9 and 10; for Alma and RHEL it is assumed (the preparation stops with
+  exit 9 when it does not hold).
+
+### EL8 SSH-target group (`el8-ssh-group.sh`, separate from the matrix)
+
+EL 8 is formally verified as an SSH target in a group of its own
+(v1-acceptance-plan.md §5). It is not one of the eight targets: `run-all.sh`, the
+collector and the manifest do not know it, its 16 ids (`el8-ssh-expected-ids.txt`,
+all `el8ssh-*`), its log markers (`== el8-ssh ...`) and its verdict
+(`el8-ssh-verdict.py`: `PASS_EL8_SSH_GROUP` in `el8-result.json`, with
+`"counts_in_matrix": false`) are its own, `raw-verdict.py` gives no PASS for its
+log and `el8-ssh-verdict.py` none for a matrix log (tested both ways).
+
+It runs on an EL 9 x86_64 controller VM (`python3`, `ssh`) from a copy of this
+directory, against one disposable EL 8 VM:
+
+    SINTER_EL8_HOST=... SINTER_EL8_PORT=22 SINTER_EL8_USER=... \
+    SINTER_EL8_IDENTITY=/path/key SINTER_EL8_KNOWN_HOSTS=/path/known_hosts \
+    SINTER_EL8_IMAGE_KIND=kvm-cloud-qcow2 SINTER_EL8_OUT=/path/new-directory \
+      bash el8-ssh-group.sh rocky8 <tarball> <tarball sha256> <sinter sha256> "<version line>"
+
+Labels: `rocky8`, `alma8`, `rhel8`; the target's os-release must agree. The user is
+not root and has `sudo -n`. The host key must be in the known_hosts file before the
+run, obtained over a trusted path (VM console or provisioning record); the script
+never learns a key. The image kind is recorded because the images differ in
+provenance (§5). Exit 0 only for `PASS_EL8_SSH_GROUP`; 2 = usage, nothing contacted.
+
+Content: target dependency notice and bootstrap (`attr` is taken away first and put
+back), the user and service checks (the text of the `v122-kb-accounts` and
+`v122-kb-service` sections, run over SSH), weak dependencies and the approval that
+binds them, the side-effect report, package-trust refused and allowed, multiarch, and
+`el8ssh-restored`. Before the package set is recorded the script makes `libattr`
+current (`dnf upgrade libattr`), because installing `attr` updates it on an older
+image and an update cannot be put back exactly. There is no NOT_APPLICABLE and no SKIP. `PRECONDITION_MISSING` is a
+result of its own, never a pass: before the multiarch checks the script aligns
+`glibc*`, `libgcc`, `libstdc++` and `zlib` with `dnf upgrade` from the image's own
+repositories, as preparation, and proves that the installed x86_64 versions equal
+the i686 candidates; when that cannot be shown (or a repository file belongs to no
+package) the three multiarch checks are `PRECONDITION_MISSING`. The alignment stays in
+the disposable VM; everything else is put back. Expected time 6-15 min (an estimate from
+the V0 parts, not measured as a whole); bound: 60 min of commands (`KB_BUDGET=3600`)
+plus restores.
+
+### v1.22.0 groups W, T, L, package side effects, target dependency (Phase 2-D-R1)
+
+22 checks in six sections after `v122-multiarch-checks`: `v122-kita-common`
+(helpers, no check) and five gated blocks. Expectations:
+docs/design/v1.22.0/v1-acceptance-plan.md §4.1-§4.3. Written against stand-ins,
+then run as a development check on disposable VMs (2026-12-23, plan §4 and §5);
+not yet run with a formal release candidate.
+
+| Block | Checks (EL / Ubuntu) |
+|---|---|
+| `v122-weak-deps` | `v122-weak-deps-cli-refused` (all), `v122-weak-deps-approval-bound`, `v122-weak-deps-dnf` (EL), `v122-recommends-apt` (Ubuntu) |
+| `v122-package-trust` | `v122-package-trust-ordinary`, `-refused`, `-allowed`, `-rpm-macro`, `-unsigned-install` (EL), `v122-package-trust-apt` (Ubuntu) |
+| `v122-pkg-lock` | `v122-pkg-lock-wait` (all) |
+| `v122-pkg-side-effects` | `v122-pkg-side-effect-apt-plan`, `-apt-apply`, `-mismatch` (Ubuntu), `v122-pkg-side-effect-dnf-apply` (EL) |
+| `v122-target-dep` | `v122-target-dep-affected-refused`, `-unaffected-run`, `-notice`, `-local-ssh`, `-audit-notice`, `-bootstrap`, `-require-flag` (all; never NOT_APPLICABLE) |
+
+Rules of these blocks:
+
+- **Restore.** Each scenario records the installed set (name, architecture,
+  version), on APT also the removed-but-configured packages and the auto
+  marks, removes exactly what was added, reinstalls exactly what was removed in
+  the same version, puts changed files back and compares. The same restore runs
+  from the EXIT/TERM/HUP/INT trap. A restore that is not exact fails the check.
+  Only `attr` is ever removed on purpose (when other packages need it: that
+  package alone, `rpm -e --nodeps` / `dpkg --force-depends`, and the same version
+  back), plus the one package of the APT scenario below; no repository is added except a local `file://` one with the
+  harness's own test package.
+- **APT scenario from the state found.** Whichever of `chrony` and
+  `systemd-timesyncd` is absent while the other is installed is the package to
+  install, when `apt-get -s install` (logged as `V122_SE_SIMULATION`) removes
+  exactly the other one and changes no version, and the installed version is
+  still in the archive. Ubuntu 26.04 ships chrony, so it takes the direction
+  "timesyncd removes chrony". When neither direction holds, the harness
+  installs one of two small conflicting packages (`libcurl4-*-dev`, or
+  `ssmtp` / `msmtp-mta`) and uses that pair. No provable scenario is a SKIP
+  (`V122_SE_PICK` says why), so the target does not pass. Units and
+  configuration of the time service are restored and compared.
+- **Independent facts.** Reported changes are compared by kind, name,
+  architecture and version with `dpkg-query` / `rpm -qa` before and after, and
+  a preview with apt's own simulation. `comparison: partial` is accepted in two
+  forms only: an APT removal without an architecture (`fields: ["arch"]`) and a
+  DNF version change without the old version (`fields: ["from"]`; the kit has no
+  real scenario for it, because it never changes the version of an installed
+  package); each
+  accepted one is logged as `V122_SE_PARTIAL … why=…`.
+- **Plan against result.** The product never compares the plan's preview with
+  the result. `-mismatch` installs one predicted dependency between plan and
+  apply, and the harness compares the two reports itself
+  (`V122_SE_PLAN_VERSUS_RESULT`). DNF plans resolve nothing, so EL has no such
+  preview (`NOT_APT_HOST`).
+- **Build tools.** `target-prep.sh` (block `trust-prep`) installs `rpm-build`
+  and `createrepo_c` from the enabled repositories, because on an image with
+  older packages that updates installed ones (measured on Rocky Linux 9). When
+  they are still missing and installing them during the check would change an
+  installed package, the unsigned-install check is a SKIP, which never passes.
+- **Locks.** The harness itself holds the DNF lock file or the dpkg frontend
+  lock for up to 60 and 200 s and always releases it.
+
+Expected time (estimate, not measured): EL about 18-25 minutes, Ubuntu about
+15-22 minutes per target, on top of the other blocks; the driver's wait and
+the sum of all blocks are in "Time budget" above.
+
 ### Architecture
 
 The expected architecture is taken from the artifact name: `x86_64` needs
@@ -407,7 +634,16 @@ runs 49 checks and `compat-rhel` (rhel9, rhel10) 52 (Alma's plus the tuned
 block): the design's §2.2 subsets (45 and 48) plus the four RPM-relevant v1.17.0
 checks (`v117-package-timeout`, `v117-kernel-core-multiversion`,
 `v117-obsbatch-plan`, `v117-obsbatch-audit`); the three MCP checks are COMMON
-and NOT_RUN there. `raw-verdict.py … <profiles.json> <name>` accepts such a log only
+and NOT_RUN there. Profile version 3 (v1.22.0 OD-P2B-2): 52 and 55, with the
+two `v122-dnf-repository-package-trust-*` and the two `v122-crypto-policy*`
+checks in place of `v116-crypto-policy` (the gated block
+`v116-dnf-repository-gpgcheck` is gone; the `v116-writable` block, still not
+run there, holds six checks). Profile version 4 (v1.22.0 DNF `NAME.ARCH`): 55 and
+58, with the three `v122-dnf-arch-qualified*` checks of the new block
+`v122-dnf-multiarch`, which runs on every label. Profile version 5 (v1.22.0 Phase
+2-D-R1): 90 and 93, with the 13 checks of the eight `v122-kb-*` blocks and the 22 checks
+of the five blocks of the groups W, T, L, side effects and target dependency, which run on
+every label. `raw-verdict.py … <profiles.json> <name>` accepts such a log only
 when the profile line names that file's digest, the label is the profile's and
 the NOT_RUN set is exactly the profile's; its verdict is `PASS_PROFILE`, never
 `PASS`. `collect-evidence.py` re-verifies a `PASS_PROFILE` run and accepts it
@@ -424,7 +660,7 @@ when the verdict is `PASS` or `PASS_PROFILE` (the strict verifier accepted the
 whole log). Verdict `FAIL`: each `FAIL` line is `PRODUCT_FAILURE` (to be
 triaged) and every other check `NOT-RUN` (an `ok` line of a failed run is not
 counted as passed). Any other non-pass verdict (`TIMEOUT`, `INCOMPLETE`,
-`ERROR`, `MARKER_*`, `CHECK_LINE_MALFORMED`, `CLEANUP_FAILED`,
+`ERROR`, `PRECONDITION_MISSING`, `MARKER_*`, `CHECK_LINE_MALFORMED`, `CLEANUP_FAILED`,
 `VERIFIER_ERROR`, ...): `FAIL` lines `PRODUCT_FAILURE`, every other check
 `INFRA_FAILURE`; `STALE_RAW_LOG` (another run's log): every check
 `INFRA_FAILURE`. `HOLD` (host identity, raw-log hash, ineligible environment)

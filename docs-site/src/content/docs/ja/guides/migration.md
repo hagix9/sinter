@@ -329,7 +329,7 @@ Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04）。再構築し�
   接続して復元するか、コンソールで `chpasswd -e`、`usermod -L`、`chage` を使って設定して
   ください。
 - `password_locked` と `password_aging` を適用するのは、`chage` / `usermod -L` の形を
-  実測した OS だけです（Rocky Linux 10（aarch64）と、v1.20.0 からは x86_64 の Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04、v1.21.1 からは SSH の接続先として x86_64 の Rocky Linux 8 と AlmaLinux 8（8.10 で実測。RHEL 8 は対象外））。それ以外ではそのユーザーを
+  実測した OS だけです（Rocky Linux 10（aarch64）と、v1.20.0 からは x86_64 の Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04、v1.21.1 からは SSH の接続先として x86_64 の Rocky Linux 8 と AlmaLinux 8（8.10 で実測。RHEL 8 は対象外）、v1.22.0 からは x86_64 の RHEL 9 / 10（9.9 と 10.3 で実測））。それ以外ではそのユーザーを
   拒否し、ハッシュも適用しません（ロックや失効を落とした復元はログインできる範囲を
   広げてしまうためです）。
 - `/etc/shadow` を直接書き換えることはありません。復元は `user` リソースと OS の
@@ -500,12 +500,12 @@ apply でも 2 回目以降でも、ファイルがすでに存在するかど�
 コントローラは macOS も使えます。この機能を実機（ネイティブ仮想化）で実測したのは、
 **Rocky Linux 10（aarch64）**（v1.18.0）と、v1.20.0 からの **x86_64 の Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04**
 （2026-12-19）、v1.21.1 からの **x86_64 の Rocky Linux 8.10 と AlmaLinux 8.10**（Hyper-V、SELinux enforcing、2026-12-21。
-SSH の接続先として。公開版のコントローラは glibc 2.34 が必要で、RHEL 8 は未測定）です。Ubuntu は完全なバージョンで、ほかはメジャーバージョンで照合します。暗号化収集
+SSH の接続先として。公開版のコントローラは glibc 2.34 が必要で、RHEL 8 は未測定）です。v1.22.0 からは、期限フェンスだけを **x86_64 の RHEL 9.9 と RHEL 10.3** でも実測しています（Hyper-V、SELinux enforcing、2026-12-24。暗号化収集は未測定）。Ubuntu は完全なバージョンで、ほかはメジャーバージョンで照合します。暗号化収集
 （`--secrets preview|encrypt`）と、`password_locked` / `password_aging` の期限フェンスは、
 どのコマンドを実行するよりも前に、ターゲットの OS ID、メジャーバージョン、アーキテクチャを
 実測済みの一覧と照合し、それ以外では拒否します（`… has not been measured for this
 feature`）。OS やアーキテクチャを判定できない場合も同じく拒否します。したがって
-x86_64 の RHEL と、Rocky Linux 10 以外の aarch64 は、実測するまで拒否します。
+RHEL での暗号化収集、RHEL 8 での期限フェンス、Rocky Linux 10 以外の aarch64 は、実測するまで拒否します。
 Ubuntu 26.04 の `sudo` は sudo-rs なので、`--sudo` を付けた収集は記録の検査が拒否します。Red Hat 系での
 ユーザーがインストールした RPM パッケージの一覧は **未確認** で、収集しません
 （`unsupported profile packages`）。

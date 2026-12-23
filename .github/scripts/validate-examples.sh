@@ -32,6 +32,14 @@
 # * Recipes with `plugins:` are validated against a temporary plugin root that
 #   holds this repository's first-party plugin and catalog files, pinned by
 #   sha256 and attesting nothing (see the comment where it is built).
+# * The recipe of the third-party plugin guide is validated the way that guide
+#   says: the sample plugin of examples/third-party-plugin is packaged, installed
+#   unsigned into a development store of its own and loaded with --dev-plugins.
+# * One block is left out by name: the recipe of the plugin quickstart uses
+#   version 0.2.0 of a plugin that the reader makes on that page. The test
+#   tests/plugin_quickstart_docs.rs runs the page as written, including
+#   `sinter validate recipe.yml` on that block; the block is left out only
+#   while that test names the page and the page has that command.
 # --self-test also proves, against synthetic inputs, that an invalid example
 # (YAML and TOML), a
 # docs recipe without `version`, an example with a missing source, a plugin
@@ -211,6 +219,17 @@ for kind, table, suffix in (("catalogs", "catalog", ".catalog.toml"), ("plugins"
 PY2
 chmod 600 "$PLUGIN_ROOT/trust.toml"
 
+# The sample third-party plugin, in a development store of its own (never mixed
+# with the first-party root; only the guide's recipe is validated against it).
+DEV_ROOT="$WORK/dev-root"
+SAMPLE="$ROOT/examples/third-party-plugin"
+mkdir -m 700 "$DEV_ROOT"
+"$SAMPLE/build-package.sh" --out "$WORK/sample.tar.gz" > /dev/null
+sample_digest=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$SAMPLE/example_marker/catalogs/example_marker-0.1.0.catalog.toml")
+if ! out=$("$SINTER" plugin install "$WORK/sample.tar.gz" --unsigned --yes --catalog-sha256 "$sample_digest" --plugin-root "$DEV_ROOT" 2>&1); then
+  echo "::error::the sample third-party plugin does not install: $out"; exit 1
+fi
+
 # Files another example includes are fragments: they are validated as part of
 # the recipe that includes them, not on their own. An included file that git
 # ignores (local secrets the operator generates) is supplied, in the copy only,
@@ -267,7 +286,19 @@ while IFS= read -r f; do
   if grep -qxF "$rel" "$FRAGMENTS"; then
     echo "skip (included by another example): $rel"; continue
   fi
-  if out=$("$SINTER" validate --plugin-root "$PLUGIN_ROOT" "$f" 2>&1); then
+  roots=(--plugin-root "$PLUGIN_ROOT")
+  case "$rel" in docs/en__guides__third-party-plugins__0.yaml|docs/ja__guides__third-party-plugins__0.yaml)
+    roots=(--plugin-root "$DEV_ROOT" --dev-plugins) ;;
+  esac
+  case "$rel" in docs/en__guides__plugin-quickstart__0.yaml|docs/ja__guides__plugin-quickstart__0.yaml)
+    lang=${rel#docs/}; lang=${lang%%__*}
+    if grep -qF '{ id: my_marker, version: 0.2.0 }' "$f" \
+       && grep -qF 'page("en", "plugin-quickstart")' "$ROOT/tests/plugin_quickstart_docs.rs" \
+       && grep -qx 'sinter validate recipe.yml' "$ROOT/docs-site/src/content/docs/$lang/guides/plugin-quickstart.md"; then
+      echo "skip (run as written by tests/plugin_quickstart_docs.rs): $rel"; continue
+    fi ;;
+  esac
+  if out=$("$SINTER" validate "${roots[@]}" "$f" 2>&1); then
     checked=$((checked + 1))
   else
     failed=$((failed + 1)); failed_list="$failed_list$rel"$'\n'; echo "::error::$rel: $out"

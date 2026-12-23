@@ -50,8 +50,10 @@ TOOL_NAMES = ["sysctl", "hostnamectl", "timedatectl", "update-crypto-policies", 
 
 FAKE_SINTER = r'''#!/usr/bin/env python3
 """A stand-in for sinter that follows the documented contract of the v1.16.0
-types (DESIGN §19.3, §49-§57, §60-§63) closely enough for the acceptance
-checks; FAKE_DEFECT breaks one rule. The host is a directory (FAKE_ROOT) plus
+types (DESIGN §19.3, §49-§57, §60-§63) and of the v1.22.0 allowances
+(DESIGN §1.6: accept_risk on the resource and --accept-risk on the run, both
+needed; the v1.21 allow_writable_parents and allow_weaker are load errors)
+closely enough for the acceptance checks; FAKE_DEFECT breaks one rule. The host is a directory (FAKE_ROOT) plus
 a JSON state (FAKE_STATE: kernel values, names, packages, accounts, services,
 owners)."""
 import json, os, re, shutil, sys
@@ -59,6 +61,9 @@ import json, os, re, shutil, sys
 FR = os.environ["FAKE_ROOT"]; SP = os.environ["FAKE_STATE"]
 DEFECT = os.environ.get("FAKE_DEFECT", "")
 A = sys.argv[1:]
+RULES = ("package-trust", "crypto-policy-weaker", "writable-parent")
+FLAGS = [A[i + 1] for i, x in enumerate(A) if x == "--accept-risk"]
+USED = []   # (rule, resource, reason) of the allowances the run used
 
 
 def hp(p):
@@ -176,6 +181,58 @@ class LoadError(Exception):
     pass
 
 
+def allow_state(r, rule, doc=None):
+    """enabled only with both halves; DEFECT allow-declared-only / allow-flag-only take one half for both."""
+    d = rule in (r.get("accept_risk") or []); f = rule in FLAGS
+    if DEFECT == "allow-declared-only":
+        f = f or d
+    if DEFECT == "allow-flag-only":
+        d = d or f
+    # the v1.21 forms read as an allowance (what a product that kept them would do)
+    if doc is not None and rule == "writable-parent" and DEFECT == "writable-old-form-ok" and os.path.dirname((r.get("with") or {}).get("path", "")) in (doc.get("allow_writable_parents") or []):
+        d = f = True
+    if rule == "crypto-policy-weaker" and DEFECT == "allow-weaker-ok" and (r.get("with") or {}).get("allow_weaker"):
+        d = f = True
+    return "enabled" if d and f else "declared" if d else "flag" if f else "neither"
+
+
+def hint(rule, state):
+    if state == "declared":
+        return "This resource declares accept_risk: [%s], but this run does not enable it: run with --accept-risk %s if you mean it." % (rule, rule)
+    if state == "flag":
+        return "This run enables --accept-risk %s, but this resource does not declare it: declare accept_risk: [%s] on this resource if you mean it." % (rule, rule)
+    return "Declare accept_risk: [%s] on this resource and run with --accept-risk %s if you mean it." % (rule, rule)
+
+
+def use(rule, r, reason):
+    if DEFECT != "allowance-unrecorded" and (rule, r["id"], reason) not in USED:
+        USED.append((rule, r["id"], reason))
+
+
+def run_notes(doc):
+    out, declared = [], {}
+    for r in doc.get("resources") or []:
+        for x in r.get("accept_risk") or []:
+            declared.setdefault(x, []).append(r["id"])
+    for x in sorted(declared):
+        if x not in FLAGS:
+            out.append("accept_risk %s is declared but not enabled for this run (resources: %s): the rule refuses as without an allowance; run with --accept-risk %s to enable it" % (x, ", ".join(declared[x]), x))
+    for x in sorted(set(FLAGS)):
+        if x not in declared:
+            out.append("--accept-risk %s is enabled but no resource declares it: it has no effect in this run" % x)
+    return out
+
+
+def writable_refusal(p, wp, st):
+    return ("parent path %s grants group or other write access; refusing unsafe path (drwxrwxrwx); it has no sticky bit, so another user could "
+            "replace entries below it: remove that write access (for example mode 0755), set the sticky bit on a directory owned by root, or "
+            "use another location. Publishing a whole file directly in such a directory is a rule (writable-parent) an administrator may accept: %s" % (wp, hint("writable-parent", st)))
+
+
+def writable_operation(p, wp, op):
+    return ("%s is in %s, a directory other accounts can write to (accept_risk writable-parent allows only publishing a whole file or removing one there): %s is not supported there" % (p, wp, op))
+
+
 def facts():
     osr = {}
     for l in open(hp("/etc/os-release")):
@@ -208,10 +265,20 @@ def expand(path, label_prefix="", chain=()):
 
 
 def check_recipe(path, doc):
+    awp = doc.get("allow_writable_parents")
+    if awp is not None and DEFECT != "writable-old-form-ok":
+        raise LoadError("%s: allow_writable_parents was replaced in v1.22.0 (it lists %s): declare accept_risk: [writable-parent] on each "
+                        "resource that publishes a whole file directly in such a directory and run with --accept-risk writable-parent" % (path, ", ".join(awp)))
     for r in doc.get("resources") or []:
         w = r.get("with") or {}
-        if r["type"] == "dnf_repository" and w.get("gpgcheck") is False and DEFECT != "gpgcheck-false-ok":
-            raise LoadError("%s: dnf_repository gpgcheck: Sinter never writes gpgcheck=0 or repo_gpgcheck=0" % r["id"])
+        for x in r.get("accept_risk") or []:
+            if x not in RULES:
+                raise LoadError("%s: accept_risk: unknown rule %s (valid: %s)" % (r["id"], x, ", ".join(RULES)))
+        if r["type"] == "crypto_policy" and "allow_weaker" in w and DEFECT != "allow-weaker-ok":
+            raise LoadError("%s: allow_weaker was replaced in v1.22.0: declare accept_risk: [crypto-policy-weaker] on this resource and run with --accept-risk crypto-policy-weaker" % r["id"])
+        if r["type"] == "dnf_repository" and w.get("gpgcheck") is False and "package-trust" not in (r.get("accept_risk") or []) and DEFECT != "gpgcheck-false-ok" \
+                and not (DEFECT == "allow-flag-only" and "package-trust" in FLAGS):
+            raise LoadError("%s: dnf_repository: gpgcheck false would switch package signature checking off (rule package-trust). %s" % (r["id"], hint("package-trust", "neither")))
         if r["type"] == "template" and DEFECT != "template-late":
             src = os.path.join(os.path.dirname(path), w["source"])
             for name in re.findall(r"\{\{\s*vars\.(\w+)\s*\}\}", open(src).read()):
@@ -274,6 +341,7 @@ def carry_covers(carry, p):
 
 
 NOTES = [[]]   # the notes of the resource being handled (set per resource)
+CUR_DOC = [None]   # the recipe being run
 
 
 def parent_ok(p, carry, mode_):
@@ -325,7 +393,8 @@ def t_directory(r, w, mode_, carry, run):
     p = w["path"]; md = int(str(w.get("mode", "0755")), 8)
     wp = writable_parent(p)
     if wp:
-        raise Fail("%s is in %s, a directory other accounts can write to (allowed by allow_writable_parents only for publishing a whole file or removing one): a directory is not supported there" % (p, wp))
+        st = allow_state(r, "writable-parent", CUR_DOC[0])
+        raise Fail(writable_operation(p, wp, "a directory") if st == "enabled" else writable_refusal(p, wp, st))
     if exists(p):
         diffs = []
         if mode(p) != md:
@@ -378,10 +447,16 @@ def t_file(r, w, mode_, carry, run, content=None, ctx=None):
     st = w.get("state", "present")
     wp = writable_parent(p)
     notes = ctx["notes"]
-    if wp:
-        if wp not in ctx["awp"] or DEFECT == "writable-refuse":
-            raise Fail("parent %s of %s is writable by other accounts" % (wp, p))
-        notes.append("parent %s is writable by other accounts; allowed by allow_writable_parents" % wp)
+    if wp and mode_ == "audit":
+        # audit observes (read-only, no run flag); the note says whether the resource declares the allowance
+        notes.append("parent %s is writable by other accounts: observed without following links; %s" % (
+            wp, "the resource declares accept_risk writable-parent" if "writable-parent" in (r.get("accept_risk") or []) else "Sinter refuses to change this path"))
+    elif wp:
+        st = allow_state(r, "writable-parent", CUR_DOC[0])
+        if st != "enabled" or DEFECT == "writable-refuse":
+            raise Fail(writable_refusal(p, wp, st))
+        notes.append("parent %s is writable by other accounts; allowed by accept_risk writable-parent" % wp)
+        use("writable-parent", r, "parent %s is writable by other accounts" % wp)
     if st == "absent":
         if not exists(p):
             return []
@@ -414,7 +489,7 @@ def t_file(r, w, mode_, carry, run, content=None, ctx=None):
         diffs.append(("content", "differs", "declared"))
     diffs += file_meta(p, w)
     if diffs and cur == want and wp and DEFECT != "writable-meta" and mode_ != "audit":
-        raise Fail("%s is in %s, a directory other accounts can write to (allowed by allow_writable_parents only for publishing a whole file or removing one): a change of owner, group or mode alone is not supported there" % (p, wp))
+        raise Fail(writable_operation(p, wp, "a change of owner, group or mode alone"))
     if diffs and run:
         publish(p, want, int(str(w.get("mode") or "%o" % mode(p)), 8), (w.get("owner"), w.get("group")))
     if diffs:
@@ -462,9 +537,11 @@ def t_file_merge(r, w, mode_, carry, run, ctx):
     p = w["path"]
     wp = writable_parent(p)
     if wp:
-        if wp not in ctx["awp"]:
-            raise Fail("parent %s is writable by other accounts" % wp)
-        ctx["notes"].append("parent %s is writable by other accounts; allowed by allow_writable_parents" % wp)
+        st = allow_state(r, "writable-parent", CUR_DOC[0])
+        if st != "enabled":
+            raise Fail(writable_refusal(p, wp, st))
+        ctx["notes"].append("parent %s is writable by other accounts; allowed by accept_risk writable-parent" % wp)
+        use("writable-parent", r, "parent %s is writable by other accounts" % wp)
     cur = read(p)
     if cur is None:
         return [] if w.get("state") == "absent" else [("state", "absent", "present")]
@@ -516,6 +593,19 @@ def t_dnf_repository(r, w, mode_, carry, run):
             want[k] = w[k]
     want["enabled"] = "1" if w.get("enabled", True) and DEFECT != "repo-enabled" or DEFECT == "repo-enabled" else "0"
     want["gpgcheck"] = "1"
+    if w.get("gpgcheck") is False:
+        # v1.22.0 rule package-trust: declared (else a load error) and enabled by the run
+        st = allow_state(r, "package-trust")
+        why = "dnf_repository %s in %s: would change the package source of a repository whose section has no gpgcheck=1" % (n, p)
+        if mode_ == "audit":
+            want["gpgcheck"] = "0"   # audit compares the declared keys and changes nothing
+        elif DEFECT == "gpgcheck-false-ok" or (st == "enabled" and DEFECT != "package-trust-ignored"):
+            want["gpgcheck"] = "0"
+            if st == "enabled":
+                use("package-trust", r, why)
+        else:
+            raise Fail("%s: refusing to change the package source of the repository %s in %s: its section has no gpgcheck=1; declare gpgcheck: true; "
+                       "Sinter does not enable a repository whose packages are not signature-checked (rule package-trust). %s" % (r["id"], n, p, hint("package-trust", st)))
     if w.get("repo_gpgcheck"):
         want["repo_gpgcheck"] = "1"
     have = secs.get(n)
@@ -578,8 +668,12 @@ def t_crypto_policy(r, w, mode_, carry, run):
     for sub in want.split(":")[1:]:
         if not os.path.exists(hp("/usr/share/crypto-policies/policies/modules/%s.pmod" % sub)):
             raise Fail("%s: the module %s is not defined on this host (looked for /usr/share/crypto-policies/policies/modules/%s.pmod)" % (r["id"], sub, sub))
-    if "NO-SHA1" in cur.split(":") and "NO-SHA1" not in want.split(":") and not w.get("allow_weaker") and DEFECT != "crypto-weaken":
-        raise Fail("%s: the hardening subpolicy NO-SHA1 is applied on the host and missing from the declared policy; removing it weakens the policy, so it must be explicit (allow_weaker: true)" % r["id"])
+    if "NO-SHA1" in cur.split(":") and "NO-SHA1" not in want.split(":") and DEFECT != "crypto-weaken":
+        why = "the hardening subpolicy NO-SHA1 is applied on the host and missing from the declared policy; removing it weakens the policy (rule crypto-policy-weaker)"
+        st = allow_state(r, "crypto-policy-weaker")
+        if st != "enabled":
+            raise Fail("%s: %s. %s" % (r["id"], why, hint("crypto-policy-weaker", st)))
+        use("crypto-policy-weaker", r, "crypto_policy: " + why)
     if run:
         s["crypto"] = want; save_state(s)
     return [("policy", cur, want)]
@@ -715,11 +809,16 @@ def t_package(r, w, mode_, carry, run):
         if w.get("state", "present") == "present":
             s["packages"].append(n)
             if n == "tuned":
+                # a dependency the install adds (V0 H-1: the restore must remove it too); kept when it was there
+                for dep in s.get("tuned_deps", ["tuned-fake-dep"]):
+                    if dep not in s["packages"]:
+                        s["packages"].append(dep)
                 os.makedirs(hp("/usr/sbin"), exist_ok=True); open(hp("/usr/sbin/tuned-adm"), "w").write("")
                 os.makedirs(hp("/etc/tuned"), exist_ok=True)
                 s["units"].append("tuned")
             if n == "postgresql17-server":
                 s["packages"] += ["postgresql17", "postgresql17-libs"]
+                s.setdefault("keys", []).append("gpg-pubkey-08b40d20-416c3a2b")   # the PGDG key the install imports
                 for pool in ("users", "groups"):
                     if "postgres" not in s[pool]:
                         s[pool].append("postgres")
@@ -912,7 +1011,7 @@ def when_ok(r, doc):
 def run_recipe(path, phase, label, carry, skip=()):
     doc = yload(open(path).read())
     check_recipe(path, doc)
-    awp = doc.get("allow_writable_parents") or []
+    CUR_DOC[0] = doc
     resources, failed = [], False
     carry["me"] = None
     for r in doc.get("resources") or []:
@@ -920,7 +1019,7 @@ def run_recipe(path, phase, label, carry, skip=()):
             continue
         carry["me"] = "%s (recipe %s)" % (r["id"], label) if label else r["id"]
         w = r.get("with") or {}
-        ctx = {"notes": [], "awp": awp, "diff": None, "reason": None}
+        ctx = {"notes": [], "diff": None, "reason": None}
         NOTES[0] = ctx["notes"]
         out = {"id": r["id"], "type": r["type"], "change": "none", "unknown": False, "execution": "not_run",
                "verification": "not_performed", "disposition": "normal", "reason": None, "notes": ctx["notes"], "diff": None,
@@ -977,6 +1076,15 @@ def run_recipe(path, phase, label, carry, skip=()):
     rc = (4 if phase == "plan" else 5) if failed else 0
     res = [{k: x[k] for k in ("id", "type", "change", "unknown", "execution", "verification", "disposition", "reason", "notes", "diff")} for x in resources]
     d = {"mode": phase, "status": "success" if not failed else ("plan_error" if phase == "plan" else "apply_failed"), "resources": res}
+    if USED:
+        d["allowances"] = [{"rule": a, "resource": b, "host": "fixture-vm", "reason": c} for a, b, c in USED]
+    # a refusal that ends a plan prints no run report, so no run notes (src/engine.rs: a resource error
+    # in plan returns SinterError::plan; V0 finding H-3); apply reports the run, notes included
+    notes = run_notes(doc) if not (phase == "plan" and failed) else []
+    if DEFECT == "notes-missing-in-apply" and phase == "apply":
+        notes = []
+    if notes:
+        d["allowance_notes"] = notes
     if doc.get("backup") and phase != "audit":
         d["backup"] = backup(doc, skip, phase)
     return rc, d
@@ -1059,11 +1167,18 @@ def main():
     text = "--format" not in A
     try:
         items, nested = expand(path)
+        if FLAGS and cmd not in ("plan", "apply"):
+            sys.stderr.write("sinter: --accept-risk is for plan and apply\n"); return 2
+        for x in FLAGS:
+            if x not in RULES:
+                sys.stderr.write("sinter: --accept-risk %s: unknown rule (valid: %s)\n" % (x, ", ".join(RULES))); return 2
         if cmd == "validate":
             for label, p in items:
                 d = yload(open(p).read()); check_recipe(p, d)
-                for wd in d.get("allow_writable_parents") or []:
-                    print("warning: allow_writable_parents lists %s: Sinter publishes and removes whole files in it although other accounts can write to it" % wd)
+                for r in d.get("resources") or []:
+                    if "writable-parent" in (r.get("accept_risk") or []):
+                        print("warning: %s declares accept_risk writable-parent: with --accept-risk writable-parent, Sinter publishes and removes whole "
+                              "files directly in a directory other accounts can write to; those accounts can still replace or remove what Sinter wrote there" % r["id"])
             if len(items) > 1 or nested:
                 print("ok: bundle %s: %d recipe(s) from %d nested bundle(s)" % (yload(open(path).read()).get("name"), len(items), nested))
             else:
@@ -1188,6 +1303,19 @@ if me == "tuned-adm":
         open(hp("/etc/tuned/active_profile"), "w").write("")
     sys.exit(0)
 
+def drop_package(s, n):
+    if n in s["packages"]:
+        s["packages"].remove(n)
+    if n in s.get("keys", []):
+        s["keys"].remove(n)
+    if n == "tuned":
+        for p in ("/usr/sbin/tuned-adm",):
+            if os.path.exists(hp(p)):
+                os.remove(hp(p))
+        if "tuned" in s["units"]:
+            s["units"].remove("tuned")
+
+
 if me == "modprobe":
     if S().get("no_dummy"):
         sys.stderr.write("modprobe: FATAL: Module dummy not found in directory /lib/modules/6.0.0-fake\n"); sys.exit(1)
@@ -1199,12 +1327,22 @@ if me == "rpm":
     s = S()
     if "-qa" in a:
         print("\n".join(sorted(s["packages"]))); sys.exit(0)
+    if "-e" in a:   # v1.22.0 (V0 H-1/H-2): the harness removes exactly the names it lists
+        if not s.get("remove_ignored"):
+            for n in [x for x in a if not x.startswith("-")]:
+                drop_package(s, n)
+        W(s); sys.exit(0)
     if "gpg-pubkey" in a:
-        print("PostgreSQL RPM Repository <synthetic@example.invalid> public key" if "postgresql17-server" in s["packages"] else "")
+        if any("%{SUMMARY}" in x for x in a):
+            print("PostgreSQL RPM Repository <synthetic@example.invalid> public key" if "postgresql17-server" in s["packages"] else "")
+        else:   # name-version-release of every imported key
+            print("\n".join(sorted(s.get("keys", []))))
         sys.exit(0)
     sys.exit(0 if a[-1] in s["packages"] else 1)
 
 if me == "dpkg-query":
+    if any("db:Status-Abbrev" in x for x in a):   # the installed set (v1.22.0 package snapshots)
+        print("\n".join("ii  %s" % n for n in sorted(S()["packages"]))); sys.exit(0)
     print("install ok installed" if "tuned" in S()["packages"] else "unknown ok not-installed", end="")
     sys.exit(0)
 
@@ -1242,16 +1380,10 @@ if me in ("apt-get", "dnf"):
         sys.exit(0)
     if q[:1] == ["list"]:
         sys.exit(0 if s.get("tuned_candidate", "x") != "(none)" else 1)
-    if q[:1] == ["remove"]:
-        for n in q[1:]:
-            if n in s["packages"]:
-                s["packages"].remove(n)
-            if n == "tuned":
-                for p in ("/usr/sbin/tuned-adm",):
-                    if os.path.exists(hp(p)):
-                        os.remove(hp(p))
-                if "tuned" in s["units"]:
-                    s["units"].remove("tuned")
+    if q[:1] in (["remove"], ["purge"]):
+        if not s.get("remove_ignored"):
+            for n in q[1:]:
+                drop_package(s, n)
         W(s); sys.exit(0)
     sys.exit(99)
 
@@ -1468,7 +1600,8 @@ def world(label, root, **over):
         over.pop("bin")
     os.symlink("/usr/share/zoneinfo/Etc/UTC", root + "/etc/localtime")
     st = {"sysctl": {"vm.dirty_expire_centisecs": "3000"}, "hostname": {"static": "fixture-vm", "transient": "fixture-vm", "pretty": ""},
-          "crypto": "DEFAULT", "packages": ["tuned"] if tuned else [], "units": ["tuned"] if tuned else [],
+          "crypto": "DEFAULT", "packages": ["base-files", "coreutils"] + (["tuned"] if tuned else []), "units": ["tuned"] if tuned else [],
+          "keys": ["gpg-pubkey-0badc0de-5e000000"] if rh else [],
           "services": {"tuned": {"active": True, "enabled": True}} if tuned else {}, "users": ["root"], "groups": ["root"],
           "owners": {}, "hosts_resolvable": [], "tuned_candidate": "2.21.0-1",
           "module_list": MODULE_LIST_EL9 if major == 9 else None,
@@ -1562,7 +1695,21 @@ def run_section(label, defect="", table=TABLE_PATH, keep=None, grab="", budget=N
         return Run(ok, bad, na, out, json.load(open(sp)), left, {root: "", d: "/var/tmp/sinter-acceptance"})
 
 
-V116 = [l.strip() for l in open(IDS_PATH) if l.strip().startswith("v116-")]
+# the checks of the v1160-checks section: the v116-* ids and the v122-* ids of the
+# v1.22.0 kit revision (OD-P2B-2), which replaced v116-writable-publish,
+# v116-dnf-repository-gpgcheck-refused and v116-crypto-policy in that section
+# The three v122-dnf-arch-qualified* checks (DNF NAME.ARCH) are in their own section,
+# v122-multiarch-checks (test_acceptance_v122_multiarch.py), not in this one.
+# Groups W, T, L, side effects and target dependency (Phase 2-D-R1) have their own sections too
+# (test_acceptance_v122_kita.py).
+KITA = ("v122-weak-deps-", "v122-recommends-", "v122-package-trust-", "v122-pkg-", "v122-target-dep-")
+MULTIARCH = ("v122-dnf-arch-qualified", "v122-dnf-arch-qualified-remove", "v122-dnf-arch-qualified-unavailable")
+# the checks of the v122-kb-* sections (test_acceptance_v122_groups.py)
+V122KB = ("v122-ansible-equivalence", "v122-account-dot-names", "v122-user-comment", "v122-user-lock-aging", "v122-user-fence-refused", "v122-sysctl-slash-name",
+          "v122-service-masked", "v122-service-masked-refusals", "v122-selinux-boolean", "v122-selinux-boolean-unsupported", "v122-nm-mtu-zone",
+          "v122-nm-checkpoint-rollback", "v122-crypto-policy-el10-weaker")
+V116 = [l.strip() for l in open(IDS_PATH) if l.strip().startswith(("v116-", "v122-")) and l.strip() not in MULTIARCH + V122KB and not l.strip().startswith(KITA)]
+V122 = [c for c in V116 if c.startswith("v122-")]
 PG = ["v116-pg-plan", "v116-pg-apply", "v116-pg-reapply", "v116-pg-audit"]
 TUNED = ["v116-tuned-profile", "v116-tuned-verify", "v116-tuned-off"]
 
@@ -1587,7 +1734,7 @@ class PassAndNotApplicable(unittest.TestCase):
         self.assertEqual(r.state["sysctl"]["vm.dirty_expire_centisecs"], "3000")
         self.assertEqual(r.state["hostname"], {"static": "fixture-vm", "transient": "fixture-vm", "pretty": ""})
         self.assertEqual(r.state["crypto"], "DEFAULT")
-        self.assertEqual(r.state["packages"], ["tuned"])
+        self.assertEqual(r.state["packages"], ["base-files", "coreutils", "tuned"])   # the base set of the world, as before
         self.assertNotIn("sinteracc", r.state["users"]); self.assertNotIn("postgres", r.state["users"])
         self.assertIn("== observe v116-crypto-ssh policy=DEFAULT:NO-SHA1 ", r.out)
         self.assertIn("V116_DNF_MODULE stream=18 state_before=default/absent", r.out)
@@ -1596,10 +1743,10 @@ class PassAndNotApplicable(unittest.TestCase):
         r = run_section("ubuntu2404", tuned_installed=False)
         self.assertRun(r, na=[(c, "NOT_DNF_HOST") for c in PG])
         self.assertIn("== observe v116-os family=debian major=24 dnf=absent", r.out)
-        for tag in ("V116_DNF_REPO refusal plan=4:yes", "V116_DNF_MODULE refusal plan=4:yes", "V116_CRYPTO refusal plan=4:yes"):
+        for tag in ("V116_DNF_REPO refusal plan=4:yes", "V116_DNF_MODULE refusal plan=4:yes", "V122_CRYPTO refusal plan=4:yes"):
             self.assertIn(tag, r.out)
         # tuned was installable: installed by the check, removed again
-        self.assertEqual(r.state["packages"], [])
+        self.assertEqual(r.state["packages"], ["base-files", "coreutils"])   # the base set of the world, as before
         self.assertIn("V116_LOCALE_BEFORE file=/etc/default/locale", r.out)
 
     def test_el10_module_streams_not_applicable(self):
@@ -1608,7 +1755,7 @@ class PassAndNotApplicable(unittest.TestCase):
                 r = run_section(label, no_module_streams=True)
                 self.assertRun(r, na=[("v116-dnf-module", "NO_MODULE_STREAMS")])
                 self.assertIn("== observe v116-dnf-modules modules_d=empty list=empty rows=0 source=cache", r.out)
-                self.assertIn("V116_CRYPTO missing_module=4:yes:DEFAULT current=0:['none']:DEFAULT", r.out)
+                self.assertIn("V122_CRYPTO missing_module=4:yes:DEFAULT current=0:['none']:DEFAULT", r.out)
                 self.assertRegex(r.out, r"V116_DNF_MODULE_EL10 plan=0 apply=5 ")
 
     def test_tuned_not_installable_on_ubuntu(self):
@@ -1722,15 +1869,27 @@ class EachDefectFailsItsCheck(unittest.TestCase):
         "parents-touch": ("rocky9", ["v116-directory-parents"]),
         "template-late": ("ubuntu2404", ["v116-template-undefined-var"]),
         "backup-all": ("rocky9", ["v116-skip-resource-backup"]),
-        "writable-refuse": ("rocky9", ["v116-writable-publish", "v116-writable-staging-cleanup"]),
+        "writable-refuse": ("rocky9", ["v122-writable-publish", "v116-writable-staging-cleanup"]),
         "stage-left": ("ubuntu2404", ["v116-writable-staging-cleanup"]),
         "writable-meta": ("rocky9", ["v116-writable-refusals"]),
         "planted-leak": ("ubuntu2404", ["v116-writable-planted"]),
         "merge-dup": ("rocky9", ["v116-file-merge"]),
-        "gpgcheck-false-ok": ("ubuntu2404", ["v116-dnf-repository-gpgcheck-refused"]),
+        # v1.22.0 kit revision (OD-P2B-2): gpgcheck=0 written without the allowance (no load error, no refusal)
+        "gpgcheck-false-ok": ("rocky9", ["v122-dnf-repository-package-trust-refused"]),
+        # the allowance applied with one half only (declaration without the flag, flag without the declaration)
+        "allow-declared-only": ("rocky9", ["v122-writable-half-refused", "v122-crypto-policy", "v122-dnf-repository-package-trust-refused"]),
+        "allow-flag-only": ("rocky9", ["v122-writable-half-refused", "v122-crypto-policy", "v122-dnf-repository-package-trust-refused"]),
+        # the v1.21 forms silently accepted (read as the allowance) instead of the migration load error
+        "writable-old-form-ok": ("rocky9", ["v122-writable-old-form-refused"]),
+        "allow-weaker-ok": ("rocky9", ["v122-crypto-policy-old-form-refused"]),
+        "allow-weaker-ok-ubuntu": ("ubuntu2404", ["v122-crypto-policy-old-form-refused"]),
+        # both halves present but gpgcheck: false still refused (the v1.16-v1.21 behaviour)
+        "package-trust-ignored": ("rocky9", ["v122-dnf-repository-package-trust-allowed"]),
+        # an allowance used but not listed in the run report
+        "allowance-unrecorded": ("rocky9", ["v122-writable-publish", "v122-crypto-policy", "v122-dnf-repository-package-trust-allowed"]),
         "repo-enabled": ("rocky9", ["v116-dnf-repository"]),
         "module-noverify": ("rocky9", ["v116-dnf-module"]),
-        "crypto-weaken": ("rocky9", ["v116-crypto-policy"]),
+        "crypto-weaken": ("rocky9", ["v122-crypto-policy"]),
         "sysctl-noboot": ("ubuntu2404", ["v116-sysctl"]),
         "hostname-transient": ("rocky9", ["v116-hostname"]),
         "tz-copy": ("ubuntu2404", ["v116-timezone"]),
@@ -1757,7 +1916,9 @@ class EachDefectFailsItsCheck(unittest.TestCase):
         "plan-runs-initdb": ("rocky10", ["v116-pg-plan"]),
         "sysctl-sticky": ("rocky9", ["v116-no-residue"]),
         # M3 of audit G: another refusal sentence is not the documented refusal
-        "refusal-other-text": ("ubuntu2404", ["v116-dnf-repository", "v116-dnf-module", "v116-crypto-policy"]),
+        "refusal-other-text": ("ubuntu2404", ["v116-dnf-repository", "v116-dnf-module", "v122-crypto-policy", "v122-dnf-repository-package-trust-allowed"]),
+        # v1.22.0 Phase 2-D (V0 H-3): the run notes are judged in the refused apply, which reports the run
+        "notes-missing-in-apply": ("rocky9", ["v122-writable-half-refused", "v122-crypto-policy", "v122-dnf-repository-package-trust-refused"]),
     }
 
     def test_each_defect(self):
@@ -1768,7 +1929,7 @@ class EachDefectFailsItsCheck(unittest.TestCase):
             over = {"tuned_installed": False} if label == "ubuntu2404" else {}
             if label == "rocky10":
                 over["no_module_streams"] = True
-            return defect, ids, run_section(label, defect, **over)
+            return defect, ids, run_section(label, defect.replace("-ubuntu", ""), **over)
         # each run has its own temporary host, state and PATH: they do not share anything
         with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as ex:
             runs = list(ex.map(one, self.CASES.items()))
@@ -1780,6 +1941,68 @@ class EachDefectFailsItsCheck(unittest.TestCase):
                 covered.update(ids)
         # every new check has at least one defect that fails it
         self.assertEqual(sorted(set(V116) - covered), [])
+
+
+class PackageRestore(unittest.TestCase):
+    """v1.22.0 Phase 2-D (V0 H-1, H-2): a restore removes exactly the packages and rpm key imports its block
+    added, dependencies included, never one that was there before; v116-no-residue compares both sets."""
+
+    def test_tuned_and_its_dependency_are_removed_exactly(self):
+        r = run_section("ubuntu2404", tuned_installed=False)
+        self.assertIn("v116-no-residue", r.ok, r.out)
+        self.assertEqual(sorted(r.state["packages"]), ["base-files", "coreutils"], r.out)
+        self.assertIn("V116_PKG_RESTORE tuned added=2 keys=0 same=ok", r.out)
+        self.assertRegex(r.out, r"V116_NO_RESIDUE .* pkgs=ok")
+
+    def test_a_package_that_was_there_before_is_kept(self):
+        r = run_section("ubuntu2404", tuned_installed=False, packages=["base-files", "coreutils", "tuned-fake-dep"])
+        self.assertIn("v116-no-residue", r.ok, r.out)
+        self.assertIn("tuned-fake-dep", r.state["packages"])
+        self.assertIn("V116_PKG_RESTORE tuned added=1 keys=0 same=ok", r.out)
+
+    def test_postgresql_packages_and_the_imported_key_are_removed_the_older_key_is_kept(self):
+        r = run_section("rocky9")
+        self.assertIn("v116-no-residue", r.ok, r.out)
+        self.assertEqual(r.state["keys"], ["gpg-pubkey-0badc0de-5e000000"], r.out)
+        self.assertFalse([p for p in r.state["packages"] if p.startswith("postgresql")], r.out)
+        self.assertIn("V116_PKG_RESTORE pg added=3 keys=1 same=ok", r.out)
+
+    def test_many_dependencies_and_upper_case_names_are_removed(self):
+        # Rocky Linux 10: tuned brings 71 other packages, most of them perl modules such as perl-Carp
+        deps = ["perl-Carp", "perl-Text-Tabs+Wrap", "perl-IO-Socket-SSL"] + ["perl-Dep%d" % i for i in range(68)]
+        r = run_section("rocky9", tuned_installed=False, tuned_deps=deps)
+        self.assertIn("v116-no-residue", r.ok, r.out)
+        self.assertIn("V116_PKG_RESTORE tuned added=72 keys=0 same=ok", r.out)
+        self.assertFalse(set(deps) & set(r.state["packages"]), r.out)
+
+    def test_a_strange_name_or_too_many_additions_remove_nothing_and_fail(self):
+        for deps in (["-e", "x"], ["a;b"], ["dep%d" % i for i in range(200)]):
+            with self.subTest(deps=deps[:2]):
+                r = run_section("rocky9", tuned_installed=False, tuned_deps=deps)
+                self.assertIn("V116_PKG_RESTORE tuned skipped=unexpected-names", r.out)
+                self.assertIn("v116-no-residue", r.bad, r.out)
+                self.assertTrue(set(deps) <= set(r.state["packages"]), r.out)
+
+    def test_a_removal_that_did_not_happen_fails_no_residue(self):
+        for label, over in (("ubuntu2404", {"tuned_installed": False}), ("rocky9", {})):
+            with self.subTest(label=label):
+                r = run_section(label, remove_ignored=True, **over)
+                self.assertIn("v116-no-residue", r.bad, r.out)
+                self.assertRegex(r.out, r"V116_NO_RESIDUE .* pkgs=DIFF")
+
+    def test_an_unreadable_snapshot_removes_nothing_and_fails(self):
+        r = run_section("ubuntu2404", tuned_installed=False, packages=[])
+        self.assertIn("V116_PKG_RESTORE tuned skipped=snapshot-unknown", r.out)
+        self.assertIn("v116-no-residue", r.bad, r.out)
+        self.assertIn("tuned", r.state["packages"])   # nothing was removed
+
+    def test_the_refused_plan_notes_are_recorded_not_judged(self):
+        r = run_section("rocky9")
+        self.assertIn("v122-writable-half-refused", r.ok, r.out)
+        self.assertIn("v122-crypto-policy", r.ok, r.out)
+        self.assertIn("== observe v122-writable-half-plan-notes declared=no flag=no", r.out)
+        self.assertIn("== observe v122-crypto-plan-notes flag=no declared=no", r.out)
+        self.assertIn("== observe v122-dnf-repo-plan-notes declared=no", r.out)
 
 
 class RC3Expectations(unittest.TestCase):
@@ -1957,8 +2180,11 @@ class TimeWindows(unittest.TestCase):
 
     def test_slow_blocks_before_postgresql_no_longer_take_its_time(self):
         # round 2 on rhel9: the blocks before PostgreSQL took about 664 s; here every dnf, rpm and sinter
-        # command of them is slow enough that the base window ends far beyond the old 660 s share
-        r = run_section("rhel9", costs={"dnf": 1500, "sinter:validate": 300, "sinter:plan": 1200, "sinter:apply": 1200, "sinter:audit": 900})
+        # command of them is slow enough that the base window ends far beyond the old 660 s share.
+        # v1.22.0 OD-P2B-2: the revised writable, dnf_repository and crypto_policy blocks run about 30 more
+        # sinter commands, so the per-command costs are 900/900/700 cs (was 1200/1200/900) to keep this
+        # scenario where it was meant to be: beyond 660 s, inside the 1200 s base window (measured 964 s)
+        r = run_section("rhel9", costs={"dnf": 1500, "sinter:validate": 300, "sinter:plan": 900, "sinter:apply": 900, "sinter:audit": 700})
         t = timing(r.out)
         base = sum(float(t[b]["elapsed"][:-1]) for b in BLOCKS[:BLOCKS.index("pg")])
         self.assertGreater(base, 660, r.out)
@@ -1988,7 +2214,7 @@ class TimeWindows(unittest.TestCase):
         self.assertRegex(r.out, r"(?m)^== timing v116-cmd block=pg tool=sinter:apply cap=900s granted=\d+s rc=124 elapsed=\S+ timeout=yes$")
         self.assertEqual(timing(r.out)["pg"]["ran"], "yes", r.out)
         self.assertGreater(int(timing(r.out)["pg"]["timeouts"]), 0, r.out)
-        self.assertEqual(r.state["packages"], ["tuned"], r.out)   # the restore ran
+        self.assertEqual(r.state["packages"], ["base-files", "coreutils", "tuned"], r.out)   # the restore ran
         self.assertEqual(r.root_left, [], r.out)
 
     def test_the_ceiling_bounds_every_window(self):
@@ -2065,12 +2291,13 @@ class TimeWindows(unittest.TestCase):
         self.assertEqual(r.root_left, [], r.out)
 
     def test_restores_retries_and_not_applicable_blocks_are_recorded(self):
-        r = run_section("rocky9", costs={"dnf": 200}, module_list_no_cache=True)
+        r = run_section("rocky9", costs={"dnf": 200, "rpm": 200}, module_list_no_cache=True)
         t = timing(r.out)
         self.assertEqual(t["dnf-module"]["retries"], "1", t["dnf-module"])
         self.assertIn("v116-dnf-module", r.ok)
-        self.assertGreater(int(t["pg"]["restores"]), 0, t["pg"])   # the bundle's restore (dnf remove, module reset) is timed
-        self.assertRegex(r.out, r"(?m)^== timing v116-cmd block=pg tool=restore:dnf:remove ")
+        self.assertGreater(int(t["pg"]["restores"]), 0, t["pg"])   # the bundle's restore (rpm -e of exactly the added set, module reset) is timed
+        self.assertRegex(r.out, r"(?m)^== timing v116-cmd block=pg tool=restore:rpm ")   # v1.22.0 (V0 H-1): rpm -e, not dnf remove
+        self.assertRegex(r.out, r"(?m)^== timing v116-cmd block=pg tool=restore:dnf:module ")
         u = timing(run_section("ubuntu2404", costs={}).out)
         self.assertEqual((u["pg"]["ran"], u["pg"].get("why"), u["pg"]["checks"]), ("no", "not-applicable", "ok:0,fail:0,na:4"), u["pg"])
         s = timing(run_section("rocky9", budget=0, costs={}).out)
@@ -2080,7 +2307,7 @@ class TimeWindows(unittest.TestCase):
         text = open(TARGET, encoding="utf-8").read()
         g = lambda n: int(re.search(r"^%s=(\d+)   #" % n, text, re.M).group(1))
         hard = g("V6_BUDGET") + g("V6_PG_WINDOW") + g("V6_TAIL_WINDOW")
-        worst = 23 * 60 + hard + 420 + 165 + 90      # README "Time budget": base checks + section + restores + reads after it
+        worst = 23 * 60 + hard + 420 + 165 + 90 + 1200 + 300 + 40 * 60      # the last three: KB_BUDGET of the v122-kb-* sections and their restores, the time planned for the groups of test_acceptance_v122_kita.py; README "Time budget": base checks + section + restores + reads after it
         run = open(os.path.join(HARNESS, "run-target.sh"), encoding="utf-8").read()
         tries = int(re.search(r"POLL_TRIES=\$\{SINTER_ACCEPT_POLL_TRIES:-(\d+)\}", run).group(1))
         intv = int(re.search(r"POLL_INT=\$\{SINTER_ACCEPT_POLL_INTERVAL:-(\d+)\}", run).group(1))
@@ -2135,7 +2362,7 @@ class RawVerdictOnSectionLogs(unittest.TestCase):
     """raw-verdict.py on whole logs: the section's lines plus the other checks of the expected list."""
 
     def full_log(self, label, r, drop=None, extra=()):
-        others = [c for c in IDS if not c.startswith("v116-") and c != "nm-profile-crud"]
+        others = [c for c in IDS if c not in V116 and c != "nm-profile-crud"]
         lines = ["== acceptance start 2026-09-01T01:00:30Z label=%s" % label]
         if label.startswith("ubuntu"):
             lines += ["== observe nm-presence nmcli=absent service=not-found", "== check nm-profile-crud NOT_APPLICABLE NM_NOT_INSTALLED"]
@@ -2399,6 +2626,10 @@ class ManifestCheckerProofs(unittest.TestCase):
         self.assertEqual(errors, ["logs/rocky9.log: NOT_APPLICABLE v116-pg-plan NOT_DNF_HOST is not allowed for rocky9"])
 
 
+def text_all():
+    return open(TARGET, encoding="utf-8").read()
+
+
 def load_module(path, name):
     spec = importlib.util.spec_from_file_location(name, path)
     m = importlib.util.module_from_spec(spec)
@@ -2410,8 +2641,19 @@ class Static(unittest.TestCase):
     def test_expected_ids_once_and_table_entries(self):
         ids = [l.strip() for l in open(IDS_PATH) if l.strip()]
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertEqual(len(ids), 112)   # 105 of v1.16.0 and the 7 v117-* checks of v1.17.0
-        self.assertEqual(len(V116), 29)  # 28 of RC 2 and v116-secrets-keygen (RC 3)
+        self.assertEqual(len(ids), 119 + 13 + len([i for i in ids if i.startswith(KITA)]))   # 105 of v1.16.0, the 7 v117-* checks of v1.17.0, v1.22.0 OD-P2B-2 (-3 +7) and the 3 v122-dnf-arch-qualified* of the v122-multiarch-checks section; + the 13 of the v122-kb-* sections
+        for c in MULTIARCH + V122KB:
+            self.assertEqual(ids.count(c), 1, c)
+            self.assertNotRegex(section(), r"check %s (ok|FAIL)" % re.escape(c))
+        # 28 of RC 2 and v116-secrets-keygen (RC 3); v1.22.0 OD-P2B-2: v116-writable-publish,
+        # v116-dnf-repository-gpgcheck-refused and v116-crypto-policy replaced by seven v122-* checks
+        self.assertEqual(len(V116), 33)
+        self.assertEqual(V122, ["v122-crypto-policy", "v122-crypto-policy-old-form-refused", "v122-dnf-repository-package-trust-allowed",
+                                "v122-dnf-repository-package-trust-refused", "v122-writable-half-refused", "v122-writable-old-form-refused",
+                                "v122-writable-publish"])
+        for gone in ("v116-writable-publish", "v116-dnf-repository-gpgcheck-refused", "v116-crypto-policy"):
+            self.assertNotIn(gone, ids)
+            self.assertNotIn("check %s " % gone, text_all())
         text = section()
         for c in V116:
             self.assertEqual(ids.count(c), 1, c)
@@ -2490,7 +2732,9 @@ class RealBinaryLoadsEveryRecipe(unittest.TestCase):
                 self.assertGreater(len(recipes), 20, r.out)
                 for f in recipes:
                     p = subprocess.run([exe, "validate", f], capture_output=True, text=True)
-                    want = 2 if os.path.basename(f) in ("t.yaml", "dr0.yaml") else 0
+                    # load errors on purpose: the undeclared template variable, gpgcheck: false without
+                    # the declaration, and the v1.21 forms allow_writable_parents and allow_weaker
+                    want = 2 if os.path.basename(f) in ("t.yaml", "dr0.yaml", "wo.yaml", "cpo.yaml") else 0
                     self.assertEqual(p.returncode, want, f + "\n" + open(f).read() + p.stdout + p.stderr)
 
 

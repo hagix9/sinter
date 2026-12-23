@@ -97,7 +97,7 @@ ok: 172 resource(s), 12 handler(s), 40 var(s)
 ```sh title="Builder"
 cd ~/sinter/examples/openstack
 . ~/sinter-os.env
-sinter plan all-in-one.yaml --host "$AIO_IP" --user "$USER" --identity "$SSH_KEY" --sudo 2>&1 | tee ~/os-plan.log
+sinter plan all-in-one.yaml --host "$AIO_IP" --user "$USER" --identity "$SSH_KEY" --sudo --accept-risk package-trust 2>&1 | tee ~/os-plan.log
 grep -c '^?' ~/os-plan.log
 ```
 
@@ -121,6 +121,25 @@ Plan never runs commands, so on a new host it cannot predict resources that depe
 | `--user "$USER"` | the SSH user (the same name as on the builder) |
 | `--identity "$SSH_KEY"` | the key from step 2 |
 | `--sudo` | run the operations on the AIO node as root through passwordless `sudo -n` |
+| `--accept-risk package-trust` | enable, for this run only, the allowance that the three repository files declare (see below) |
+
+<Aside type="caution" title="Why --accept-risk package-trust">
+The self-built, NFV SIG and RDO repositories are unsigned, so their repository files (`repo_nfv_ovs`, `repo_rdo_deps`,
+`repo_gazpacho` in `components/repos.yaml`) set `gpgcheck=0`
+(see [Security limitations](/en/tutorials/openstack-aio/overview/#security-limitations)).
+Sinter refuses by default to write a repository file that turns signature checking off (the content rule `package-trust`).
+Writing them is allowed only when both halves are present:
+
+- the resource declares the allowance: `accept_risk: [package-trust]` (the recipe already does);
+- the run enables it: `--accept-risk package-trust` on `plan` and `apply`.
+
+This is the administrator's explicit decision to accept the risk for these files only; nothing else is allowed by it.
+Without the option, `plan` and `apply` refuse these resources with a message that names the rule `package-trust`
+(see [Troubleshooting](/en/tutorials/openstack-aio/troubleshooting/#refused-by-the-package-trust-rule)).
+When a run uses the allowance, `plan` and `apply` print one line for it after the resource lines,
+in the form `allowance package-trust on <resource> (host <host>): <file and setting>`.
+The samples on this page come from the acceptance, whose Sinter had no allowance, so they do not show these lines.
+</Aside>
 
 ## 4-5. First apply <Badge text="Run in acceptance" variant="success" />
 
@@ -129,7 +148,7 @@ This builds OpenStack. It took about 21 minutes in the acceptance. Run it inside
 ```sh title="Builder (inside tmux)"
 cd ~/sinter/examples/openstack
 . ~/sinter-os.env
-sinter apply all-in-one.yaml --host "$AIO_IP" --user "$USER" --identity "$SSH_KEY" --sudo 2>&1 | tee ~/os-apply1.log
+sinter apply all-in-one.yaml --host "$AIO_IP" --user "$USER" --identity "$SSH_KEY" --sudo --accept-risk package-trust 2>&1 | tee ~/os-apply1.log
 ```
 
 ```text title="Success (end of the output; the acceptance's values)"
@@ -169,7 +188,7 @@ Run the same command again. Everything is already in the desired state, so nothi
 ```sh title="Builder"
 cd ~/sinter/examples/openstack
 . ~/sinter-os.env
-sinter apply all-in-one.yaml --host "$AIO_IP" --user "$USER" --identity "$SSH_KEY" --sudo 2>&1 | tee ~/os-apply2.log
+sinter apply all-in-one.yaml --host "$AIO_IP" --user "$USER" --identity "$SSH_KEY" --sudo --accept-risk package-trust 2>&1 | tee ~/os-apply2.log
 ```
 
 ```text title="Success (end of the output)"
@@ -181,12 +200,16 @@ summary: 0 changed, 0 possible, 0 failed, 0 indeterminate, 172 total
 status: success
 ```
 
+Pass the same options as in 4-5, `--accept-risk package-trust` included.
+When nothing changes, no repository file is written and no allowance line is printed.
+
 **How to tell it worked**: `0 changed`. If changes remain, see
 [Changes remain on re-apply](/en/tutorials/openstack-aio/troubleshooting/#changes-remain-on-re-apply).
 
 ## 4-7. Audit <Badge text="Run in acceptance" variant="success" />
 
 `audit` changes nothing; it checks whether the actual state matches the recipe.
+It needs no allowance and does not take `--accept-risk` (Sinter refuses the option for `audit`).
 
 ```sh title="Builder"
 cd ~/sinter/examples/openstack

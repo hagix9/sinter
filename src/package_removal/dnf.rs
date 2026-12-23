@@ -129,7 +129,7 @@ pub(super) fn parse(
             let Some(current) = section else {
                 return Err(RemovalSafetyError::parse(Some(line_number)));
             };
-            let planned = parse_row(trimmed, requested, current, line_number)?;
+            let planned = parse_row(backend, trimmed, requested, current, line_number)?;
             if !seen.insert((
                 planned.identity().name().to_string(),
                 planned.identity().architecture().map(ToOwned::to_owned),
@@ -161,7 +161,7 @@ pub(super) fn parse(
         }
         if !rows
             .iter()
-            .any(|p| p.identity().is_requested_name(requested))
+            .any(|p| p.identity().is_request(backend, requested))
         {
             return Err(RemovalSafetyError::requested_missing());
         }
@@ -216,7 +216,7 @@ pub(super) fn parse(
     }
     if !rows
         .iter()
-        .any(|p| p.identity().is_requested_name(requested))
+        .any(|p| p.identity().is_request(backend, requested))
     {
         return Err(RemovalSafetyError::requested_missing());
     }
@@ -362,6 +362,7 @@ fn parse_count(text: &str) -> Option<usize> {
 }
 
 fn parse_row(
+    backend: RemovalBackend,
     line: &str,
     requested: &str,
     section: Section,
@@ -381,7 +382,7 @@ fn parse_row(
         .map_err(|_| RemovalSafetyError::parse(Some(line_number)))?;
     let reason = match section {
         Section::Requested => {
-            if identity.is_requested_name(requested) {
+            if identity.is_request(backend, requested) {
                 RemovalReason::Requested
             } else {
                 // A row in the requested section that is not the requested

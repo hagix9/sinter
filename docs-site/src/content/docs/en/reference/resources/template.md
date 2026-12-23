@@ -154,8 +154,8 @@ no handler notification.
 Applies to all supported targets. Template publication uses the same trust
 boundary as [`file`](/en/reference/resources/file/#trust-boundary), including
 shared directories such as `/tmp` and the exclusive staging rules there, and
-directories listed in
-[`allow_writable_parents`](/en/reference/recipe-format/#allow_writable_parents)
+directories others can write to with the allowance
+[`writable-parent`](/en/reference/recipe-format/#writable-parent)
 (whole publication or removal only; `validate` is refused there, and plan
 shows only the sizes of an existing file there, never its content).
 

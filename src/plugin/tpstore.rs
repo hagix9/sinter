@@ -757,6 +757,28 @@ pub fn check_against_catalog(
     Ok((adm.approval.attested_observe.clone(), allowed))
 }
 
+/// The records of an API plugin (format 2, `transport = "https"`).
+///
+/// Its pin is written with `plugin_format = 1`: that number is the layout of
+/// the record, which did not change. An older Sinter refuses a whole store
+/// that holds any other number, and then none of its plugins could be used
+/// or removed; with 1 it refuses only this plugin, when it reads the pinned
+/// file. What marks the record is the catalog approval: nothing attested and
+/// no program (a format-1 catalog always has a program), and no mutate grant,
+/// because Stage 1 approves nothing of an API plugin.
+pub fn check_api_records(adm: &Admitted<'_>) -> Result<()> {
+    if adm.approval.programs.is_empty()
+        && adm.approval.attested_observe.is_empty()
+        && adm.grant.is_none()
+    {
+        return Ok(());
+    }
+    Err(refuse(format!(
+        "{}@{}: inconsistent records (an external API plugin has no approved program, attested operation or mutate grant)",
+        adm.pin.id, adm.pin.version
+    )))
+}
+
 // ---------------------------------------------------------------------------
 // Signatures (L1)
 // ---------------------------------------------------------------------------

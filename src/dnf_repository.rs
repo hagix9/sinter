@@ -4,14 +4,19 @@
 //! Pure: field rules, value rules and the decision what to write. The
 //! decision is made from the repository file alone (read by
 //! [`crate::inifile`]); no DNF command is consulted. Three rules keep
-//! package signature checking from being weakened through this type:
+//! package signature checking from being weakened through this type without
+//! the administrator allowance `package-trust` (v1.22.0, DESIGN §1.6):
 //!
-//! * `gpgcheck: false` and `repo_gpgcheck: false` are not accepted, so
-//!   Sinter never writes `gpgcheck=0`;
-//! * a section Sinter creates always gets `gpgcheck=1`;
+//! * a literal `gpgcheck: false` or `repo_gpgcheck: false` is a load error
+//!   unless the resource declares `accept_risk: [package-trust]`, and the
+//!   content rule [`crate::pkgtrust`] refuses writing `gpgcheck=0` unless
+//!   the run also enables it (`--accept-risk package-trust`);
+//! * a section Sinter creates gets `gpgcheck=1` unless `gpgcheck` is
+//!   declared;
 //! * an edit that enables a repository, or writes one of its package
 //!   sources (`baseurl`, `mirrorlist`, `metalink`), is refused unless the
-//!   section has an explicit true `gpgcheck` afterwards.
+//!   section has an explicit true `gpgcheck` afterwards or the allowance is
+//!   in effect.
 //!
 //! v1.19.0 adds options that change which packages a repository offers and
 //! how they are fetched (`excludepkgs`, `includepkgs`, `priority`, `cost`,
@@ -412,10 +417,38 @@ fn bad(ctx: &str, msg: &str) -> SinterError {
     SinterError::schema(format!("{}: dnf_repository {}", ctx, msg))
 }
 
-const NEVER_OFF: &str =
-    "Sinter never writes gpgcheck=0 or repo_gpgcheck=0; leave the field out to \
-     keep the file's value, and manage a repository that is not signature-checked as a file \
-     resource with your own content";
+/// v1.22.0 (safe-system-config-edit §3.3): a literal `gpgcheck: false` or
+/// `repo_gpgcheck: false` is decided at load. Without the declaration
+/// `accept_risk: [package-trust]` it is a load error; with it, plan and
+/// apply decide (the run must also enable the rule). An evaluated `false`
+/// is decided by the content rule at plan and apply.
+pub fn check_trust_declaration(
+    map: &BTreeMap<String, Value>,
+    ctx: &str,
+    declared: bool,
+) -> Result<()> {
+    if declared {
+        return Ok(());
+    }
+    for (key, what) in [
+        ("gpgcheck", "package signature checking"),
+        ("repo_gpgcheck", "repository metadata signature checking"),
+    ] {
+        if map.get(key) == Some(&Value::Bool(false)) {
+            return Err(SinterError::schema(format!(
+                "{}: dnf_repository: {} false would switch {} off (rule package-trust). {}",
+                ctx,
+                key,
+                what,
+                crate::allowance::refusal_hint(
+                    crate::allowance::RiskRule::PackageTrust,
+                    crate::allowance::AllowState::Neither,
+                )
+            )));
+        }
+    }
+    Ok(())
+}
 
 /// Check a resolved static identifier: `name` (the repository id) or
 /// `file` (the repository file).
@@ -681,14 +714,6 @@ impl RepoSpec {
             };
             options.insert(key, OptValue { kind, values });
         }
-        for (key, v) in [("gpgcheck", gpgcheck), ("repo_gpgcheck", repo_gpgcheck)] {
-            if v == Some(false) {
-                return Err(bad(
-                    ctx,
-                    &format!("{}: false is not accepted: {}", key, NEVER_OFF),
-                ));
-            }
-        }
         let declared = |k: &str| matches!(map.get(k), Some(v) if !matches!(v, Value::Null));
         if absent {
             if let Some(other) = KEY_FIELDS.iter().find(|k| declared(k)) {
@@ -852,6 +877,10 @@ pub struct Decision {
     pub notes: Vec<String>,
     /// The existing file holds credentials: nothing of it may be shown.
     pub credentials: bool,
+    /// v1.22.0: the refusal the allowance package-trust waived for this
+    /// change (enabling, or changing the package source of, a repository
+    /// that is not signature-checked), for the run's allowance list.
+    pub waived: Option<String>,
 }
 
 /// Said when a repository that is not disabled has no explicit true
@@ -955,6 +984,7 @@ pub fn audit(spec: &RepoSpec, existing: Option<&str>) -> std::result::Result<Dec
         new_content: None,
         notes: Vec::new(),
         credentials: inifile::has_credentials(text),
+        waived: None,
     };
     let state = |observed: &str, desired: &str| {
         (
@@ -991,6 +1021,19 @@ pub fn audit(spec: &RepoSpec, existing: Option<&str>) -> std::result::Result<Dec
 /// declaration requires. A refusal is text that names rules, line numbers,
 /// the repository id and the file path only.
 pub fn decide(spec: &RepoSpec, existing: Option<&str>) -> std::result::Result<Decision, String> {
+    decide_with(spec, existing, false)
+}
+
+/// [`decide`], with `accept`: the allowance package-trust is in effect for
+/// the resource (v1.22.0), which waives the refusal to enable, or change the
+/// package source of, a repository that is not signature-checked
+/// ([`Decision::waived`] then says what was waived). A refusal the
+/// allowance can waive names the rule (`(rule package-trust)`).
+pub fn decide_with(
+    spec: &RepoSpec,
+    existing: Option<&str>,
+    accept: bool,
+) -> std::result::Result<Decision, String> {
     let text = existing.unwrap_or("");
     let credentials = inifile::has_credentials(text);
     let (doc, section) = read(spec, text)?;
@@ -999,6 +1042,7 @@ pub fn decide(spec: &RepoSpec, existing: Option<&str>) -> std::result::Result<De
         new_content: None,
         notes: Vec::new(),
         credentials,
+        waived: None,
     };
     if spec.absent {
         if let Some(sec) = &section {
@@ -1011,7 +1055,7 @@ pub fn decide(spec: &RepoSpec, existing: Option<&str>) -> std::result::Result<De
     let Some(sec) = section else {
         return create(spec, &doc, existing.is_some(), d);
     };
-    edit(spec, &doc, &sec, d)
+    edit(spec, &doc, &sec, d, accept)
 }
 
 fn create(
@@ -1067,6 +1111,7 @@ fn edit(
     doc: &Doc,
     sec: &Section,
     mut d: Decision,
+    accept: bool,
 ) -> std::result::Result<Decision, String> {
     let (drift, sets) = compare(spec, sec);
     d.drift = drift;
@@ -1078,18 +1123,24 @@ fn edit(
         .iter()
         .any(|(k, _)| matches!(k.as_str(), "baseurl" | "mirrorlist" | "metalink" | "proxy"));
     if !checked_after && (enables || writes_source) {
-        return Err(format!(
-            "refusing to {} the repository {} in {}: its section has no gpgcheck=1; declare \
-             gpgcheck: true; Sinter does not enable a repository whose packages are not \
-             signature-checked",
-            if enables {
-                "enable"
-            } else {
-                "change the package source of"
-            },
-            spec.name,
-            spec.file
-        ));
+        let what = if enables {
+            "enable"
+        } else {
+            "change the package source of"
+        };
+        if accept {
+            d.waived = Some(format!(
+                "dnf_repository {} in {}: would {} a repository whose section has no gpgcheck=1",
+                spec.name, spec.file, what
+            ));
+        } else {
+            return Err(format!(
+                "refusing to {} the repository {} in {}: its section has no gpgcheck=1; declare \
+                 gpgcheck: true; Sinter does not enable a repository whose packages are not \
+                 signature-checked (rule package-trust)",
+                what, spec.name, spec.file
+            ));
+        }
     }
     // Not Sinter's decision: a repository that is not disabled and not
     // explicitly signature-checked, which this resource leaves that way.
@@ -1354,13 +1405,24 @@ mod tests {
             ("enabled", Value::Bool(false))
         ])
         .contains("state absent allows only name and file"));
+        // v1.22.0: false is a declared value of the spec; whether it may be
+        // written is the allowance's (load: the declaration, plan and apply:
+        // the content rule package-trust).
         for key in ["gpgcheck", "repo_gpgcheck"] {
-            let e = err(&[("name", s("x")), (key, Value::Bool(false))]);
+            let m = map(&[("name", s("x")), (key, Value::Bool(false))]);
+            assert!(RepoSpec::check(&m, "r", true).is_ok(), "{key}");
+            let e = check_trust_declaration(&m, "r", false).unwrap_err().message;
             assert!(
-                e.contains("never writes gpgcheck=0") && e.contains("file"),
+                e.contains(&format!("{key} false would switch"))
+                    && e.contains("(rule package-trust)")
+                    && e.contains("Declare accept_risk: [package-trust]"),
                 "{e}"
             );
+            assert!(check_trust_declaration(&m, "r", true).is_ok());
         }
+        // An expression is decided once evaluated, by the content rule.
+        let m = map(&[("name", s("x")), ("gpgcheck", s("{{ vars.g }}"))]);
+        assert!(check_trust_declaration(&m, "r", false).is_ok());
     }
 
     #[test]
@@ -1375,14 +1437,14 @@ mod tests {
         let m = map(&[
             ("name", s("x")),
             ("baseurl", s("ftp://h.example.invalid/")),
-            ("gpgcheck", Value::Bool(false)),
+            ("gpgcheck", Value::Bool(true)),
         ]);
         assert!(RepoSpec::check(&m, "r", false).is_err());
         // A literal rule still applies beside a deferred field.
         let m = map(&[
             ("name", s("x")),
             ("baseurl", s("{{ vars.url }}")),
-            ("gpgcheck", Value::Bool(false)),
+            ("gpgcheck", s("off")),
         ]);
         assert!(RepoSpec::check(&m, "r", true).is_err());
         let sp = spec(&[("enabled", Value::Bool(true)), ("state", Value::Null)]);

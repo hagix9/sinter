@@ -90,7 +90,10 @@ cargo build --locked --release
   拡張属性と POSIX ACL を確認し、安全だと証明できないパスは拒否します。
   各ターゲットで `test -x /usr/bin/getfattr` を確認してください。
   不在なら Ubuntu は `sudo apt install attr`、RHEL系（Rocky、RHEL、
-  AlmaLinux）は `sudo dnf install attr` でインストールしてください
+  AlmaLinux）は `sudo dnf install attr` でインストールしてください。
+  最小構成やクラウドのイメージには入っていないことがよくあります。必要とする
+  実行は、変更の前にターゲットごとに 1 回その旨を示します
+  （[プラットフォーム](/ja/compatibility/platforms/#attr-パッケージはターゲットの要件です)を参照）
 - `--sudo` を使う場合はパスワードなしの `sudo -n`
 - 公開鍵をあらかじめ authorized_keys に登録済みのユーザーアカウント
   （SSH エージェントまたは鍵ファイルで到達できること）

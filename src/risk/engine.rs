@@ -1298,7 +1298,7 @@ pub fn content_object(
             })
         })
         .collect();
-    json!({
+    let mut content = json!({
         "sinter_version": env!("CARGO_PKG_VERSION"),
         "host": host,
         "target": {
@@ -1315,5 +1315,13 @@ pub fn content_object(
         "plan_schema": crate::approved_plan::PLAN_SCHEMA,
         "plan": plan,
         "handlers_pending": report.handlers_pending,
-    })
+    });
+    // v1.22.0 P2A-01: `--install-weak-deps`, only when given (every other
+    // request is unchanged), so the approver sees it and the apply's re-plan
+    // with another value has another content digest (it stops before any
+    // change). The applied digests bind it per resource as well.
+    if let Some(v) = report.install_weak_deps_cli {
+        content["install_weak_deps"] = json!({"command_line": v});
+    }
+    content
 }

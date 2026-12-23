@@ -38,11 +38,13 @@ description: ターゲットのパッケージバックエンドでパッケー�
 
 | パラメータ | 必須 | 型 | デフォルト | 説明 |
 |-----------|------|-----|-----------|------|
-| `name` | はい | string | — | パッケージ名（検証される）。 |
+| `name` | はい | string | — | パッケージ名（検証される）。dnf ターゲットでは DNF のアーキテクチャ指定形式 `NAME.ARCH`（例: `glibc.i686`）も使えます。[アーキテクチャ指定の名前](#アーキテクチャ指定の名前dnf)を参照してください。 |
 | `state` | はい | string | — | `present` または `absent`。必須。 |
 | `env` | いいえ | string の map | 空 | このパッケージ操作に渡す環境変数。 |
 | `creates_accounts` | いいえ | map | 空 | このパッケージのインストールで作られるアカウント: `{ users: [...], groups: [...] }`。[パッケージが作るアカウント](#パッケージが作るアカウント)を参照してください。 |
 | `timeout_seconds` | いいえ | integer | `300` | パッケージを変更するコマンドの実行時間の上限（秒、`1`〜`3600`）。[時間の上限](#時間の上限)を参照してください。v1.17.0 から。 |
+| `install_weak_deps` | いいえ | boolean | ホストの設定 | DNF ターゲット専用。弱い依存関係（RPM の `Recommends:` / `Supplements:`）を入れる（`true`）か入れない（`false`）か。[弱い依存関係と Recommends](#弱い依存関係と-recommends)を参照してください。v1.22.0 から。 |
+| `install_recommends` | いいえ | boolean | ホストの設定 | APT ターゲット専用。パッケージが推奨するパッケージを入れる（`true`）か入れない（`false`）か。[弱い依存関係と Recommends](#弱い依存関係と-recommends)を参照してください。v1.22.0 から。 |
 
 ## 期待される動作
 
@@ -56,9 +58,10 @@ description: ターゲットのパッケージバックエンドでパッケー�
   2 つのアーキテクチャで入ることがあります。`name` と完全に一致するインストール済みの
   インスタンスをすべて読み、すべて検査します。正しい集合であれば `present` を満たし、古い
   バージョンの削除や更新はしません。2 つ以上入っている間の `absent` は拒否されます
-  （plan ではエラー、`apply` では変更なしの失敗）。先に余分なバージョンを削除してください。
-  `name` は常にパッケージ名そのものです。`name.arch` や `name-version` は選択子ではなく、
-  失敗します。*（v1.17.0 から。以前のリリースではこのホストで `present` が失敗しました。）*
+  （plan ではエラー、`apply` では変更なしの失敗）。先に余分なバージョンを削除するか、
+  `NAME.ARCH` で 1 つのアーキテクチャを指定してください
+  （[アーキテクチャ指定の名前](#アーキテクチャ指定の名前dnf)を参照）。`name-version` は
+  選択子ではなく、失敗します。*（v1.17.0 から。以前のリリースではこのホストで `present` が失敗しました。）*
 - dnf ターゲットでは、インストールはプライベートキャッシュ
   スナップショット経由で行われます —
   [実行モデル](/ja/concepts/execution-model/)と
@@ -268,6 +271,175 @@ Oracle Linux は削除が未検証です。Fedora は対象外です。
 - この値はレシピの一部なので、Tunnel Apply の承認の対象に含まれます。runner 自体には全体の
   時間制限はありません。署名付きの取消しは、引き続き次のリソースの前で実行を止めます。
 
+## 弱い依存関係と Recommends
+
+*v1.22.0 から。* バックエンドごとに 1 つずつ、2 つのインストールオプションがあります。
+どちらもパッケージマネージャに任意の引数を渡す仕組みではありません。
+
+```yaml
+- id: minimal-httpd
+  type: package
+  when: "facts.os.family == 'redhat'"
+  with:
+    name: httpd
+    state: present
+    install_weak_deps: false     # DNF: --setopt=install_weak_deps=False
+
+- id: minimal-nginx
+  type: package
+  when: "facts.os.family == 'debian'"
+  with:
+    name: nginx
+    state: present
+    install_recommends: false    # APT: -o APT::Install-Recommends=false
+```
+
+| オプション | バックエンド | 渡すもの | 指定しないとき |
+|---|---|---|---|
+| `install_weak_deps` | DNF（EL 8、9、10） | このインストール 1 回だけに `--setopt=install_weak_deps=True` / `False` | ホストの `dnf.conf` が決める（DNF の既定値は `True`） |
+| `install_recommends` | APT（Ubuntu） | このインストール 1 回だけに `-o APT::Install-Recommends=true` / `false` | ホストの APT 設定が決める（APT の既定値は `true`） |
+
+- 値はリテラルの `true` か `false` です。文字列（`"false"`、`"no"`）、数値、`null`、
+  式は、フィールド名を示す検証エラー（終了コード 2）になります。
+- インストールにだけ効きます。`state: absent` と一緒に書くと検証エラーです（削除では
+  依存関係の解決を行いません）。1 つのリソースに両方を書くことも拒否されます。
+- **もう一方のバックエンドでは拒否されます。** APT ターゲットの `install_weak_deps` と
+  DNF ターゲットの `install_recommends` は、どのリソースも実行する前に plan / apply を
+  止めます（終了コード 2）。対象となるパッケージが同じではないため、Sinter は一方を
+  もう一方に読み替えません。`when` を持つリソースは、条件を評価した後、そのリソースの
+  実行時に検査されます（このときは plan エラー、終了コード 4）。両ファミリ向けのレシピでは、
+  上の例のように各オプションを `facts.os.family` の `when` の後ろに置いてください。
+- DNF では 1 回のインストールの 3 つのコマンドすべてに同じ値を渡します。トランザクションを
+  解決するキャッシュのみのドライラン、ペイロードのダウンロード、キャッシュのみのインストール
+  です（[メタデータスナップショット](#メタデータスナップショットdnf)を参照）。APT では
+  `apt-get install` 1 回に渡します。そのコマンドだけのオプションで、`dnf.conf` や
+  `apt.conf` は書き換えません。
+- 何も削除しません。すでに入っている弱い依存関係や推奨パッケージはそのまま残り、
+  インストール済みのパッケージは値にかかわらず入れ直しません（`plan` は
+  `nothing_to_install` と表示します）。
+- `audit` は比較せず、ドリフトとして報告しません（`env` と同じ）。
+- `plan` と `apply` は表示します。テキストではリソースの下の行
+  （`install_weak_deps: false (recipe)`）、JSON ではリソースの `install_weak_deps` /
+  `install_recommends` オブジェクト（`effective`、`source`、`recipe`、`status`）です。
+
+### コマンドラインの `--install-weak-deps`
+
+```sh
+sinter plan  site.yaml --install-weak-deps=false
+sinter apply site.yaml --install-weak-deps=false
+```
+
+- `plan` と `apply` だけで使えます。値は `true` か `false` だけです。`validate`、
+  `audit`、`vars explain` は無視せずに拒否します（終了コード 2）。プロジェクト
+  ファイルでの既定値はありません。
+- 実行中の DNF ターゲットでインストールするすべての組み込み `package` リソースに、
+  レシピやバンドルをまたいで適用され、リソース自身の `install_weak_deps` より優先されます
+  （テキストの行には `overrides the recipe's true` と表示されます）。
+- APT ターゲット（APT には `install_recommends` があり、コマンドラインでは設定しません）と、
+  プラグイン型のパッケージには**適用されません**。エラーにはならず、`plan` と `apply` は
+  ホストごとに 1 行で適用先を表示します:
+
+  ```text
+  --install-weak-deps=false: applies to web-pkg; no effect (nothing to install): tools
+  --install-weak-deps=false: not applied: web-pkg (APT target, use install_recommends)
+  ```
+
+  JSON 文書には `install_weak_deps` があり、`command_line`、`applied_to`、
+  `nothing_to_install`、`not_applied`（`id` と `reason`: `apt_target` または
+  `plugin_type`）を含みます。
+- 承認はこの値を拘束します。実効値とその出所は各 package リソースの承認内容に含まれ、
+  承認リクエストにはコマンドラインの値が記録され、`sinter approve` が表示します。別の値で、
+  またはこのオプションなしで `apply --approval` を実行すると、何も変更する前に止まります。
+  オプションもフィールドもなければ、コマンド、出力、承認のダイジェストはこれまでの
+  リリースと同じです。
+- MCP と Tunnel にはこの引数がありません。レシピのフィールドは他の `with` の値と同じように
+  届きます。Tunnel のダイジェストに含まれ、ターゲットのポリシーが許可するパッケージでは
+  受け付けられます（パッケージ、リポジトリ、プログラムを指定するものではありません）。
+
+## インストールがほかのパッケージに与える変更（副作用）
+
+*（v1.22.0 から。）* 1 つのパッケージをインストールすると、パッケージマネージャーが
+ほかのパッケージもインストールしたり、インストール済みのパッケージのバージョンを
+変えたり、パッケージを削除したりすることがあります。これは通常の依存関係解決です。
+例えば Ubuntu 24.04 で `chrony` をインストールすると、競合する `systemd-timesyncd`
+が削除されます。Sinter はこのようなインストールを拒否せず、管理者に代わって判断も
+しません。管理者が判断できるよう、確定できることを表示します。
+
+リソースの下（および JSON レポートと MCP `sinter_plan` の `package_side_effects`）に
+表示する内容:
+
+| | apt（Ubuntu） | dnf（EL） |
+|---|---|---|
+| `plan` | `sinter plan`: 読み取り専用のシミュレーション `apt-get -s install <name>`（インストールと同じ `install_recommends` の引数）の結果。MCP `sinter_plan`、Tunnel、operate runner はパッケージマネージャーのコマンドを実行しないため `not determined` | `not determined`: plan はメタデータを更新せず、トランザクションも解決しません。変更は apply が表示します |
+| `apply`、変更前 | インストールの直前に、インストールの `env` で実行する同じシミュレーション | インストールのために dnf がすでに解決したトランザクション表（`dnf -C install --assumeno`。追加の解決はしません） |
+| `apply`、実際 | インストール前後のインストール済みパッケージ一覧（`dpkg-query -W`） | インストール前後のインストール済みパッケージ一覧（`rpm -qa`） |
+| `apply`、上の 2 つの比較 | `match`、`partial`、`differs`、`unknown`（下記） | 同じ |
+
+```text
+  ~ package p
+    package side effects (plan preview, apt-get -s simulation): remove 1, install 0 other, change version 0
+      remove systemd-timesyncd 255.4-1ubuntu8
+```
+
+```text
+  ✓ package p (changed)
+    package side effects (predicted by apply right before the change, apt-get -s simulation): remove 1, install 0 other, change version 0
+      remove systemd-timesyncd 255.4-1ubuntu8
+    package side effects (actual, installed-package list before and after): remove 1, install 0 other, change version 0
+      remove systemd-timesyncd 255.4-1ubuntu8 [amd64]
+    package side effects: no difference found from the prediction made right before the change, but not everything could be compared
+      not compared: remove systemd-timesyncd [amd64]: architecture
+```
+
+- 要求したパッケージはほかのパッケージと分けて扱います。`install N other` は依存関係
+  だけを数え、`change version` は更新・ダウングレード・再インストールを数えます。
+- 確定できないものは理由付きの `not determined` であり、「なし」とは表示しません。
+  認識できないシミュレーション結果、読めないパッケージ一覧、完了しなかった
+  インストール（タイムアウト、接続断）がこれに当たります。完了しなかった
+  インストールの後はターゲットへ何も送らないため、実際の変更は `not determined` の
+  ままです。
+- 3 つの時点を区別して表示します。plan の事前表示（`plan preview`。JSON では
+  `stage: plan`、`preview.moment: plan`）、`apply` 自身が変更の直前に行う予測
+  （`predicted by apply right before the change`。`stage: apply`、
+  `preview.moment: before_change`）、実際の結果（`actual`。
+  `actual.moment: after_change`）です。`apply` が比較するのは後の 2 つだけです。
+  `sinter apply --approval` でも同じで、表示する予測は承認した plan の事前表示では
+  ありません（承認は plan の事前表示を保存しません）。
+- 比較の対象は、要求したパッケージを含むすべてのパッケージの、種類、名前、
+  アーキテクチャ、変更前のバージョン、変更後のバージョンです。
+
+  | 結果 | 意味 |
+  |---|---|
+  | `match` | すべての変更が両方にあり、これらの項目がすべて両方で分かっていて等しい |
+  | `partial` | 違いは見つからないが、一部の項目が両方では分かっていない。`not_compared` にパッケージと項目（`arch`、`from`、`to`）を示す |
+  | `differs` | パッケージ、バージョン、アーキテクチャのいずれかが違う。`only_in_preview`（予測したが行われなかった）と `only_in_actual`（予測になく行われた）に示す |
+  | `unknown` | どちらかが確定していない |
+
+  パッケージマネージャーの出力がインストール済みパッケージ一覧より少ない場合、
+  `partial` は通常の結果です。apt は削除するパッケージのアーキテクチャを表示せず、
+  dnf の表は更新後のバージョンだけを示します。rpm では epoch 0 と epoch なしは同じ
+  バージョンです。それ以外のバージョンを等しいとは扱いません。
+- これらの時点の間に、リポジトリやほかのプロセスがインストールの内容を変えることが
+  あります。違いは `differs` として表示します。エラーではなく、承認もこれを理由に
+  拒否されません。この報告は承認のダイジェストに含まれません。
+- 機密（sensitive）リソースでは、パッケージ名は `[redacted]` になり、バージョンと
+  アーキテクチャは表示しません。件数、変更の種類、比較の結果は表示します。
+- シミュレーションを実行するのは端末の `sinter plan`（と `sinter apply --approval` の
+  再 plan）だけです。MCP、Tunnel、operate runner の plan は観測だけを送り、変更は
+  apply が表示すると報告します。
+- シミュレーション（`-s`）はロックを取らず、何も変更しません。
+  `-o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=` を付けて、apt のバイナリ
+  キャッシュも書かないようにしています。plan では観測用の環境で実行し、リソースの
+  `env` は使いません。apply のシミュレーションは `env` を使います。
+- すでにインストール済みのパッケージではこれらのコマンドを実行せず、副作用の項目も
+  表示しません。`state: absent` は変わりません（削除の節を参照）。
+- `audit` は副作用を報告しません。何も変更せず、パッケージが入っているかだけを
+  観測します。
+- 実機では未検証: 実際の Ubuntu / EL ホストでのこの報告全体、apt 3 の要約形式
+  （Ubuntu 26.04）、空のキャッシュ指定を付けた `apt-get -s` がどの apt の
+  バージョンでも何も書かないこと。DNF 5 はパッケージのバックエンドとして
+  対応していないため、そのインストール出力については何も主張しません。
+
 ## 冪等性
 
 完全に冪等です — すでにインストール済みの `present`、すでに削除済みの
@@ -323,6 +495,65 @@ package python36; nothing was changed. Declare the package by its own name
 `plan` は dnf の依存解決を実行しないので、このような名前も「導入する」と
 予告します。`apply` はホストを変更せずに拒否します。
 
+## アーキテクチャ指定の名前（dnf）
+
+*（v1.22.0 で修正。v0.4.0 から v1.21.x までは `glibc.i686` のような `NAME.ARCH` の
+名前を管理できませんでした。観測が「named a different package」で失敗し、インストールは
+拒否されていました。）*
+
+dnf ターゲットでは、`name` に DNF と RPM 自身のアーキテクチャ指定形式 `NAME.ARCH` を
+書けます。たとえば x86_64 のホストに 32 ビット（multilib）のライブラリを入れる場合です。
+
+```yaml
+- id: glibc-32bit
+  type: package
+  with:
+    name: glibc.i686
+    state: present
+
+- id: libstdcxx-32bit
+  type: package
+  with:
+    name: libstdc++.i686
+    state: present
+
+- id: no-32bit-zlib
+  type: package
+  with:
+    name: zlib.i686
+    state: absent        # zlib.i686 だけを削除し、zlib.x86_64 は残る
+```
+
+- リソースは**そのアーキテクチャだけ**を管理します。`glibc.x86_64` が入っていて
+  `glibc.i686` が入っていなければ、`glibc.i686` は absent です。`plan` はインストールを、
+  `audit` はドリフトを示します。両方入っていれば present で、2 回目の `apply` は何も
+  変更しません。
+- `zlib.i686` の `state: absent` は i686 のインスタンスだけを削除し、x86_64 の
+  パッケージは残ります。削除の検査（NEVRA の完全一致、前後のインストール済み一覧、
+  DNF 5 の削除プレビュー）は、同じ名前の別アーキテクチャやほかのパッケージまで消す削除を、
+  何も変更する前に拒否します。
+- アーキテクチャを付けない名前の動作は変わりません。両アーキテクチャが入っている
+  `glibc` は 2 インスタンスの 1 つの集合です（`present` は満たされ、`absent` は拒否）。
+- Sinter は**最後の** `.` より後ろを、それが rpm のアーキテクチャ名（`noarch`、
+  `i386`〜`i686`、`x86_64`、`x86_64_v2`〜`v4`、`aarch64`、`armv7hl`、`ppc64le`、
+  `s390x`、`riscv64`、`loongarch64` など。`src`/`nosrc` は含まない）のときだけ
+  アーキテクチャとして扱います。それ以外はパッケージ名全体です。`python3.11` は
+  `python3.11` のままです。
+- 名前は書いたとおりに `rpm` と `dnf` へ渡され、書いたとおりに承認に結び付けられます。
+  `glibc` と `glibc.i686` は別のリソースです。
+- **何をインストールできるかはホストのリポジトリ次第**で、Sinter は制限しません。
+  そのアーキテクチャのパッケージを持つリポジトリが有効でなければ（たとえば EL 10 には
+  i686 パッケージが無い場合があります）、dnf は一致を見つけられず、リソースは変更なしで
+  失敗します（`dnf found no package named glibc.i686 …`）。dnf が別のアーキテクチャに
+  解決した場合もインストールは拒否されます（`… installs glibc.x86_64 instead of the
+  requested architecture`）。
+- 副作用の表示では、要求した `NAME.ARCH` が要求したパッケージで、同じ名前の別
+  アーキテクチャは別のパッケージとして示されます。
+- 引き続き未対応: バージョン固定、`name-version` や NEVRA による選択。
+- **apt ターゲット:** 名前は常に書いたとおりに使います。`.` は Debian の名前の一部です。
+  Debian の multiarch 形式 `pkg:arch`（例: `libc6:i386`）は未対応で、`:` のため
+  レシピの読み込み時に不正なパッケージ名になります。
+
 ## dnf が拒否した理由（dnf）
 
 dnf が導入を拒否したとき、理由には dnf が報告した原因が表示されます
@@ -333,6 +564,7 @@ dnf が導入を拒否したとき、理由には dnf が報告した原因が�
 |------|----------------|
 | 有効なリポジトリにその名前のパッケージ（または provides するもの）が無い | `dnf found no package named …` |
 | provides でしか一致しない名前 | `… is not a package name: dnf resolves it …` / `no package named … is installed, but dnf reports …` |
+| `NAME.ARCH` が別のアーキテクチャに解決された | `the dnf transaction for … installs <name>.<arch> instead of the requested architecture …` |
 | 依存が不足している（CRB / PowerTools などのリポジトリが無効なことが多い） | `dnf cannot resolve the dependencies of …: nothing provides <capability>` |
 | 署名が無い、またはリポジトリが信頼しない鍵で署名されたパッケージ | `dnf refused a package signature … (GPG check FAILED …)` |
 | 有効なリポジトリに到達できない | `dnf could not download the metadata of repository <id> …` |

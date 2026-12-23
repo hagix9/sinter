@@ -453,7 +453,10 @@ def main(argv):
     levels = {t: (REPRESENTATIVE_LEVELS[t] if tier == "R" else "full") for t in targets}
     # reasons_for_tier_f keeps its v1.15.0 meaning for P and F results (why the
     # release is not Tier P); for a Tier R result it is empty.
-    result = {"schema": "sinter-tier-assessment/1", "requested": a.request, "tier": tier,
+    # recorded_at (v1.22.0, V117-L21): when this record was made; release/tier_order.py refuses a build
+    # start or an approval set whose tier record is later than the builder start (RELEASE.md step 2)
+    recorded_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    result = {"schema": "sinter-tier-assessment/1", "requested": a.request, "tier": tier, "recorded_at": recorded_at,
               "acceptance_scope": scope, "required_targets": targets, "target_levels": levels,
               "reasons_for_tier_f": [] if tier in ("P", "R") else reasons + [r for r in full8_why if r not in reasons],
               "reasons_against_tier_p": [] if tier == "P" else reasons,
@@ -464,6 +467,7 @@ def main(argv):
         f.write("\n")
     md = [f"# Tier assessment: {facts['old_version']} -> {facts['new_version']}", "",
           f"- Requested: Tier {a.request}; result: **Tier {tier}** (scope {result['acceptance_scope']})",
+          f"- Recorded at: {recorded_at} (UTC; the builder may start only after the Owner approved this record)",
           f"- Required targets: {', '.join(targets)}",
           f"- Target levels: {json.dumps(levels, sort_keys=True)}",
           f"- Impact selection: {json.dumps(facts['impact'], sort_keys=True) if facts['impact'] else 'not recorded'}",

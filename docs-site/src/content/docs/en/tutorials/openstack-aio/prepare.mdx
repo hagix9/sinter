@@ -84,22 +84,23 @@ The recipes are part of the Sinter repository. Check out the commit this tutoria
 sudo dnf -y install git tar tmux attr openssl
 git clone https://github.com/hagix9/sinter.git ~/sinter
 cd ~/sinter
-git checkout --detach b058d663ad329b85e52f3d86bb0d096d7b63585c
+git checkout --detach e31be93ca1ed9e0293367205e0aacf0413850122
 git log -1 --format='%H %s'
 ```
 
 ```text title="Success (last line)"
-b058d663ad329b85e52f3d86bb0d096d7b63585c examples(openstack): gen-secrets never writes empty or partial secrets
+e31be93ca1ed9e0293367205e0aacf0413850122 examples(openstack): compute.yaml and README name --accept-risk package-trust for every recipe that includes repos.yaml
 ```
 
-Instead of `git clone`, the acceptance copied a tar of the source with the accepted recipe (`0558b7b`); its product source (`src/` and so on) is the same as `b058d66`'s. `tmux` keeps long commands running if SSH disconnects (the acceptance used another method). `attr` (`getfattr`) is a Sinter requirement for applying `builder.yaml` to the builder itself; `openssl` generates the secrets in step 4 (the acceptance image had both).
+This commit is the Sinter v1.22.0 development source: the recipes declare the allowance `accept_risk: [package-trust]` (step 4) and Sinter has the option `--accept-risk`.
+Instead of `git clone`, the acceptance copied a tar of the source with the accepted recipe (`0558b7b`); its product source (`src/` and so on) was the earlier `3643945` (see the version table in [1. Result and topology](/en/tutorials/openstack-aio/overview/)). `tmux` keeps long commands running if SSH disconnects (the acceptance used another method). `attr` (`getfattr`) is a Sinter requirement for applying `builder.yaml` to the builder itself; `openssl` generates the secrets in step 4 (the acceptance image had both).
 
 ## 2-5. Install Sinter
 
 <Tabs>
-<TabItem label="Build from source (as accepted)">
+<TabItem label="Build from source (the acceptance's method)">
 
-<Badge text="Run in acceptance" variant="success" /> Build the `b058d66` source with Rust 1.98.1. The acceptance built the same product source the same way (about 1 minute 20 seconds).
+<Badge text="Run in acceptance" variant="success" /> Build the checked-out source with Rust 1.98.1. The acceptance built its earlier product source (`3643945`) the same way (about 1 minute 20 seconds); building this commit on a Rocky Linux 10.2 builder has not been run.
 
 ```sh title="Builder"
 sudo dnf -y install gcc openssl-devel
@@ -110,24 +111,33 @@ cd ~/sinter
 cargo build --locked --release
 sudo install -m 0755 target/release/sinter /usr/local/bin/sinter
 sinter --version
+sinter plan --help | grep -q -- --accept-risk && echo accept-risk-ok
 ```
 
-```text title="Success (last line)"
-sinter 1.5.1
+```text title="Success (last two lines)"
+sinter 1.21.1
+accept-risk-ok
 ```
+
+The development source still reports the version number `1.21.1` (the number changes when v1.22.0 is released).
+What matters is `accept-risk-ok`: this Sinter knows the option `--accept-risk` that step 4 uses.
 
 </TabItem>
 <TabItem label="Release binary (unverified)">
 
-<Badge text="Unverified" variant="danger" /> Install the v1.5.1 binary with the official installer.
-It meets the recipes' requirement (v1.5.0 or later), but **these recipes have not been applied to a real host with the v1.5.1 release binary**.
-For the installer, see [Installation](/en/getting-started/installation/).
+<Badge text="Unverified" variant="danger" /> Install a release binary with the official installer.
+Only a release **v1.22.0 or later** can run these recipes: earlier releases do not know `accept_risk` and `--accept-risk`.
+**These recipes have not been applied to a real host with any release binary.**
+For the installer and how to choose a version, see [Installation](/en/getting-started/installation/).
 
 ```sh title="Builder"
 curl -fsSL https://sinter.fulltrust.co.jp/install.sh | sh
 sudo install -m 0755 "$HOME/.local/bin/sinter" /usr/local/bin/sinter
 sinter --version
+sinter plan --help | grep -q -- --accept-risk && echo accept-risk-ok
 ```
+
+If `accept-risk-ok` is not printed, the installed release is too old for these recipes: use the source build instead.
 
 </TabItem>
 </Tabs>

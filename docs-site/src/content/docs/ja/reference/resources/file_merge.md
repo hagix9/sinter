@@ -27,7 +27,7 @@ description: 既存のテキストファイルのうち、宣言した一部分�
 
 | パラメータ | 必須 | 型 | デフォルト | 説明 |
 |-----------|------|-----|-----------|------|
-| `path` | はい | string（絶対パス） | — | 対象のファイル。`file.path` と同じ規則。DNF の設定は拒否します（[拒否するパス](#拒否するパス) を参照）。 |
+| `path` | はい | string（絶対パス） | — | 対象のファイル。`file.path` と同じ規則。DNF・RPM・APT の信頼の設定でパッケージの信頼を無効にする変更には許可が必要です（[パッケージの設定](#パッケージの設定v1220-から) を参照）。 |
 | `merge` | はい | string | — | `line`、`block`、`key_value` のいずれか。 |
 | `state` | いいえ | string | `present` | `present` か `absent`。ファイルではなく、管理する部分の状態。 |
 | `create` | いいえ | boolean | `false` | ファイルが無いときに作ってよいか（`state: present` のときだけ意味がある）。 |
@@ -166,12 +166,12 @@ timeout_seconds = 30
   リソースが管理しない行を引用することがあり、その行が秘密かもしれないためです。メッセージを見るには、
   ファイルのコピーに対して検査コマンドを手で実行してください。
 - ファイル全体を検査するので、以前からファイルにあった誤りでも変更を拒否します。
-- `allow_writable_parents` に書いたディレクトリの直下では使えず、トンネル経由では拒否します。どちらも
+- 他者が書き込めるディレクトリの直下（許可 `writable-parent` があるとき）では使えず、トンネル経由では拒否します。どちらも
   `file` と同じです。
 
-### 拒否するパス
+### パッケージの設定（*v1.22.0 から*）
 
-`file_merge` は DNF の設定を編集しません。`path` が `/etc/yum.conf` であるか、`/etc/yum.repos.d/`、`/etc/distro.repos.d/`、`/etc/dnf/`（たとえば `dnf.conf`、`modules.d/`、`vars/`）、`/etc/yum/`、`/etc/rpm/`（RPM のマクロ）、`/etc/pki/rpm-gpg/`（署名鍵）の中にあると、レシピの読み込み時に検証のエラーになります。そこに 1 行足すだけで、パッケージの署名検査を無効にできてしまうためです（`gpgcheck=0`）。リポジトリは [`dnf_repository`](/ja/reference/resources/dnf_repository/)、モジュールストリームは [`dnf_module`](/ja/reference/resources/dnf_module/) で管理してください。どちらもパッケージの署名検査を保ちます。または [`file`](/ja/reference/resources/file/) でファイル全体を書いてください。
+v1.22.0 から、`file_merge` は DNF、YUM、RPM、APT の設定をほかのファイルと同じように編集します（以前のバージョンは、`/etc/dnf`、`/etc/yum*`、`/etc/yum.repos.d`、`/etc/distro.repos.d`、`/etc/rpm`、`/etc/pki/rpm-gpg` の下のパスをすべて、レシピの読み込み時に拒否していました）。パッケージの署名検証や通信の検証を無効にする変更（たとえば `.repo` ファイルの `gpgcheck=0` の行や、APT のソースの `[trusted=yes]`）は、リソースが `accept_risk: [package-trust]` を宣言し、実行が `--accept-risk package-trust` を渡さない限り、内容の規則 [`package-trust`](/ja/reference/recipe-format/#パッケージの信頼v1220-から) が plan と apply で拒否します。ファイルに既にあり、変更が触れない弱い設定は変更を妨げません。リポジトリとモジュールストリームには、引き続き [`dnf_repository`](/ja/reference/resources/dnf_repository/) と [`dnf_module`](/ja/reference/resources/dnf_module/) を勧めます。行だけでなく、セクションやモジュールの状態を理解するためです。
 
 ### ファイルが無いとき
 
@@ -181,7 +181,7 @@ timeout_seconds = 30
 | `present` | `true` | 管理する部分だけを持つファイルを作ります。`owner`/`group`/`mode` を適用します。指定が無ければ、実行ユーザー（他のアカウントのホームディレクトリの中ではそのアカウント）の所有で mode `0644` です。 |
 | `absent` | どちらでも | 何もしません。準拠・変更なしです。ファイルは作りません。 |
 
-親ディレクトリは、`file` と同じく、すでに存在していなければならず、同じ信頼境界を通ります（[`allow_writable_parents`](/ja/reference/recipe-format/#allow_writable_parents) に列挙したディレクトリは、`file_merge` が行うファイル全体の公開のために受け入れます。直接の親を他者が書き込めるパスの audit は、リンクをたどらずに読みます）。そのような
+親ディレクトリは、`file` と同じく、すでに存在していなければならず、同じ信頼境界を通ります（他者が書き込めるディレクトリは、許可 [`writable-parent`](/ja/reference/recipe-format/#writable-parent) があれば、`file_merge` が行うファイル全体の公開のために受け入れます。直接の親を他者が書き込めるパスの audit は、リンクをたどらずに読みます）。そのような
 ディレクトリでは、既存のファイルは他のアカウントが改名して置いたものかもしれず、`file_merge`
 はその内容を残します。そのため、plan は大きさだけを示し（既存の行は表示しません）、audit は
 キーの現在の値を表示せず、既存のファイルをより多くのアカウントが読めるようにする公開は plan

@@ -36,36 +36,6 @@ const WHOLE_PATH_TYPES: &[&str] = &[
     "ini_file",
 ];
 
-/// Refuse a `file_merge` on DNF's and RPM's configuration: the repository
-/// files (also `/etc/distro.repos.d`), the main configuration, everything
-/// under `/etc/dnf/` and `/etc/yum/` (module state, variables, plugin
-/// configuration), RPM's macros (`/etc/rpm`, which can change signature
-/// verification) and the signing keys (`/etc/pki/rpm-gpg`). A partial edit there
-/// could switch off package signature checking with one line, which no
-/// native resource may do. The path is absolute and has no `.`, `..` or
-/// repeated separator (`validate_path`), so the comparison is on text.
-pub(crate) fn check_not_dnf_configuration(path: &str, ctx: &str) -> Result<()> {
-    const TREES: [&str; 6] = [
-        "/etc/yum.repos.d",
-        "/etc/distro.repos.d",
-        "/etc/dnf",
-        "/etc/yum",
-        "/etc/rpm",
-        "/etc/pki/rpm-gpg",
-    ];
-    let inside = |tree: &str| {
-        path.strip_prefix(tree)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    };
-    if path == "/etc/yum.conf" || TREES.iter().any(|t| inside(t)) {
-        return Err(SinterError::schema(format!(
-            "{}: file_merge does not edit DNF configuration ({}): repositories and DNF configuration are managed with dnf_repository and dnf_module (or a whole file resource), which keep package signature checking",
-            ctx, path
-        )));
-    }
-    Ok(())
-}
-
 const META_FIELDS: [&str; 3] = ["owner", "group", "mode"];
 
 /// Declaration-level shape check: unknown fields, wrong types and bad
@@ -154,7 +124,6 @@ pub(super) fn freeze_fields(
     fr.path = staged_field(stage, tol, "path", || {
         let path = static_string(&r.with, "path", scope, ctx, true, field_sensitive("path"))?;
         validate_path(&path).map_err(|e| SinterError::schema(format!("{}: {}", ctx, e.message)))?;
-        check_not_dnf_configuration(&path, ctx)?;
         Ok(path)
     })?;
     let Some(resolved) = resolved_static_fields(r, scope, ctx, sensitive_vars, stage, tol)? else {

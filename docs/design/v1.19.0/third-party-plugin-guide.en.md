@@ -1,7 +1,12 @@
 # Third-party Resource Plugins: author and operator guide
 
-> **Implemented in the v1.19.0 development line (not released, not
-> independently audited).** ADR 0011 is Accepted for the decided parts
+> **Superseded for users by the documentation site (v1.22.0):** the
+> maintained guide is `docs-site/src/content/docs/en/guides/third-party-plugins.md`
+> (site page "Writing Third-party Plugins") and the file reference is
+> `docs-site/src/content/docs/en/reference/plugin-format.md`. This file is
+> kept as the v1.19.0 design-time record; released in v1.19.0.
+>
+> ADR 0011 is Accepted for the decided parts
 > (Owner decision R5, 2026-12-16). The command reference is the
 > "Third-party and development plugins" section of the Resource Plugins
 > reference (docs-site); this guide explains how to use the commands. Part A

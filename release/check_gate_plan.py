@@ -20,6 +20,13 @@ cell (an existing ledger row may cover a planned gate by citing it). Two rows
 for one gate are refused. A row is closed when its status cell starts with
 PASS, OWNER_ACCEPTED or NOT_APPLICABLE; anything else is open.
 
+PRECONDITION_MISSING (raw-verdict.py: the run stopped before its first check
+because the target lacked a prerequisite) is the formal reason of a gate that
+was not run. A row whose status names it is reported as NOT-RUN and is open,
+also when the status starts with PASS or NOT_APPLICABLE: a run that did not
+happen is neither. Only OWNER_ACCEPTED, the Owner's own decision, closes such
+a row, and its line says that the gate was not run.
+
   --stage rc           every planned gate has a row; gates due before the RC are closed
   --stage publication  every planned gate has a row and is closed
 
@@ -51,6 +58,8 @@ SCHEMA = "sinter-planned-gates/1"
 STAGES = ("rc", "publication")
 KINDS = ("record", "feature-report")
 CLOSED = ("PASS", "OWNER_ACCEPTED", "NOT_APPLICABLE")
+# formal reasons for a gate that was not run: never a PASS, never NOT_APPLICABLE
+NOT_RUN_REASONS = ("PRECONDITION_MISSING",)
 STATUS_HEADERS = ("状態", "status")
 DIGEST_RE = re.compile(r"feature-report-sha256:([0-9a-f]{64})")
 
@@ -135,6 +144,10 @@ def report_digest(repo, arch):
     return hashlib.sha256(text.encode("utf-8")).hexdigest(), r["flags"]
 
 
+def due_at(gate, stage):
+    return stage == "publication" or gate["before"] == "rc"
+
+
 def check(plan, rows, stage, repo, arch, runbook_text):
     problems, notes, digest = [], [], None
     for g in plan["gates"]:
@@ -152,7 +165,13 @@ def check(plan, rows, stage, repo, arch, runbook_text):
             continue
         rid, status, line = found[0]
         closed = status.startswith(CLOSED)
-        due = stage == "publication" or g["before"] == "rc"
+        not_run = next((x for x in NOT_RUN_REASONS if x in status), None)
+        if not_run and not status.startswith("OWNER_ACCEPTED"):
+            text = "%s (row %s, due before %s): %s, the gate was not run; this never counts as PASS or NOT_APPLICABLE" % (
+                gid, rid, g["before"], not_run)
+            (problems if due_at(g, stage) else notes).append("NOT-RUN " + text)
+            continue
+        due = due_at(g, stage)
         if closed and g["kind"] == "feature-report":
             if digest is None:
                 digest, flags = report_digest(repo, arch)
@@ -166,7 +185,7 @@ def check(plan, rows, stage, repo, arch, runbook_text):
                                 % (gid, rid, len(flags)))
                 continue
         if closed:
-            notes.append("OK %s (row %s): %s" % (gid, rid, status.split()[0]))
+            notes.append("OK %s (row %s): %s" % (gid, rid, status.split()[0] + (" (not run: %s)" % not_run if not_run else "")))
         elif due:
             problems.append("OPEN %s (row %s, due before %s): status %r" % (gid, rid, g["before"], status[:60]))
         else:

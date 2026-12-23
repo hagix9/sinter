@@ -1,0 +1,12 @@
+# Candidate Sinter recipe converted from an Ansible playbook by `sinter convert ansible`.
+# NOT APPLIED and nothing was contacted. Review it, run `sinter validate`, then
+# `sinter plan` against a test host, before any apply.
+# Source: 05-fail-closed.yml (sha256 2ec83a88ed4ca70c4c22d223394d51f1881f700b4b50e34cdedb2e84070002b8)
+# Report: 05-fail-closed.report.json
+# Result: INCOMPLETE: 0 converted, 0 partial, 2 unconverted of 2 items. This recipe does NOT do everything the playbook does.
+# Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
+# Play 1: The play does not use become: Ansible ran the tasks as the connecting user. Run Sinter as that user without --sudo, or check the owner of files it creates.
+version: 1
+resources: []
+  # [1] 05-fail-closed.yml:8 task "Would be converted without the play environment" (apt) UNCONVERTED: play_keyword_unsupported (environment)
+  # [2] 05-fail-closed.yml:13 handler "restart x" (service) UNCONVERTED: play_keyword_unsupported (environment)

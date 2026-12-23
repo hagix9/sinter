@@ -1,6 +1,8 @@
 # Sinter × hagistack (rocky10.2): the COMPUTE role — a compute-only node (hagistack's `compute-add`).
 # Needs secrets/compute.yaml (the five credentials delivered by `compute-secrets`) and the controller's address in
 # site.yaml. The node opens no database and holds no admin credential. NOT part of the all-in-one acceptance.
+# Run: sinter plan|apply compute.yaml --host <node> --sudo --accept-risk package-trust   (the repository files of
+# components/repos.yaml write gpgcheck=0; see README.md "Security limitations")
 version: 1
 
 targets:

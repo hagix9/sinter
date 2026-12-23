@@ -247,11 +247,23 @@ pub fn pins_of(store: &str, exec: &super::policy::Executor) -> Vec<Pin> {
         .map(|(n, t)| Pin {
             store: store.to_string(),
             target: n.clone(),
-            host: t.host.trim().to_ascii_lowercase(),
+            host: pin_host(&t.host),
             port: t.port,
             host_key_sha256: t.host_key_sha256.clone(),
         })
         .collect()
+}
+
+/// The host name a pin is compared under (V117-L13): case is ignored and
+/// one trailing dot of an absolute DNS name (`db.example.`) is dropped, so
+/// spellings of one name are one name. Only more pins can conflict through
+/// this; nothing that conflicted before stops conflicting.
+fn pin_host(host: &str) -> String {
+    let h = host.trim().to_ascii_lowercase();
+    match h.strip_suffix('.') {
+        Some(rest) if !rest.is_empty() => rest.to_string(),
+        _ => h,
+    }
 }
 
 /// Audit M-2: the same host name and port (as written, before name

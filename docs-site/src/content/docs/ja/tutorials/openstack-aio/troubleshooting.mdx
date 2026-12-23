@@ -1,6 +1,6 @@
 ---
 title: トラブルシューティング
-description: OpenStack AIO チュートリアルでうまくいかないときの原因と確認方法。/dev/kvm、RPM のビルド、依存関係、SSH、sudo、秘密情報、サービス、Horizon、CirrOS、再 apply、audit。
+description: OpenStack AIO チュートリアルでうまくいかないときの原因と確認方法。/dev/kvm、RPM のビルド、依存関係、SSH、sudo、秘密情報、package-trust のルール、サービス、Horizon、CirrOS、再 apply、audit。
 sidebar:
   label: 6. トラブルシューティング
 ---
@@ -118,6 +118,23 @@ SSH のユーザーにパスワードなしの sudo を許可してください�
 - `secrets/compute.yaml exists without secrets/controller.yaml …`: 前の実行が途中で強制終了しました。`compute.yaml` を確かめてから削除し、もう一度実行してください。
 - `gen-secrets: warning: secrets/.gen-secrets.… is left from an interrupted run …`: 前の実行が強制終了し、一時ディレクトリが残っています。生成した値を含むことがあります（`secrets/` の中にあり、モード 0700、Git の管理外）。中身を使わずに削除してください。
 - `secrets.example/` の値は使わないでください。CI 用の合成値です。
+
+## package-trust のルールで拒否される
+
+**症状**: `all-in-one.yaml` の `sinter plan` や `sinter apply` が、`repo_nfv_ovs`、`repo_rdo_deps`、`repo_gazpacho` のいずれかでエラーを出す。
+メッセージはリポジトリのファイルを示し、`(rule package-trust)` と `run with --accept-risk package-trust if you mean it` を含む。
+
+**原因**: `--accept-risk package-trust` を付けずに実行しました。これらのリポジトリのファイルは `gpgcheck=0` を設定し（リポジトリが署名されていないため）、
+Sinter は、リソースが `accept_risk: [package-trust]` を宣言し、**かつ**実行がそれを有効にしたときだけ、これを許します。
+レシピは宣言済みで、残りの半分がコマンドラインのオプションです。
+
+**対処**: [手順 4-4](/ja/tutorials/openstack-aio/deploy/) の「--accept-risk package-trust を付ける理由」を読み、リスクを受け入れるなら、
+手順 4 のコマンドを書かれているとおり `--accept-risk package-trust` 付きでもう一度実行します。`audit` にはこのオプションを付けません。
+
+**症状**: `sinter` が `--accept-risk` を不明なオプションとして拒否する。
+
+**原因と対処**: ビルダーの Sinter が、このレシピより古いものです（たとえば v1.5.1）。
+[手順 2-5](/ja/tutorials/openstack-aio/prepare/) で `accept-risk-ok` が表示される Sinter を入れてください。
 
 ## OpenStack のサービスが起動しない
 

@@ -75,15 +75,18 @@
         "name": "パッケージ名。",
         "state": "present または absent。必須。",
         "creates_accounts": "このパッケージのインストールで作られるアカウント: { users: [...], groups: [...] }。パッケージがインストール予定の間、それらが所有するものを plan が apply まで保留できます。v1.16.0 から。",
-        "timeout_seconds": "パッケージを変更するコマンドそのもの（apt-get/dnf のインストール、dpkg/rpm/dnf の削除）の実行時間の上限（秒、1〜3600）。plan、audit、準備の手順には効きません。上限に達すると結果は不確定（indeterminate）になり、実行は止まります（ターゲット上ではコマンドがまだ動いている可能性があります）。v1.17.0 から。"
+        "timeout_seconds": "パッケージを変更するコマンドそのもの（apt-get/dnf のインストール、dpkg/rpm/dnf の削除）の実行時間の上限（秒、1〜3600）。plan、audit、準備の手順には効きません。上限に達すると結果は不確定（indeterminate）になり、実行は止まります（ターゲット上ではコマンドがまだ動いている可能性があります）。v1.17.0 から。",
+        "install_weak_deps": "DNF ターゲット専用。弱い依存関係を入れる（true）か入れない（false）か。このパッケージのドライラン、ダウンロード、インストールに --setopt=install_weak_deps として渡します。指定しないときはホストの dnf.conf が決めます。APT ターゲット、state: absent、install_recommends との併用は拒否されます。何も削除せず、audit は比較しません。plan/apply の --install-weak-deps が優先されます。v1.22.0 から。",
+        "install_recommends": "APT ターゲット専用。推奨パッケージを入れる（true）か入れない（false）か。このパッケージの apt-get install 1 回に -o APT::Install-Recommends として渡します。指定しないときはホストの APT 設定が決めます。DNF ターゲット、state: absent、install_weak_deps との併用は拒否されます。何も削除せず、audit は比較しません。--install-weak-deps では設定されません。v1.22.0 から。"
       }
     },
     "service": {
-      "summary": "systemd サービスの起動状態と有効化を管理する。",
+      "summary": "systemd サービスの起動状態、有効化、マスクを管理する。",
       "parameters": {
         "name": "systemd ユニット名。",
         "state": "running または stopped。",
-        "enabled": "ユニットを有効化するかどうか。state と enabled の少なくとも一方が必須。"
+        "enabled": "ユニットを有効化するかどうか。state、enabled、masked の少なくとも 1 つが必須。",
+        "masked": "v1.22.0 から。true: stop と disable の後に systemctl mask（リンク /etc/systemd/system/<unit> -> /dev/null）。false: 先に systemctl unmask し、その後は通常どおり判断。未指定なら管理しない。masked: true と state: running または enabled: true の組み合わせは読み込み時エラー。SSH ユニットのマスクは拒否。リンクの位置にある実ファイルは置き換えない（プランエラー）。他の場所のマスクやランタイムマスクは拒否。トンネルでは high に分類し、services 許可リストの対象のまま。"
       }
     },
     "systemd_timer": {
@@ -105,7 +108,7 @@
     "group": {
       "summary": "ローカル Linux グループを存在（または不在）させ、必要なら gid を固定する。",
       "parameters": {
-        "name": "グループ名（[A-Za-z_][A-Za-z0-9_-]*、最大 32 文字。大文字小文字は保持し、小文字にしない）。",
+        "name": "グループ名（[A-Za-z_][A-Za-z0-9_.-]*、最大 32 文字。名前の中の . は v1.22.0 から受け付ける。大文字小文字は保持し、小文字にしない）。",
         "state": "present または absent。",
         "gid": "必須の gid（1〜4294967294）。gid が異なる既存グループは番号を振り直さず拒否される。",
         "system": "システムグループとして作成。作成時のみ。"
@@ -114,7 +117,7 @@
     "user": {
       "summary": "ローカル Linux ユーザーを存在（または不在）させ、uid・プライマリグループ・シェル・ホーム記録・追加のみの補助グループを宣言する。",
       "parameters": {
-        "name": "ユーザー名（[A-Za-z_][A-Za-z0-9_-]*、最大 32 文字。大文字小文字は保持し、小文字にしない）。",
+        "name": "ユーザー名（[A-Za-z_][A-Za-z0-9_.-]*、最大 32 文字。名前の中の . は v1.22.0 から受け付ける。大文字小文字は保持し、小文字にしない）。",
         "state": "present または absent。absent は -r も -f もなしの userdel。",
         "uid": "必須の uid（1〜4294967294）。uid が異なる既存ユーザーは番号を振り直さず拒否される。",
         "group": "プライマリグループ（名前）。存在している必要がある。作成する group リソースを depends_on に挙げる。",
@@ -122,11 +125,12 @@
         "groups_absent": "v1.19.0 から。ユーザーを所属させない補助グループ（名前）。所属しているグループごとに gpasswd -d USER GROUP を 1 回ずつ、usermod より先に実行する。所属していない、または存在しないグループは変更なし。プライマリグループ、root・uid 0・実行や接続に使うアカウントからは外さない。state: absent や groups と同じ名前との併用は不可。[] は何も外さない。MCP 経由は拒否。実機では未検証。",
         "shell": "ログインシェル。",
         "home": "ホームディレクトリの記録。作成も移動も行わない。",
+        "comment": "v1.22.0 から。GECOS 欄（useradd -c / usermod -c）。':' を含まない表示可能な ASCII で 255 バイト以下。カンマと空文字列は可。宣言したときだけ監査する。",
         "create_home": "ホームディレクトリを作成（useradd -m）。作成時のみ。",
         "system": "システムユーザーとして作成。作成時のみ。",
         "password_hash": "パスワードのハッシュ（パスワード自体ではない）。暗号化シークレットとして保持し、$y$ または $6$ のハッシュ 1 つ。--sudo が必要。常に sensitive で、chpasswd -e の標準入力で設定する。",
-        "password_locked": "v1.18.0 から。password_hash が必要。true: アカウントを最終的にロック状態にする（usermod -L）。Sinter はロックを解除しない。失効の柵のもとで適用。対応は Rocky Linux 10（aarch64）と、v1.20.0 からは x86_64 の Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04 だけ。接続アカウント、--sudo の呼び出し元、uid 0 は拒否。",
-        "password_aging": "v1.18.0 から。password_hash が必要。last_change、min_days、max_days、warn_days、inactive_days、expire_date（shadow の欄 3–8）をちょうど持ち、各値は 0–2147483647 の整数または空欄を表す -1/null。失効の柵のもとで適用（最初に chage -E 1、最後に記録した失効日）。対応は Rocky Linux 10（aarch64）と、v1.20.0 からは x86_64 の Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04 だけ。"
+        "password_locked": "v1.18.0 から。true: アカウントを最終的にロック状態にする（usermod -L）。Sinter はロックを解除しない。password_hash ありは失効の柵のもとで適用。v1.22.0 からは password_hash なしでも使える（usermod -L だけ、柵なし）。対応は Rocky Linux 10（aarch64）と、v1.20.0 からは x86_64 の Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04 、v1.21.1 からは x86_64 の Rocky Linux 8 と AlmaLinux 8、v1.22.0 からは x86_64 の RHEL 9 / 10 だけ。接続アカウント、--sudo の呼び出し元、uid 0 は拒否。",
+        "password_aging": "v1.18.0 から。password_hash ありでは last_change、min_days、max_days、warn_days、inactive_days、expire_date（shadow の欄 3–8）をちょうど持ち、各値は 0–2147483647 の整数または空欄を表す -1/null。失効の柵のもとで適用（最初に chage -E 1、最後に記録した失効日）。v1.22.0 からは password_hash なしでも使え、min_days、max_days、warn_days、inactive_days、expire_date の 1 つ以上を chage で設定（柵なし）。対応は Rocky Linux 10（aarch64）と、v1.20.0 からは x86_64 の Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04 、v1.21.1 からは x86_64 の Rocky Linux 8 と AlmaLinux 8、v1.22.0 からは x86_64 の RHEL 9 / 10 だけ。"
       }
     },
     "postgresql_role": {
@@ -160,13 +164,15 @@
         "ipv6": "method（auto、manual、ignore、disabled、link-local）。addresses、gateway、dns は ipv4 と同じで、IPv6 の正規形（RFC 5952）。dns_search はない。",
         "state": "present または absent。absent では name 以外を指定できない。",
         "active": "プロファイルをアクティブにするか。指定しなければ、変更したアクティブなプロファイルを再アクティブ化しない。",
-        "checkpoint_timeout": "NetworkManager チェックポイントのロールバックタイムアウト（秒）。管理接続に影響する変更（承認も必要）で使う。"
+        "checkpoint_timeout": "NetworkManager チェックポイントのロールバックタイムアウト（秒）。管理接続に影響する変更（承認も必要）で使う。",
+        "mtu": "802-3-ethernet.mtu（v1.22.0 から）。宣言したときだけ読む。管理インターフェースでの変更には承認が必要で、チェックポイントの中で実行する。",
+        "zone": "connection.zone。firewalld のゾーン名（A-Z、a-z、0-9、_、- で 1〜32 バイト、英数字で始まる）、またはゾーンなしの \"\"（v1.22.0 から）。宣言したときだけ読む。管理インターフェースでの変更には承認が必要で、チェックポイントの中で実行する。"
       }
     },
     "file_merge": {
       "summary": "既存のテキストファイルのうち、宣言した一部分（1 行、マーカーで囲んだブロック 1 つ、またはキーと値 1 つ）だけを管理し、それ以外は 1 バイトも変えない。",
       "parameters": {
-        "path": "対象のファイル。file.path と同じ規則。DNF と RPM の設定は拒否する。",
+        "path": "対象のファイル。file.path と同じ規則。DNF・RPM・APT の設定でパッケージの信頼を無効にする変更には、許可 package-trust（accept_risk と --accept-risk）が必要。",
         "merge": "line、block、key_value のいずれか。",
         "state": "present か absent。ファイルではなく、管理する部分の状態。",
         "create": "ファイルが無いときに作ってよいか（state: present のときだけ意味がある）。",
@@ -186,7 +192,7 @@
     "ini_file": {
       "summary": "INI 形式のファイル 1 つについて、名前付きセクションの宣言したキーだけを管理する（値を設定するか、キーを削除する）。それ以外は 1 バイトも変えない。管理するセクションは厳格に読む。MCP とトンネルからは使えない。",
       "parameters": {
-        "path": "INI 形式のファイル。file.path と同じ規則で、静的な値に限る。DNF・RPM と NetworkManager の設定は拒否する。1 つのパスに ini_file は 1 つ。",
+        "path": "INI 形式のファイル。file.path と同じ規則で、静的な値に限る。1 つのパスに ini_file は 1 つ。DNF の設定でパッケージの署名検査を無効にする変更には、許可 package-trust（accept_risk と --accept-risk）が必要。",
         "settings": "1〜256 個の { section, key, value }（state は既定の present）または { section, key, state: absent }。section は [A-Za-z0-9_.:@+ -] の 1〜64 文字、key は [A-Za-z0-9_.-] の 1〜128 文字で、どちらもリテラル。value は文字列で 1 行、空でもよく、前後に空白を付けない。同じ (section, key) は 1 回だけ。",
         "create": "ファイルが無いときに作ってよいか（宣言したセクションごと作る）。",
         "create_sections": "既存のファイルに無いセクションを、ファイルの末尾に追加してよいか。",
@@ -196,7 +202,7 @@
       }
     },
     "dnf_repository": {
-      "summary": ".repo ファイルの中の DNF リポジトリ 1 つについて、宣言したキーだけを管理する。パッケージの署名検査は弱めない。DNF 4 のホストのみ。MCP からは使えない。",
+      "summary": ".repo ファイルの中の DNF リポジトリ 1 つについて、宣言したキーだけを管理する。許可 package-trust が効いていない限り、パッケージの署名検査は弱めない。DNF 4 のホストのみ。MCP からは使えない。",
       "parameters": {
         "name": "リポジトリ ID（セクション名）。[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}。main は拒否する。",
         "state": "present か absent。",
@@ -206,8 +212,8 @@
         "mirrorlist": "mirrorlist=。",
         "metalink": "metalink=。",
         "enabled": "enabled=1 か enabled=0。",
-        "gpgcheck": "true だけを受け付ける（gpgcheck=1）。",
-        "repo_gpgcheck": "true だけを受け付ける（repo_gpgcheck=1）。",
+        "gpgcheck": "true: gpgcheck=1。false には許可 package-trust（accept_risk: [package-trust] と --accept-risk package-trust）が必要。",
+        "repo_gpgcheck": "true: repo_gpgcheck=1。false には許可 package-trust（accept_risk: [package-trust] と --accept-risk package-trust）が必要。",
         "gpgkey": "gpgkey=。",
         "excludepkgs": "excludepkgs=。パッケージ名または glob。各 [A-Za-z0-9_.+*?:~^@[]-] の 1〜256 文字、最大 256 個。空のリストは空の値を書く。別名 exclude を使うセクションは拒否する。",
         "includepkgs": "includepkgs=。excludepkgs と同じ。",
@@ -234,14 +240,13 @@
     "crypto_policy": {
       "summary": "RHEL 系ホストのシステム全体の暗号ポリシーを update-crypto-policies で設定する。",
       "parameters": {
-        "policy": "BASE[:SUBPOLICY...]。各部分は [A-Z0-9][A-Z0-9_-]{0,31}。サブポリシーは 8 個まで、同じものを 2 回書けない。例: DEFAULT、FUTURE、DEFAULT:NO-SHA1。",
-        "allow_weaker": "暗号を弱めるおそれがあるとして Sinter が拒否する変更を受け入れるには、リテラルの true を書く。"
+        "policy": "BASE[:SUBPOLICY...]。各部分は [A-Z0-9][A-Z0-9_-]{0,31}。サブポリシーは 8 個まで、同じものを 2 回書けない。例: DEFAULT、FUTURE、DEFAULT:NO-SHA1。暗号を弱めるおそれがあるとして Sinter が通常は拒否する変更には、許可 crypto-policy-weaker（accept_risk と --accept-risk。allow_weaker は v1.22.0 で削除）が必要。"
       }
     },
     "sysctl": {
       "summary": "カーネルパラメータを 1 つ、現在の値と専用ファイルの永続設定として設定する。",
       "parameters": {
-        "name": "ドット区切りのパラメータ名。[a-z0-9_]+(\\.[A-Za-z0-9_-]+)+、128 バイトまで。/ と * は使えない。",
+        "name": "ドット区切りのパラメータ名。[a-z0-9_]+(\\.[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*)+、128 バイトまで。* は使えない。後のセグメントの中の /（v1.22.0 から）はインターフェース名のドットを書く。",
         "value": "present のとき必須。印字可能な ASCII の 1 行。1024 バイトまで。空は不可。{{ を含められない。",
         "state": "present または absent。そのまま書く。",
         "runtime": "現在の値を管理する（true か false をそのまま書く）。",
@@ -267,6 +272,14 @@
       "summary": "ホストのシステムタイムゾーンを timedatectl で設定する。",
       "parameters": {
         "name": "Asia/Tokyo や UTC のような IANA ゾーン名。A-Z、a-z、0-9、_、+、- からなる 1〜3 個の要素を / で区切る。- で始まる要素は不可。64 バイト以下。"
+      }
+    },
+    "selinux_boolean": {
+      "summary": "SELinux の boolean を 1 つ、実行時と永続の両方で setsebool により設定する。",
+      "parameters": {
+        "name": "getsebool -a が表示する boolean 名。ASCII の英字で始まり、英数字と _ が続く。128 バイト以下。",
+        "value": "true（on）または false（off）。リテラルで書く。",
+        "persist": "true: 実行時の値と永続の値（setsebool -P。比較する永続の値はポリシーストアのローカルのカスタマイズ）。false: 実行時の値だけ。リテラルで書く。"
       }
     },
     "locale": {

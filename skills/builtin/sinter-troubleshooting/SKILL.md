@@ -73,8 +73,16 @@ Japanese: [references/ja.md](references/ja.md).
 - **Parent path / symlink refusals**: unexpected symlinks, a group- or
   other-writable non-sticky parent, or a parent owned by a third account are
   refused before mutation. Fix the directory layout, or (as root, for whole
-  files only) the recipe owner may decide on `allow_writable_parents`
-  (v1.16.0+).
+  files only) the recipe owner may decide on `accept_risk: [writable-parent]`
+  with `--accept-risk writable-parent` (v1.22.0+; `allow_writable_parents`
+  before).
+- **Package trust refusals** (v1.22.0+, "(rule package-trust)"): the change
+  would switch package signature or transport checks off in DNF, RPM or APT
+  configuration. Keep the check on; only the recipe owner may decide on
+  `accept_risk: [package-trust]` with `--accept-risk package-trust`. A refusal
+  that says one half is missing ("declares … but this run does not enable
+  it", "enables … but this resource does not declare it") needs the other
+  half, not a workaround.
 - **Missing parent** for `directory`: add `parents: true` (v1.16.0+) or an
   earlier `directory` resource. `file`, `template` and `link` never create
   parents.
@@ -132,7 +140,7 @@ Japanese: [references/ja.md](references/ja.md).
 - A mutate operation not in `allowed_mutate` refuses `plan` and `apply`
   (exit 2) but `audit` works.
 - MCP refuses manifests with `include:`, `source:`, `{ secret: ... }`,
-  `plugins`, `allow_writable_parents`, and the types listed in
+  `plugins`, `accept_risk` (and the removed `allow_writable_parents`), and the types listed in
   `sinter-overview`. Use the CLI for those recipes.
 - Connection-risk refusals (`unknown` judgement, local target, missing or
   mismatched approval): see `sinter-safe-apply`. Do not work around them.

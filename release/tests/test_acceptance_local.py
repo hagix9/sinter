@@ -122,13 +122,15 @@ class CompatibilityProfiles(unittest.TestCase):
     def test_counts_45_and_48_of_the_design_plus_the_v117_package_and_batch_checks(self):
         doc = profile_doc()
         self.assertEqual(doc["schema"], "sinter-acceptance-profiles/1")
-        for name, n, labels in (("compat-alma", 49, ["alma9", "alma10"]), ("compat-rhel", 52, ["rhel9", "rhel10"])):
+        # profile version 4 (v1.22.0 DNF NAME.ARCH): the block v122-dnf-multiarch runs there, 52 -> 55 and 55 -> 58;
+        # version 5 (Phase 2-D-R1): + the 13 checks of the v122-kb-* sections and the 22 of five more blocks, 55 -> 90 and 58 -> 93
+        for name, n, labels in (("compat-alma", 90, ["alma9", "alma10"]), ("compat-rhel", 93, ["rhel9", "rhel10"])):
             p = doc["profiles"][name]
             nr = [c for b in p["not_run_blocks"] for c in doc["blocks"][b]]
             self.assertEqual(p["labels"], labels)
             self.assertEqual(len(p["run_checks"]), n)
             self.assertEqual(sorted(p["run_checks"]), sorted(set(IDS) - set(nr)))
-            self.assertEqual(len(nr) + n, 112)
+            self.assertEqual(len(nr) + n, 154)   # v1.22.0 OD-P2B-2: 112 - 3 + 7; DNF NAME.ARCH: + 3; v122-kb-*: + 13; W, T, L, side effects, target dependency: + 22
 
     def test_rhel_keeps_tuned_alma_does_not(self):
         doc = profile_doc()
@@ -181,7 +183,7 @@ class CompatibilityProfiles(unittest.TestCase):
             out = os.path.join(d, "ids.txt")
             subprocess.run(["bash", os.path.join(HARNESS, "derive-expected-checks.sh"), TARGET, out], capture_output=True, check=True)
             self.assertEqual(rd(out), rd(IDS_PATH))
-        self.assertEqual(len(IDS), 112)
+        self.assertEqual(len(IDS), 154)   # v1.22.0 OD-P2B-2 kit revision: 112 - 3 + 7; DNF NAME.ARCH: + 3; v122-kb-*: + 13; W, T, L, side effects, target dependency: + 22
 
 
 class ProfileBlocksKeepTheirPrerequisites(unittest.TestCase):
@@ -203,7 +205,9 @@ class ProfileBlocksKeepTheirPrerequisites(unittest.TestCase):
                 t116.section = orig
             with self.subTest(profile=name, label=label):
                 nr = {c for b in skip for c in doc["blocks"][b]}
-                v116 = [c for c in IDS if c.startswith("v116-")]
+                # the v1160-checks section: v116-* and the v122-* ids of the v1.22.0 kit revision (OD-P2B-2)
+                # (not the v122-dnf-arch-qualified* checks of the v122-multiarch-checks section, nor those of the v122-kb-* sections or of the groups of test_acceptance_v122_kita.py)
+                v116 = [c for c in IDS if c.startswith(("v116-", "v122-")) and c not in t116.MULTIARCH + t116.V122KB and not c.startswith(t116.KITA)]
                 na = {c for c, _ in r.na}
                 self.assertEqual(r.bad, [], r.out)
                 self.assertEqual(sorted(r.ok), sorted(set(v116) - nr - na), r.out)
@@ -274,18 +278,18 @@ class ResultClasses(unittest.TestCase):
     def test_native_profile_run(self):
         r = self.classify(make_log("alma9", "compat-alma"), "PASS_PROFILE", "execution=native\neligible=yes\n")
         self.assertEqual(r["run_class"], "PASS-NATIVE")
-        self.assertEqual(r["counts"], {"NOT-RUN": 63, "PASS-NATIVE": 49})
+        self.assertEqual(r["counts"], {"NOT-RUN": 64, "PASS-NATIVE": 90})
         for c in profile_doc()["blocks"]["plugin"]:
             self.assertEqual(r["checks"][c], "NOT-RUN")
 
     def test_emulated_full_run(self):
         r = self.classify(make_log("rocky9"), "PASS", "execution=emulated\neligible=yes\n")
-        self.assertEqual(r["counts"], {"PASS-EMULATED": 112})
+        self.assertEqual(r["counts"], {"PASS-EMULATED": 154})
 
     def test_not_run_is_never_a_pass_even_if_the_token_claims_pass(self):
         r = self.classify(make_log("alma9", "compat-alma"), "PASS", "execution=native\neligible=yes\n")
-        self.assertEqual(r["counts"].get("NOT-RUN"), 63)
-        self.assertEqual(r["counts"].get("PASS-NATIVE"), 49)
+        self.assertEqual(r["counts"].get("NOT-RUN"), 64)
+        self.assertEqual(r["counts"].get("PASS-NATIVE"), 90)
 
     def test_ineligible_environment_or_hold_passes_nothing(self):
         for elig in ("execution=native\neligible=no\nhold=host share mounted in the guest\n",
@@ -293,13 +297,13 @@ class ResultClasses(unittest.TestCase):
             with self.subTest(elig=elig):
                 r = self.classify(make_log("rocky9"), "PASS", elig)
                 self.assertEqual(r["run_class"], "HOLD")
-                self.assertEqual(r["counts"], {"HOLD": 112})
+                self.assertEqual(r["counts"], {"HOLD": 154})
 
     def test_infra_failure_and_raw_hash_mismatch(self):
         r = self.classify(make_log("rocky9"), "TIMEOUT", "execution=native\neligible=yes\n")
-        self.assertEqual(r["counts"], {"INFRA_FAILURE": 112})
+        self.assertEqual(r["counts"], {"INFRA_FAILURE": 154})
         r = self.classify(make_log("rocky9"), "RAW_SHA_MISMATCH", "execution=native\neligible=yes\n")
-        self.assertEqual(r["counts"], {"HOLD": 112})
+        self.assertEqual(r["counts"], {"HOLD": 154})
 
     def test_failed_run_counts_no_pass(self):
         # audit M-1: an ok line of a run the strict verifier did not accept is never a pass
@@ -312,7 +316,7 @@ class ResultClasses(unittest.TestCase):
         log = make_log("rocky9", fail=("v116-sysctl",))
         for token in ("TIMEOUT", "INCOMPLETE", "ERROR", "NO_RAW_LOG", "MARKER_MISSING", "MARKER_DUPLICATE", "MARKER_MALFORMED",
                       "CHECK_LINE_MALFORMED", "CHECK_SET_MISMATCH missing=[] extra=[]", "CLEANUP_FAILED", "VERIFIER_ERROR",
-                      "COUNTS_NONZERO", "PROFILE_LINE_MISMATCH"):
+                      "COUNTS_NONZERO", "PROFILE_LINE_MISMATCH", "PRECONDITION_MISSING"):
             with self.subTest(token=token):
                 r = self.classify(log, token, "execution=native\neligible=yes\n")
                 self.assertEqual(r["run_class"], "INFRA_FAILURE")
@@ -720,7 +724,7 @@ class LimaDriver(FakeTransport):
         self.assertEqual(p.returncode, 0, log)
         self.assertEqual(self.final(), "PASS-NATIVE")
         r = json.loads(rd(os.path.join(self.run_dir, "results.json")))
-        self.assertEqual(r["counts"], {"PASS-NATIVE": 112})
+        self.assertEqual(r["counts"], {"PASS-NATIVE": 154})
         self.assertIn("mounts: []", rd(os.path.join(self.run_dir, "instance.yaml")))
         self.assertIn("eligible=yes", rd(os.path.join(self.run_dir, "eligibility.txt")))
         self.assert_torn_down()
@@ -757,7 +761,7 @@ class LimaDriver(FakeTransport):
         p = self.run_lima(label="alma9", SINTER_PROFILE="compat-alma")
         self.assertEqual(p.returncode, 0, rd(os.path.join(self.run_dir, "driver.log")))
         r = json.loads(rd(os.path.join(self.run_dir, "results.json")))
-        self.assertEqual(r["counts"], {"NOT-RUN": 63, "PASS-NATIVE": 49})
+        self.assertEqual(r["counts"], {"NOT-RUN": 64, "PASS-NATIVE": 90})
 
     def test_host_key_mismatch_is_hold_and_nothing_runs(self):
         p = self.run_lima(FAKE_SCAN_OTHER="1")

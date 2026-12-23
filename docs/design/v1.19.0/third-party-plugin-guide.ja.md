@@ -1,6 +1,12 @@
 # 第三者 Resource Plugin：作者と運用者のためのガイド
 
-> **v1.19.0 の開発ラインで実装済み（未公開、独立監査前）。** ADR 0011 は決定済みの
+> **利用者向けの版はドキュメントサイトに移りました（v1.22.0）。** 保守している
+> ガイドは `docs-site/src/content/docs/ja/guides/third-party-plugins.md`（サイトの
+> 「第三者プラグインを書く」）、ファイルのリファレンスは
+> `docs-site/src/content/docs/ja/reference/plugin-format.md` です。このファイルは
+> v1.19.0 の設計時の記録として残します（v1.19.0 でリリース済み）。
+>
+> ADR 0011 は決定済みの
 > 部分について Accepted です（Owner 決定 R5、2026-12-16）。コマンドの正式な一覧は
 > docs-site の Resource Plugins リファレンス「第三者・開発用プラグイン」節で、この
 > ガイドは使い方を説明します。第 A 部は plugin の作者向け、第 B 部は plugin を導入して

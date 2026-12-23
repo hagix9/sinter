@@ -87,11 +87,15 @@ impl Engine {
         let spec = evaluated_spec(res, &vals)?;
         self.require_dnf4(&res.id, "dnf_repository")?;
         let (stat, bytes) = self.partial_observe(res, &spec.file)?;
+        // v1.22.0 (DESIGN §1.6): the allowance package-trust waives the
+        // refusal to enable an unchecked repository (recorded below).
+        let accept = self.allowance_state(res, crate::allowance::RiskRule::PackageTrust)
+            == crate::allowance::AllowState::Enabled;
         let decision = match &bytes {
-            None => repo::decide(&spec, None),
+            None => repo::decide_with(&spec, None, accept),
             Some(b) => inifile::check_text(b, PARTIAL_EDIT_MAX_BYTES)
                 .map_err(|e| format!("{} is not read: {}", spec.file, e.0))
-                .and_then(|text| repo::decide(&spec, Some(text))),
+                .and_then(|text| repo::decide_with(&spec, Some(text), accept)),
         };
         let decision = match decision {
             Ok(d) => d,
@@ -108,9 +112,29 @@ impl Engine {
                         }));
                     }
                 }
+                // A refusal the allowance can waive says how (no value).
+                let why = if why.ends_with("(rule package-trust)") {
+                    format!(
+                        "{}. {}",
+                        why,
+                        self.allowance_hint(res, crate::allowance::RiskRule::PackageTrust)
+                    )
+                } else {
+                    why
+                };
                 return Err(SinterError::apply(refused(res, &why)));
             }
         };
+        if let Some(w) = &decision.waived {
+            let reason = if res.sensitive {
+                "dnf_repository would enable a repository that is not signature-checked \
+                 (details withheld: the resource is sensitive)"
+                    .to_string()
+            } else {
+                w.clone()
+            };
+            self.use_allowance(res, crate::allowance::RiskRule::PackageTrust, &reason);
+        }
         let sensitive = declared_sensitive || decision.credentials;
         let Some(new_content) = decision.new_content else {
             let mut r = unchanged_result(

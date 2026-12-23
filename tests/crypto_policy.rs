@@ -11,6 +11,7 @@
 mod common;
 
 use common::*;
+use sinter::allowance::RiskRule;
 use sinter::audit::{AuditReport, AuditResourceStatus};
 use sinter::engine::{AggregateStatus, Mode, RunReport};
 use sinter::executor::FakeTarget;
@@ -21,11 +22,24 @@ use std::path::{Path, PathBuf};
 
 const TOOL: &str = "/usr/bin/update-crypto-policies";
 
+/// The declaration of the allowance (v1.22.0; it replaced `with.allow_weaker:
+/// true`). Passed as `extra` to [`policy`].
+const ACCEPT: &str = "ACCEPT";
+
 fn policy(policy: &str, extra: &str) -> String {
+    let (decl, extra) = if extra == ACCEPT {
+        ("    accept_risk: [crypto-policy-weaker]\n", "")
+    } else {
+        ("", extra)
+    };
     format!(
-        "version: 1\nresources:\n  - id: c\n    type: crypto_policy\n    with:\n      policy: \"{policy}\"\n{extra}"
+        "version: 1\nresources:\n  - id: c\n    type: crypto_policy\n{decl}    with:\n      policy: \"{policy}\"\n{extra}"
     )
 }
+
+/// Every run of these tests enables the rule (`--accept-risk
+/// crypto-policy-weaker`); it takes effect only where the recipe declares it.
+const FLAGS: &[RiskRule] = &[RiskRule::CryptoPolicyWeaker];
 
 fn recipe(label: &str, yaml: &str) -> PathBuf {
     let dir = trusted_root(label);
@@ -41,11 +55,13 @@ fn fake(current: &str) -> FakeTarget {
 }
 
 fn apply(r: &Path, t: FakeTarget) -> RunReport {
-    run_recipe_fake(r, Mode::Apply, false, t)
+    try_run_recipe_fake_accepting(r, Mode::Apply, false, t, FLAGS)
+        .unwrap_or_else(|e| panic!("fake run failed: {}", e.message))
 }
 
 fn plan(r: &Path, t: FakeTarget) -> RunReport {
-    run_recipe_fake(r, Mode::Plan, false, t)
+    try_run_recipe_fake_accepting(r, Mode::Plan, false, t, FLAGS)
+        .unwrap_or_else(|e| panic!("fake run failed: {}", e.message))
 }
 
 fn audit(r: &Path, t: FakeTarget) -> AuditReport {
@@ -98,7 +114,7 @@ fn reason(rep: &RunReport) -> String {
 /// returns its error instead).
 fn refused(r: &Path, mode: Mode, t: FakeTarget) -> (String, Option<RunReport>) {
     let before = current(&t);
-    let out = match try_run_recipe_fake(r, mode, false, t.clone()) {
+    let out = match try_run_recipe_fake_accepting(r, mode, false, t.clone(), FLAGS) {
         Ok(rep) => {
             assert_ne!(rep.status, AggregateStatus::Success, "{:?}", rep.resources);
             assert_eq!(
@@ -162,26 +178,45 @@ fn invalid_declarations_are_rejected_at_load() {
         (
             "cp-l-many",
             "DEFAULT:A1:A2:A3:A4:A5:A6:A7:A8:A9",
-            "      allow_weaker: true\n",
+            ACCEPT,
             "more than 8",
         ),
         ("cp-l-fips", "FIPS", "", "fips-mode-setup"),
+        ("cp-l-fips-flag", "FIPS", ACCEPT, "fips-mode-setup"),
         (
-            "cp-l-fips-flag",
-            "FIPS",
-            "      allow_weaker: true\n",
-            "fips-mode-setup",
+            "cp-l-legacy",
+            "LEGACY",
+            "",
+            "(rule crypto-policy-weaker). Declare accept_risk: [crypto-policy-weaker] on this \
+             resource and run with --accept-risk crypto-policy-weaker if you mean it.",
         ),
-        ("cp-l-legacy", "LEGACY", "", "allow_weaker: true"),
         ("cp-l-sha1", "DEFAULT:SHA1", "", "cannot tell"),
         ("cp-l-ad", "DEFAULT:AD-SUPPORT", "", "cannot tell"),
         ("cp-l-ems", "DEFAULT:NO-ENFORCE-EMS", "", "cannot tell"),
         ("cp-l-site", "DEFAULT:SITE-MODULE", "", "cannot tell"),
+        // v1.22.0 §5: the removed field, in any form, is the migration
+        // error with its exact text.
         (
             "cp-l-flag-string",
             "LEGACY",
             "      allow_weaker: \"true\"\n",
-            "literal boolean",
+            "c: allow_weaker was replaced in v1.22.0: declare accept_risk: \
+             [crypto-policy-weaker] on this resource and run with --accept-risk \
+             crypto-policy-weaker",
+        ),
+        (
+            "cp-l-flag-true",
+            "LEGACY",
+            "      allow_weaker: true\n",
+            "c: allow_weaker was replaced in v1.22.0: declare accept_risk: \
+             [crypto-policy-weaker] on this resource and run with --accept-risk \
+             crypto-policy-weaker",
+        ),
+        (
+            "cp-l-flag-false",
+            "DEFAULT",
+            "      allow_weaker: false\n",
+            "allow_weaker was replaced in v1.22.0",
         ),
         (
             "cp-l-unknown-field",
@@ -195,9 +230,10 @@ fn invalid_declarations_are_rejected_at_load() {
     }
     let missing = "version: 1\nresources:\n  - id: c\n    type: crypto_policy\n    with: {}\n";
     assert!(load_err("cp-l-missing", missing).contains("policy"));
-    // The explicit flag accepts what the static rules refuse (except FIPS).
+    // The declaration accepts at load what the static rules refuse (except
+    // FIPS); the run flag is decided at plan and apply.
     for pol in ["LEGACY", "DEFAULT:SHA1", "LEGACY:AD-SUPPORT-LEGACY"] {
-        let r = recipe("cp-l-flag-ok", &policy(pol, "      allow_weaker: true\n"));
+        let r = recipe("cp-l-flag-ok", &policy(pol, ACCEPT));
         assert!(sinter::model::load_model(&r).is_ok(), "{pol}");
     }
 }
@@ -207,9 +243,12 @@ fn a_policy_from_a_variable_is_checked_at_load_and_the_flag_cannot_be_one() {
     let ok = "version: 1\nvars:\n  pol:\n    value: \"DEFAULT:NO-SHA1\"\nresources:\n  - id: c\n    type: crypto_policy\n    with:\n      policy: \"{{ vars.pol }}\"\n";
     assert!(sinter::model::load_model(&recipe("cp-l-var-ok", ok)).is_ok());
     let weak = "version: 1\nvars:\n  pol:\n    value: \"LEGACY\"\nresources:\n  - id: c\n    type: crypto_policy\n    with:\n      policy: \"{{ vars.pol }}\"\n";
-    assert!(load_err("cp-l-var-weak", weak).contains("allow_weaker"));
+    assert!(load_err("cp-l-var-weak", weak).contains("Declare accept_risk: [crypto-policy-weaker]"));
     let flag = "version: 1\nvars:\n  weak:\n    value: true\nresources:\n  - id: c\n    type: crypto_policy\n    with:\n      policy: LEGACY\n      allow_weaker: \"{{ vars.weak }}\"\n";
-    assert!(load_err("cp-l-var-flag", flag).contains("literal boolean"));
+    assert!(load_err("cp-l-var-flag", flag).contains("allow_weaker was replaced in v1.22.0"));
+    // The declaration is a literal list: never an expression.
+    let expr = "version: 1\nvars:\n  r:\n    value: crypto-policy-weaker\nresources:\n  - id: c\n    type: crypto_policy\n    accept_risk: [\"{{ vars.r }}\"]\n    with:\n      policy: LEGACY\n";
+    assert!(load_err("cp-l-var-accept", expr).contains("accept_risk"));
     let fact = policy("{{ facts.os.id }}", "");
     assert!(load_err("cp-l-fact", &fact).contains("policy"));
 }
@@ -328,22 +367,16 @@ fn raising_the_base_needs_no_flag_and_lowering_it_does() {
         let (why, _) = refused(&default, mode, fake("FUTURE"));
         assert!(
             why.contains("FUTURE is stronger than the declared DEFAULT")
-                && why.contains("allow_weaker: true"),
+                && why.contains("rule crypto-policy-weaker"),
             "{why}"
         );
     }
-    let explicit = recipe(
-        "cp-a-lower",
-        &policy("DEFAULT", "      allow_weaker: true\n"),
-    );
+    let explicit = recipe("cp-a-lower", &policy("DEFAULT", ACCEPT));
     let t = fake("FUTURE");
     assert_success(&apply(&explicit, t.clone()));
     assert_eq!(current(&t), "DEFAULT");
 
-    let legacy = recipe(
-        "cp-a-legacy",
-        &policy("LEGACY", "      allow_weaker: true\n"),
-    );
+    let legacy = recipe("cp-a-legacy", &policy("LEGACY", ACCEPT));
     let t = fake("DEFAULT");
     assert_success(&apply(&legacy, t.clone()));
     assert_eq!(set_calls(&t), ["LEGACY"]);
@@ -371,10 +404,7 @@ fn unordered_bases_removed_hardening_subpolicies_and_fips_hosts_are_refused() {
         }
     }
     // The flag does not open a FIPS host.
-    let flagged = recipe(
-        "cp-x-fips-flag",
-        &policy("DEFAULT", "      allow_weaker: true\n"),
-    );
+    let flagged = recipe("cp-x-fips-flag", &policy("DEFAULT", ACCEPT));
     let (why, _) = refused(&flagged, Mode::Apply, fake("FIPS"));
     assert!(why.contains("fips-mode-setup"), "{why}");
     // It does accept removing a hardening subpolicy.
@@ -424,10 +454,7 @@ fn a_policy_or_module_that_is_not_defined_is_refused_before_anything_runs() {
             "{why}"
         );
     }
-    let r = recipe(
-        "cp-x-nobase",
-        &policy("SITE9", "      allow_weaker: true\n"),
-    );
+    let r = recipe("cp-x-nobase", &policy("SITE9", ACCEPT));
     let (why, _) = refused(&r, Mode::Plan, fake("DEFAULT"));
     assert!(
         why.contains("policy SITE9 is not defined on this host"),
@@ -461,11 +488,14 @@ fn a_definition_an_earlier_resource_writes_is_a_plan_note_and_checked_at_apply()
         let (why, _) = refused(&unflagged, mode, fake("DEFAULT"));
         assert!(
             why.contains("subpolicy NO-CAMELLIA is also defined locally")
-                && why.contains("allow_weaker: true"),
+                && why.contains("rule crypto-policy-weaker"),
             "{mode:?}: {why}"
         );
     }
-    let yaml = &format!("{yaml}      allow_weaker: true\n");
+    let yaml = &yaml.replace(
+        "    depends_on: [def]\n",
+        "    depends_on: [def]\n    accept_risk: [crypto-policy-weaker]\n",
+    );
     let r = recipe("cp-a-deffile", yaml);
     let p = plan(&r, fake("DEFAULT"));
     assert_eq!(p.status, AggregateStatus::Success, "{:?}", p.resources);
@@ -852,7 +882,7 @@ fn a_change_notifies_a_service_handler_and_sshd_is_left_alone() {
 
 #[test]
 fn a_sensitive_resource_names_no_policy_in_any_output() {
-    let yaml = "version: 1\nresources:\n  - id: c\n    type: crypto_policy\n    sensitive: true\n    with:\n      policy: SYNTHPOL7\n      allow_weaker: true\n";
+    let yaml = "version: 1\nresources:\n  - id: c\n    type: crypto_policy\n    sensitive: true\n    accept_risk: [crypto-policy-weaker]\n    with:\n      policy: SYNTHPOL7\n";
     let r = recipe("cp-s", yaml);
     let t = || {
         fake("SYNTHCUR3").with_fs_file(
@@ -889,7 +919,7 @@ fn a_sensitive_resource_names_no_policy_in_any_output() {
     leaks(surfaces(&rep, "apply"), "failure");
     // A refusal (no definition) and the audit are silent too.
     let bare = fake("SYNTHCUR3");
-    match try_run_recipe_fake(&r, Mode::Plan, false, bare.clone()) {
+    match try_run_recipe_fake_accepting(&r, Mode::Plan, false, bare.clone(), FLAGS) {
         Ok(rep) => leaks(surfaces(&rep, "plan"), "refusal"),
         Err(e) => leaks(vec![e.message], "refusal"),
     }
@@ -912,7 +942,7 @@ fn a_sensitive_resource_names_no_policy_in_any_output() {
 #[test]
 fn the_documented_toml_examples_load_and_plan() {
     let handler = "version = 1\n\n[[resources]]\nid = \"c\"\ntype = \"crypto_policy\"\nnotify = [\"restart-app\"]\n\n[resources.with]\npolicy = \"FUTURE\"\n\n[[handlers]]\nid = \"restart-app\"\nservice = \"myapp\"\naction = \"restart\"\n";
-    let legacy = "version = 1\n\n[[resources]]\nid = \"c\"\ntype = \"crypto_policy\"\n\n[resources.with]\npolicy = \"LEGACY\"\nallow_weaker = true\n";
+    let legacy = "version = 1\n\n[[resources]]\nid = \"c\"\ntype = \"crypto_policy\"\naccept_risk = [\"crypto-policy-weaker\"]\n\n[resources.with]\npolicy = \"LEGACY\"\n";
     let sha1 = "version = 1\n\n[[resources]]\nid = \"c\"\ntype = \"crypto_policy\"\n\n[resources.with]\npolicy = \"DEFAULT:NO-SHA1\"\n";
     for (label, text, want) in [
         ("cp-d-handler", handler, "FUTURE"),
@@ -939,7 +969,7 @@ fn ospp_needs_the_flag_to_be_added_and_to_be_removed() {
     for p in ["FUTURE:OSPP", "DEFAULT:OSPP", "DEFAULT:NO-SHA1:OSPP"] {
         let e = load_err(&format!("cp-l-ospp-{}", p.len()), &policy(p, ""));
         assert!(
-            e.contains("subpolicy OSPP") && e.contains("allow_weaker: true"),
+            e.contains("subpolicy OSPP") && e.contains("rule crypto-policy-weaker"),
             "{p}: {e}"
         );
         assert!(
@@ -947,10 +977,7 @@ fn ospp_needs_the_flag_to_be_added_and_to_be_removed() {
             "{e}"
         );
     }
-    let flagged = recipe(
-        "cp-a-ospp",
-        &policy("FUTURE:OSPP", "      allow_weaker: true\n"),
-    );
+    let flagged = recipe("cp-a-ospp", &policy("FUTURE:OSPP", ACCEPT));
     let t = fake("FUTURE");
     assert_success(&apply(&flagged, t.clone()));
     assert_eq!(set_calls(&t), ["FUTURE:OSPP"]);
@@ -959,14 +986,11 @@ fn ospp_needs_the_flag_to_be_added_and_to_be_removed() {
     for mode in [Mode::Plan, Mode::Apply] {
         let (why, _) = refused(&plain, mode, fake("FUTURE:OSPP"));
         assert!(
-            why.contains("subpolicy OSPP") && why.contains("allow_weaker: true"),
+            why.contains("subpolicy OSPP") && why.contains("rule crypto-policy-weaker"),
             "{why}"
         );
     }
-    let flagged = recipe(
-        "cp-a-ospp-drop",
-        &policy("FUTURE", "      allow_weaker: true\n"),
-    );
+    let flagged = recipe("cp-a-ospp-drop", &policy("FUTURE", ACCEPT));
     let t = fake("FUTURE:OSPP");
     assert_success(&apply(&flagged, t.clone()));
     assert_eq!(current(&t), "FUTURE");
@@ -1008,7 +1032,7 @@ fn a_local_definition_of_a_ranked_policy_or_hardening_module_needs_the_flag() {
             assert!(
                 why.contains("also defined locally")
                     && why.contains(&local)
-                    && why.contains("allow_weaker: true"),
+                    && why.contains("rule crypto-policy-weaker"),
                 "{label}: {why}"
             );
         }
@@ -1023,10 +1047,7 @@ fn a_local_definition_of_a_ranked_policy_or_hardening_module_needs_the_flag() {
         let (why, _) = refused(&r, Mode::Apply, t);
         assert!(why.contains("also defined locally"), "{label}: {why}");
         // With the flag the operator has taken the decision.
-        let flagged = recipe(
-            &format!("cp-a-local-{label}"),
-            &policy(want, "      allow_weaker: true\n"),
-        );
+        let flagged = recipe(&format!("cp-a-local-{label}"), &policy(want, ACCEPT));
         let t = fake(cur).with_fs_file(&local, "# synthetic\n");
         assert_success(&apply(&flagged, t.clone()));
         assert_eq!(current(&t), want, "{label}");
@@ -1080,4 +1101,94 @@ fn a_warning_on_standard_error_beside_the_one_policy_line_is_accepted() {
     assert_eq!(a.resources[0].status, AuditResourceStatus::Compliant);
     let a = audit(&r, warn(fake("DEFAULT"), 4));
     assert_eq!(a.resources[0].status, AuditResourceStatus::Drift);
+}
+
+// ---------------------------------------------------------------------------
+// the allowance (v1.22.0, DESIGN §1.6)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_allowance_needs_the_declaration_and_the_run_flag_and_is_listed() {
+    let declared = recipe("cp-r-both", &policy("DEFAULT", ACCEPT));
+    // Declared, run without the flag: refused in plan and apply, naming the
+    // missing flag; nothing is set.
+    for mode in [Mode::Plan, Mode::Apply] {
+        let t = fake("FUTURE");
+        let out = match try_run_recipe_fake(&declared, mode, false, t.clone()) {
+            Ok(rep) => {
+                assert_ne!(rep.status, AggregateStatus::Success);
+                assert!(rep
+                    .allowance_notes
+                    .iter()
+                    .any(|n| n.contains("crypto-policy-weaker is declared but not enabled")));
+                reason(&rep)
+            }
+            Err(e) => e.message,
+        };
+        assert!(
+            out.contains("rule crypto-policy-weaker")
+                && out.contains(
+                    "this run does not enable it: run with --accept-risk crypto-policy-weaker"
+                ),
+            "{mode:?}: {out}"
+        );
+        assert!(set_calls(&t).is_empty());
+    }
+    // The flag without the declaration: refused, naming the declaration.
+    let plain = recipe("cp-r-flag", &policy("DEFAULT", ""));
+    let (why, _) = refused(&plain, Mode::Apply, fake("FUTURE"));
+    assert!(
+        why.contains(
+            "this resource does not declare it: declare accept_risk: [crypto-policy-weaker]"
+        ),
+        "{why}"
+    );
+    // Both: plan lists the allowance (text and JSON), apply applies it.
+    let p = plan(&declared, fake("FUTURE"));
+    assert_eq!(p.status, AggregateStatus::Success, "{:?}", p.resources);
+    assert_eq!(p.allowances.len(), 1, "{:?}", p.allowances);
+    assert_eq!(p.allowances[0].resource, "c");
+    let [text, _, json, _] = &surfaces(&p, "plan")[..] else {
+        panic!("surfaces")
+    };
+    assert!(
+        text.contains("allowance crypto-policy-weaker on c (host "),
+        "{text}"
+    );
+    assert!(json.contains("\"allowances\""), "{json}");
+    let t = fake("FUTURE");
+    let a = apply(&declared, t.clone());
+    assert_success(&a);
+    assert_eq!(current(&t), "DEFAULT");
+    assert_eq!(a.allowances.len(), 1);
+    // A change the rule does not concern uses no allowance.
+    let raise = recipe("cp-r-none", &policy("FUTURE", ACCEPT));
+    let p = plan(&raise, fake("DEFAULT"));
+    assert!(p.allowances.is_empty(), "{:?}", p.allowances);
+    assert!(
+        p.allowance_notes.is_empty(),
+        "declared and enabled: {:?}",
+        p.allowance_notes
+    );
+}
+
+#[test]
+fn the_declaration_is_refused_on_other_types_and_handlers() {
+    let wrong = "version: 1\nresources:\n  - id: f\n    type: file\n    accept_risk: [crypto-policy-weaker]\n    with:\n      path: /etc/x\n      content: x\n";
+    let e = load_err("cp-r-type", wrong);
+    assert!(
+        e.contains("crypto-policy-weaker") && e.contains("crypto_policy"),
+        "{e}"
+    );
+    let handler = "version: 1\nresources: []\nhandlers:\n  - id: h\n    service: sshd\n    action: restart\n    accept_risk: [crypto-policy-weaker]\n";
+    let e = load_err("cp-r-handler", handler);
+    assert!(e.contains("accept_risk is not allowed on a handler"), "{e}");
+    let unknown =
+        policy("LEGACY", "").replace("    with:", "    accept_risk: [weaker-crypto]\n    with:");
+    let e = load_err("cp-r-unknown", &unknown);
+    assert!(
+        e.contains("weaker-crypto")
+            && e.contains("package-trust, crypto-policy-weaker, writable-parent"),
+        "{e}"
+    );
 }

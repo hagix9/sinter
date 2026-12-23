@@ -67,6 +67,11 @@ const doc = (p: string) => `${base}${locale}/${p}/`;
           <p>{t.tutorialNote}</p>
           <p><a href={doc('tutorials/openstack-aio/overview')}>{t.tutorialCta} <span aria-hidden="true">→</span></a></p>
         </div>
+        <div class="recipe-tutorial">
+          <h3>{t.pluginTitle}</h3>
+          <p>{t.pluginNote}</p>
+          <p><a href={doc('guides/plugin-quickstart')}>{t.pluginCta} <span aria-hidden="true">→</span></a></p>
+        </div>
       </div>
       <pre class="landing-recipe"><code>version: 1
 resources:

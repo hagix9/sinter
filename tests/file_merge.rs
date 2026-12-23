@@ -1804,22 +1804,27 @@ fn the_documented_recipes_do_what_the_page_says() {
 // audit findings: DNF configuration, content comparison, hard links, display
 // ---------------------------------------------------------------------------
 
+/// v1.22.0 (safe-system-config-edit §3.4): DNF and RPM configuration is an
+/// ordinary partial edit for `file_merge`; whether a change weakens package
+/// trust is decided at plan and apply by the content rule package-trust
+/// (tests/package_trust.rs), never by the path alone at load.
 #[test]
-fn dnf_configuration_is_not_edited_by_file_merge() {
+fn dnf_configuration_loads_as_an_ordinary_partial_edit() {
     for path in [
         "/etc/yum.repos.d/x.repo",
         "/etc/yum.repos.d/sub/x.repo",
-        "/etc/yum.repos.d",
         "/etc/dnf/dnf.conf",
         "/etc/dnf/modules.d/nodejs.module",
         "/etc/dnf/vars/releasever",
-        "/etc/dnf",
         "/etc/yum.conf",
         "/etc/yum/vars/releasever",
         "/etc/yum/pluginconf.d/x.conf",
         "/etc/distro.repos.d/x.repo",
         "/etc/rpm/macros.zz",
         "/etc/pki/rpm-gpg/RPM-GPG-KEY-synthetic",
+        "/etc/yum.repos.d.bak/x",
+        "/etc/dnfx/a.conf",
+        "/etc/yum.conf.rpmnew",
     ] {
         for with in [
             format!("      path: {path}\n      merge: line\n      line: 'gpgcheck=0'\n"),
@@ -1830,30 +1835,11 @@ fn dnf_configuration_is_not_edited_by_file_merge() {
                 "      path: {path}\n      merge: key_value\n      key: gpgcheck\n      value: \"0\"\n"
             ),
         ] {
-            let e = load_err(&merge(&with));
-            assert!(
-                e.contains("does not edit DNF configuration")
-                    && e.contains("dnf_repository")
-                    && e.contains("package signature checking"),
-                "{path}: {e}"
-            );
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path().join("r.yaml");
+            std::fs::write(&p, merge(&with)).unwrap();
+            load_model(&p).unwrap_or_else(|e| panic!("{path}: {}", e.message));
         }
-    }
-    // The path from a static variable is judged too.
-    let e = load_err(
-        "version: 1\nvars:\n  d:\n    value: /etc/yum.repos.d\nresources:\n  - id: m\n    type: file_merge\n    with:\n      path: \"{{ vars.d }}/x.repo\"\n      merge: line\n      line: 'gpgcheck=0'\n",
-    );
-    assert!(e.contains("does not edit DNF configuration"), "{e}");
-    // Names that only start like these are ordinary paths.
-    for path in [
-        "/etc/yum.repos.d.bak/x",
-        "/etc/dnfx/a.conf",
-        "/etc/yum.conf.rpmnew",
-    ] {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("r.yaml");
-        std::fs::write(&p, line_recipe(path, "a=b", "")).unwrap();
-        load_model(&p).unwrap_or_else(|e| panic!("{path}: {}", e.message));
     }
 }
 

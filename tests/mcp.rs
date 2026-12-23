@@ -680,6 +680,37 @@ fn kernel_module_is_refused_by_every_manifest_tool() {
 }
 
 #[test]
+fn selinux_boolean_is_refused_by_every_manifest_tool() {
+    // v1.22.0: a new type is not offered over MCP before its own review.
+    let mut m = Mcp::start();
+    init(&mut m);
+    let manifest =
+        "version: 1\nresources:\n  - id: n\n    type: selinux_boolean\n    with: { name: httpd_can_network_connect, value: true }\n";
+    let calls = [
+        ("sinter_validate_manifest", json!({"manifest": manifest})),
+        ("sinter_inspect_manifest", json!({"manifest": manifest})),
+        (
+            "sinter_plan",
+            json!({"manifest": manifest, "target": "rocky9"}),
+        ),
+        (
+            "sinter_plan_host",
+            json!({"manifest": manifest, "target": "web01"}),
+        ),
+        (
+            "sinter_audit_host",
+            json!({"manifest": manifest, "target": "web01"}),
+        ),
+    ];
+    for (i, (tool, args)) in calls.into_iter().enumerate() {
+        let (is_err, v) = Mcp::payload(&m.tool(10 + i as u64, tool, args));
+        assert!(is_err, "{tool} accepted a selinux_boolean manifest: {v}");
+        let msg = v["error"]["message"].as_str().unwrap_or_default();
+        assert!(msg.contains("selinux_boolean"), "{tool}: {msg}");
+    }
+}
+
+#[test]
 fn crypto_policy_is_refused_by_every_manifest_tool() {
     // `update-crypto-policies --show` is not confirmed read-only on real
     // hosts; MCP does not offer the type (and stays read-only either way).
@@ -811,35 +842,115 @@ fn plugins_are_refused_by_every_manifest_tool() {
     assert!(v.to_string().contains("unknown resource type"), "{v}");
 }
 
+/// A recipe with an external API plugin (plugin format 2) is refused by the
+/// manifest boundary itself: before the plugin root is opened and before the
+/// unknown host `web01` and the unknown type are noticed.
+fn api_plugins_are_refused(args: &[&str]) {
+    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    let mut m = Mcp::start_with(&args);
+    init(&mut m);
+    let manifest = "version: 1\nplugins:\n  - { id: example_api, version: 0.1.0 }\nresources:\n  - id: a\n    type: example_api.project_mode\n    with: { project: p, mode: strict }\n";
+    for (i, tool) in MANIFEST_TOOLS.iter().enumerate() {
+        let a = match *tool {
+            "sinter_plan" => json!({"manifest": manifest, "target": "rocky9"}),
+            "sinter_plan_host" | "sinter_audit_host" => {
+                json!({"manifest": manifest, "target": "web01"})
+            }
+            _ => json!({"manifest": manifest}),
+        };
+        let (is_err, v) = Mcp::payload(&m.tool(10 + i as u64, tool, a));
+        assert!(is_err, "{tool}: {v}");
+        let msg = v["error"]["message"].as_str().unwrap_or_default();
+        assert!(msg.contains("may not use \"plugins:\""), "{tool}: {msg}");
+    }
+    // Control: the same tool takes a recipe without plugins.
+    let (is_err, v) = Mcp::payload(&m.tool(30, MANIFEST_TOOLS[0], json!({"manifest": VALID})));
+    assert!(!is_err, "{v}");
+}
+
+const MANIFEST_TOOLS: [&str; 5] = [
+    "sinter_validate_manifest",
+    "sinter_inspect_manifest",
+    "sinter_plan",
+    "sinter_plan_host",
+    "sinter_audit_host",
+];
+
 #[test]
-fn allow_writable_parents_is_refused_by_every_manifest_tool() {
-    // DESIGN §63: publishing in a directory other accounts can write to is
-    // not offered over MCP; a manifest that asks for it is refused before
-    // anything is loaded, by every tool that accepts a manifest.
+fn an_external_api_plugin_is_refused_by_every_manifest_tool() {
+    api_plugins_are_refused(&[]);
+}
+
+/// The process `sinter serve` starts for its tunnel: `sinter mcp` with the
+/// profile's tool list and name (`serve::mcp_command_for_profile`).
+#[test]
+fn an_external_api_plugin_is_refused_with_the_arguments_of_serve() {
+    api_plugins_are_refused(&[
+        "--allow-tools",
+        &MANIFEST_TOOLS.join(","),
+        "--tunnel-profile",
+        "prod",
+    ]);
+}
+
+#[test]
+fn allow_writable_parents_and_accept_risk_are_refused_by_every_manifest_tool() {
+    // DESIGN §63, §1.6 (v1.22.0): publishing in a directory other accounts
+    // can write to, and every other administrator allowance, is not offered
+    // over MCP; a manifest that asks for one is refused before anything is
+    // loaded or contacted, by every tool that accepts a manifest. The removed
+    // top-level field is refused with its migration error.
     let mut m = Mcp::start();
     init(&mut m);
-    let manifest = "version: 1\nallow_writable_parents: [/opt/synthetic-app]\nresources:\n  - id: a\n    type: file\n    with: { path: /opt/synthetic-app/a.conf, content: \"x\" }\n";
-    let calls = [
-        ("sinter_validate_manifest", json!({"manifest": manifest})),
-        ("sinter_inspect_manifest", json!({"manifest": manifest})),
+    let cases = [
         (
-            "sinter_plan",
-            json!({"manifest": manifest, "target": "rocky9"}),
+            "version: 1\nallow_writable_parents: [/opt/synthetic-app]\nresources:\n  - id: a\n    type: file\n    with: { path: /opt/synthetic-app/a.conf, content: \"x\" }\n",
+            "allow_writable_parents",
         ),
         (
-            "sinter_plan_host",
-            json!({"manifest": manifest, "target": "web01"}),
+            "version: 1\nresources:\n  - id: a\n    type: file\n    accept_risk: [writable-parent]\n    with: { path: /opt/synthetic-app/a.conf, content: \"x\" }\n",
+            "may not use \"accept_risk:\"",
         ),
         (
-            "sinter_audit_host",
-            json!({"manifest": manifest, "target": "web01"}),
+            "version: 1\nresources:\n  - id: a\n    type: file\n    accept_risk: [package-trust]\n    with: { path: /etc/yum.repos.d/a.repo, content: \"[a]\\ngpgcheck=0\\n\" }\n",
+            "may not use \"accept_risk:\"",
         ),
     ];
-    for (i, (tool, args)) in calls.into_iter().enumerate() {
-        let (is_err, v) = Mcp::payload(&m.tool(10 + i as u64, tool, args));
-        assert!(is_err, "{tool} accepted allow_writable_parents: {v}");
-        let msg = v["error"]["message"].as_str().unwrap_or_default();
-        assert!(msg.contains("allow_writable_parents"), "{tool}: {msg}");
+    let mut id = 10;
+    for (manifest, want) in cases {
+        let calls = [
+            ("sinter_validate_manifest", json!({"manifest": manifest})),
+            ("sinter_inspect_manifest", json!({"manifest": manifest})),
+            (
+                "sinter_plan",
+                json!({"manifest": manifest, "target": "rocky9"}),
+            ),
+            (
+                "sinter_plan_host",
+                json!({"manifest": manifest, "target": "web01"}),
+            ),
+            (
+                "sinter_audit_host",
+                json!({"manifest": manifest, "target": "web01"}),
+            ),
+        ];
+        for (tool, args) in calls {
+            id += 1;
+            let (is_err, v) = Mcp::payload(&m.tool(id, tool, args));
+            // `sinter_validate_manifest` answers a manifest that does not
+            // load with `valid: false` and its diagnostics.
+            let invalid = v["valid"] == json!(false);
+            assert!(is_err || invalid, "{tool} accepted {want}: {v}");
+            let msg = if is_err {
+                v["error"]["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            } else {
+                v["diagnostics"].to_string()
+            };
+            assert!(msg.contains(want), "{tool}: {msg}");
+        }
     }
 }
 
@@ -1525,4 +1636,144 @@ fn c1_inline_manifests_still_work() {
             "plan policy-rejected inline manifest: {raw}"
         );
     }
+}
+
+/// v1.22.0 P2A-01 / P2A-07 (design §11 test 10): MCP has no
+/// `--install-weak-deps`: no tool's input schema has such a property and a
+/// call that passes one is refused. A recipe field is an ordinary `with`
+/// value: `sinter_plan` reports it on a DNF snapshot, and refuses the DNF
+/// option on an APT snapshot (and the APT option on a DNF one), as plan does.
+#[test]
+fn install_weak_deps_is_a_recipe_field_only_over_mcp() {
+    let mut m = Mcp::start();
+    init(&mut m);
+    let r = m.call(&json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}));
+    let tools = r["result"]["tools"].as_array().unwrap();
+    for t in tools {
+        let schema = t["inputSchema"].to_string();
+        for word in ["weak", "recommend", "install"] {
+            assert!(
+                !schema.to_ascii_lowercase().contains(word),
+                "{}: {schema}",
+                t["name"]
+            );
+        }
+        assert_eq!(
+            t["inputSchema"]["additionalProperties"], false,
+            "{}",
+            t["name"]
+        );
+    }
+    // The host tools refuse any parameter but manifest and target. The pure
+    // supplied-facts tools do not check extra parameters (existing
+    // behaviour): one is ignored there, so the answer is exactly the answer
+    // without it — it never reaches the engine.
+    let f = write_targets(TARGETS_OK);
+    let mut h = Mcp::start_with(&["--targets-file".to_string(), f.path().display().to_string()]);
+    init(&mut h);
+    let (_, plain) = Mcp::payload(&m.tool(
+        4,
+        "sinter_plan",
+        json!({"manifest": VALID_PKG, "target": "rocky9"}),
+    ));
+    for key in [
+        "install_weak_deps",
+        "install-weak-deps",
+        "install_recommends",
+    ] {
+        for tool in ["sinter_plan_host", "sinter_audit_host"] {
+            let (is_err, v) = Mcp::payload(&h.tool(
+                5,
+                tool,
+                json!({"manifest": VALID_PKG, "target": "web01", key: false}),
+            ));
+            assert!(is_err, "{tool} accepted {key}");
+            assert!(
+                v["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("unexpected parameter"),
+                "{tool} {key}: {v}"
+            );
+        }
+        let (is_err, v) = Mcp::payload(&m.tool(
+            6,
+            "sinter_plan",
+            json!({"manifest": VALID_PKG, "target": "rocky9", key: false}),
+        ));
+        assert!(!is_err);
+        assert_eq!(v, plain, "{key} had an effect");
+        assert!(!v.to_string().contains("install_weak_deps"), "{v}");
+    }
+    let weak = format!("{VALID_PKG}      install_weak_deps: false\n");
+    let rec = format!("{VALID_PKG}      install_recommends: false\n");
+    let (is_err, v) =
+        Mcp::payload(&m.tool(6, "sinter_validate_manifest", json!({"manifest": weak})));
+    assert!(!is_err && v["valid"] == true, "{v}");
+    let (is_err, v) = Mcp::payload(&m.tool(
+        7,
+        "sinter_plan",
+        json!({"manifest": weak, "target": "rocky9"}),
+    ));
+    assert!(!is_err, "{v}");
+    assert_eq!(
+        v["resources"][0]["install_weak_deps"],
+        json!({"effective": false, "source": "recipe", "recipe": false, "status": "applies"})
+    );
+    assert!(
+        v.get("install_weak_deps").is_none(),
+        "no command-line block over MCP"
+    );
+    let (is_err, v) = Mcp::payload(&m.tool(
+        8,
+        "sinter_plan",
+        json!({"manifest": rec, "target": "ubuntu2404"}),
+    ));
+    assert!(!is_err, "{v}");
+    assert_eq!(v["resources"][0]["install_recommends"]["effective"], false);
+    for (manifest, target) in [(&weak, "ubuntu2404"), (&rec, "rocky9")] {
+        let (is_err, v) = Mcp::payload(&m.tool(
+            9,
+            "sinter_plan",
+            json!({"manifest": manifest, "target": target}),
+        ));
+        assert!(is_err, "{target}: {v}");
+        assert!(
+            v.to_string().contains("never maps one onto the other"),
+            "{v}"
+        );
+    }
+}
+
+/// v1.22.0 Phase 2-D (OD-V0-1): `sinter_plan` reports what a package
+/// install also changes with the same `package_side_effects` member as the
+/// CLI plan JSON. MCP runs no package-manager command, so on APT and DNF
+/// alike the preview is not determined (apply shows the changes).
+#[test]
+fn sinter_plan_reports_package_side_effects() {
+    let mut m = Mcp::start();
+    init(&mut m);
+    let (is_err, v) = Mcp::payload(&m.tool(
+        3,
+        "sinter_plan",
+        json!({"manifest": VALID_PKG, "target": "ubuntu2404"}),
+    ));
+    assert!(!is_err, "{v}");
+    let fx = &v["resources"][0]["package_side_effects"];
+    assert_eq!(fx["stage"], "plan", "{v}");
+    assert_eq!(fx["requested"], "vim");
+    assert_eq!(fx["preview"]["status"], "not_determined");
+    assert!(fx["preview"]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("runs no package-manager command"));
+    assert!(fx.get("actual").is_none());
+    let (is_err, v) = Mcp::payload(&m.tool(
+        4,
+        "sinter_plan",
+        json!({"manifest": VALID_PKG, "target": "rocky9"}),
+    ));
+    assert!(!is_err, "{v}");
+    let fx = &v["resources"][0]["package_side_effects"];
+    assert_eq!(fx["preview"]["status"], "not_determined", "{v}");
 }

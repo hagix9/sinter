@@ -1737,6 +1737,85 @@ fn plan_and_apply_run_the_parts_as_builtins_with_provenance() {
     assert_eq!(pkg.change, Change::Changed);
 }
 
+/// v1.22.0 P2A-01 design §11 test 8: `--install-weak-deps` is not applied
+/// to the package a plugin type expands (its argv is unchanged) and plan says
+/// so; the hand-written package of the same run takes it.
+#[test]
+fn install_weak_deps_does_not_reach_a_plugin_types_package() {
+    let s = Setup::with_demo();
+    let body = demo_recipe(&format!(
+        "{WEB}  - id: own\n    type: package\n    with: {{ name: tree, state: present }}\n"
+    ));
+    let m = s.model(&body).unwrap();
+    let fake = || {
+        FakeTarget::rocky9()
+            .as_root()
+            .with_service("nginx.service", ("loaded", "inactive", "disabled"))
+    };
+    let base = Engine::new(m.clone(), run_opts(Mode::Apply, fake()))
+        .unwrap()
+        .run()
+        .unwrap();
+    let r = Engine::new(m.clone(), run_opts(Mode::Apply, fake()))
+        .unwrap()
+        .with_install_weak_deps(Some(false))
+        .run()
+        .unwrap();
+    let pkg = |r: &crate::engine::RunReport, name: &str| -> Vec<Vec<String>> {
+        r.commands
+            .iter()
+            .filter(|c| {
+                c.program == "/usr/bin/dnf"
+                    && c.args
+                        .iter()
+                        .any(|a| a == name || a.starts_with(&format!("{name}-")))
+            })
+            .map(|c| c.args.clone())
+            .collect()
+    };
+    let nginx = pkg(&r, "nginx");
+    assert!(!nginx.is_empty());
+    assert_eq!(
+        nginx,
+        pkg(&base, "nginx"),
+        "the plugin's package argv is unchanged"
+    );
+    assert!(nginx
+        .iter()
+        .flatten()
+        .all(|a| !a.contains("install_weak_deps")));
+    // The hand-written package's install chain (dry run, download,
+    // install) takes it; its snapshot check (`repoquery`) never does.
+    let tree: Vec<Vec<String>> = pkg(&r, "tree")
+        .into_iter()
+        .filter(|a| a.iter().any(|x| x == "install"))
+        .collect();
+    assert_eq!(tree.len(), 3, "{tree:?}");
+    assert!(tree
+        .iter()
+        .all(|a| a.iter().any(|x| x == "--setopt=install_weak_deps=False")));
+    assert_eq!(
+        r.install_options["web/package"]
+            .install_weak_deps
+            .unwrap()
+            .status,
+        crate::result::InstallOptionStatus::NotAppliedPluginType
+    );
+    assert_eq!(
+        r.install_options["own"].install_weak_deps.unwrap().status,
+        crate::result::InstallOptionStatus::Applies
+    );
+    let j = crate::output::run_report_json(&r, "apply");
+    assert_eq!(
+        j["install_weak_deps"]["not_applied"],
+        serde_json::json!([{"id": "web/package", "reason": "plugin_type"}])
+    );
+    assert_eq!(
+        j["install_weak_deps"]["applied_to"],
+        serde_json::json!(["own"])
+    );
+}
+
 #[test]
 fn a_distribution_the_family_admits_but_the_profile_does_not_list_is_unsupported() {
     // M-2 end to end: the facts come from the target's /etc/os-release.

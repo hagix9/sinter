@@ -366,9 +366,9 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest> {
         bounded_text(h, MAX_TEXT_FIELD_CHARS, "package.homepage")?;
     }
     compat_allows(&m.compat.sinter, "0.0.0")?;
-    if m.compat.plugin_format != 1 {
+    if m.compat.plugin_format != 1 && m.compat.plugin_format != super::api::FORMAT {
         return Err(refuse(format!(
-            "manifest: compat.plugin_format {} is not supported: third-party plugins are format 1 only",
+            "manifest: compat.plugin_format {} is not supported: a third-party plugin is format 1 (programs on targets) or format 2 (external HTTPS API)",
             m.compat.plugin_format
         )));
     }
@@ -605,10 +605,21 @@ fn assemble(m: Members) -> Result<Package> {
 /// (which the loader applies as for every catalog and plugin): format 1,
 /// no validator, own catalog, matching ids, declared = computed permissions.
 fn check_catalog_and_plugin(m: &Manifest, catalog: &[u8], plugin: &[u8]) -> Result<()> {
+    if m.compat.plugin_format == super::api::FORMAT {
+        return check_api_files(m, catalog, plugin);
+    }
     let id = &m.package.id;
     let version = &m.package.version;
     let cshown = catalog_path(id, version);
     let pshown = plugin_path(id, version);
+    for (bytes, shown) in [(plugin, &pshown), (catalog, &cshown)] {
+        if super::api::is_api_plugin(bytes) {
+            return Err(refuse(format!(
+                "manifest: compat.plugin_format is 1, but {} is format 2 with a transport (an external API plugin); compat.plugin_format must then be 2",
+                shown
+            )));
+        }
+    }
     let c: CatalogFile = verify::parse(catalog, &cshown)?;
     if c.id != *id || c.version != *version {
         return Err(refuse(format!(
@@ -685,6 +696,56 @@ fn check_catalog_and_plugin(m: &Manifest, catalog: &[u8], plugin: &[u8]) -> Resu
             p.catalog.id.escape_debug(),
             p.catalog.version.escape_debug()
         )));
+    }
+    Ok(())
+}
+
+/// The same for an API plugin (Stage 1 specification §2): the structure of
+/// both files, no target operating systems, declared = computed permissions.
+/// The other rules are checked by describe and install (`core_check`).
+fn check_api_files(m: &Manifest, catalog: &[u8], plugin: &[u8]) -> Result<()> {
+    let (id, version) = (&m.package.id, &m.package.version);
+    let (cshown, pshown) = (catalog_path(id, version), plugin_path(id, version));
+    let (c, _) = super::api::verify::read(&super::api::ApiFiles {
+        catalog,
+        catalog_shown: &cshown,
+        plugin,
+        plugin_shown: &pshown,
+        id,
+        version,
+    })
+    .map_err(|p| refuse(p.message()))?;
+    if !m.compat.os.is_empty() {
+        return Err(refuse(
+            "manifest: compat.os must be [] for plugin_format 2: an API plugin has no target host",
+        ));
+    }
+    for (class, declared) in [
+        ("observe", &m.permissions.observe),
+        ("mutate", &m.permissions.mutate),
+    ] {
+        let declared: BTreeSet<&str> = declared.iter().map(String::as_str).collect();
+        let computed: BTreeSet<&str> =
+            c.op.iter()
+                .filter(|o| o.class == class)
+                .map(|o| o.id.as_str())
+                .collect();
+        if declared != computed {
+            let show = |s: Vec<&&str>| {
+                s.iter()
+                    .map(|x| x.escape_debug().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let missing = show(computed.difference(&declared).collect());
+            let extra = show(declared.difference(&computed).collect());
+            return Err(refuse(format!(
+                "manifest: [permissions] {} does not match the catalog (missing: {}; not an operation of this class: {})",
+                class,
+                if missing.is_empty() { "none" } else { &missing },
+                if extra.is_empty() { "none" } else { &extra }
+            )));
+        }
     }
     Ok(())
 }

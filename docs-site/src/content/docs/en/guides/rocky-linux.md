@@ -95,14 +95,24 @@ Ubuntu; macOS only as a source build). Measured for v1.5.1 on Rocky Linux 8.10 (
 not yet a release acceptance claim:
 
 - **Prerequisite:** the `attr` package (`getfattr`). Minimal and cloud images
-  often lack it, and every `file`/`directory`/`template` resource then fails
-  closed with a message saying so. Install it first (a `package` resource
-  `attr` works).
+  often lack it (the Rocky Linux 8.10 cloud image did in v1.22.0 testing), and
+  every resource that reads or writes a path (`file`, `directory`,
+  `template` and the others listed in
+  [Platforms](/en/compatibility/platforms/#the-attr-package-is-a-target-requirement))
+  then fails closed with a message saying so; the run says it once for the
+  target before any change. Install it first (`sudo dnf install attr`), or put
+  a `package` resource `attr` before those resources: apply then looks for the
+  program again and continues in the same run.
 - **Python:** declare real package names. `python36` (module stream
   `python36:3.6`, enabled automatically), `python3.11`, `python3.12`,
   `python3.11-pip`, `python39`, `python38`. `python3` and `python311` are not
   package names on EL8 (provides only); Sinter refuses them before installing
   and names the real package. See [`examples/recipes/python-el8.yaml`](https://github.com/hagix9/sinter/blob/main/examples/recipes/python-el8.yaml).
+- **Multilib (32-bit) libraries:** declare them with DNF's arch-qualified
+  name, for example `glibc.i686` or `libstdc++.i686`; the resource manages
+  exactly that architecture. Whether i686 packages exist depends on the
+  release and its repositories. See
+  [package: Architecture-qualified names](/en/reference/resources/package/#architecture-qualified-names-dnf).
 - **Module streams:** an install that enables a module's default stream works
   (`Enabling module streams:` in the transaction). To get a non-default stream,
   enable it first; see [`examples/recipes/postgresql-os.yaml`](https://github.com/hagix9/sinter/blob/main/examples/recipes/postgresql-os.yaml).

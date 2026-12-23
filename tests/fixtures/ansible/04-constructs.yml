@@ -1,0 +1,148 @@
+# Synthetic playbook written for the Sinter converter tests: playbook
+# constructs the MVP reports instead of converting.
+- import_playbook: common.yml
+- name: Constructs
+  hosts: web
+  become: true
+  vars:
+    web_package: nginx
+  roles:
+    - common
+    - role: hardening
+      tags: [security]
+  tasks:
+    - name: Conditional
+      apt:
+        name: nginx
+        state: present
+      when: ansible_os_family == "Debian"
+    - name: Loop
+      apt:
+        name: "{{ item }}"
+        state: present
+      loop: [git, vim]
+    - name: Old loop
+      apt:
+        name: htop
+        state: present
+      with_items: [a]
+    - name: A block
+      block:
+        - name: Inside the block
+          apt:
+            name: tmux
+            state: present
+        - name: Nested block
+          block:
+            - name: Deep inside
+              file:
+                path: /srv/deep
+                state: directory
+      rescue:
+        - name: Rescue task
+          debug:
+            msg: failed
+      always:
+        - name: Always task
+          debug:
+            msg: done
+    - name: Include tasks
+      include_tasks: extra.yml
+    - ansible.builtin.import_role:
+        name: monitoring
+    - name: Never runs by default
+      apt:
+        name: strace
+        state: present
+      tags: [never, debug]
+    - name: Tagged task
+      apt:
+        name: less
+        state: present
+      tags: [packages]
+    - name: As another user
+      file:
+        path: /srv/other
+        state: directory
+      become_user: postgres
+    - name: Without privilege
+      file:
+        path: /srv/unpriv
+        state: directory
+      become: false
+    - name: Delegated
+      file:
+        path: /srv/delegated
+        state: directory
+      delegate_to: localhost
+    - name: Vault value
+      user:
+        name: vaulted
+        password: !vault |
+          $ANSIBLE_VAULT;1.1;AES256
+          3533643930303031
+        create_home: false
+    - name: Same directory again
+      file:
+        path: /srv/other2
+        state: directory
+    - name: Duplicate of the previous directory
+      ansible.builtin.file:
+        path: /srv/other2
+        state: directory
+        mode: "0700"
+    - name: Notify with Jinja2
+      file:
+        path: /srv/notify
+        state: directory
+      notify: "{{ handler_name }}"
+    - name: Two modules
+      apt:
+        name: a
+      yum:
+        name: b
+    - name: No module at all
+      when: true
+    - name: Ignore errors
+      apt:
+        name: jq
+        state: present
+      ignore_errors: true
+    - name: Local action
+      local_action:
+        module: file
+        path: /tmp/x
+        state: directory
+  handlers:
+    - name: restart web
+      listen: web changed
+      service:
+        name: nginx
+        state: restarted
+    - name: dup
+      service:
+        name: a
+        state: restarted
+    - name: dup
+      service:
+        name: b
+        state: restarted
+    - name: not a service handler
+      command: /usr/bin/true
+    - name: enable in handler
+      service:
+        name: nginx
+        state: restarted
+        enabled: yes
+- name: Second play
+  hosts: db
+  tasks:
+    - name: Second play task
+      apt:
+        name: postgresql
+        state: present
+  handlers:
+    - name: second play handler
+      service:
+        name: postgresql
+        state: restarted

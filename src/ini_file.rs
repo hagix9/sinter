@@ -326,41 +326,6 @@ impl IniSpec {
     }
 }
 
-/// Refuse paths whose files other resources own with their own rules.
-/// DNF's and RPM's configuration (`file_merge`'s list) keeps package
-/// signature checking; NetworkManager's keyfiles are managed with
-/// `nm_connection`, which judges the connection risk.
-pub fn protected_path_problem(path: &str) -> Option<&'static str> {
-    const TREES: [&str; 8] = [
-        "/etc/yum.repos.d",
-        "/etc/distro.repos.d",
-        "/etc/dnf",
-        "/etc/yum",
-        "/etc/rpm",
-        "/etc/pki/rpm-gpg",
-        "/etc/NetworkManager",
-        "/usr/lib/NetworkManager",
-    ];
-    let inside = |tree: &str| {
-        path.strip_prefix(tree)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    };
-    if path == "/etc/yum.conf" || TREES[..6].iter().any(|t| inside(t)) {
-        return Some(
-            "ini_file does not edit DNF or RPM configuration: repositories are managed with \
-             dnf_repository (which keeps package signature checking) or a whole file resource",
-        );
-    }
-    if TREES[6..].iter().any(|t| inside(t)) {
-        return Some(
-            "ini_file does not edit NetworkManager configuration: connection profiles are \
-             managed with nm_connection (which judges the connection risk) or a whole file \
-             resource",
-        );
-    }
-    None
-}
-
 /// One managed key that differs: `(dimension, observed, desired)`. The
 /// dimension is `[section] key`.
 pub type Drift = (String, String, String);
@@ -708,28 +673,6 @@ mod tests {
         let refused = with(vec![entry("main", "a", Some("SYNTHETIC-SECRET\nx"))], &[]);
         let e = IniSpec::check(&refused, "r", false).unwrap_err().message;
         assert!(!e.contains("SYNTHETIC-SECRET"), "{e}");
-    }
-
-    #[test]
-    fn protected_paths() {
-        for p in [
-            "/etc/yum.repos.d/x.repo",
-            "/etc/dnf/dnf.conf",
-            "/etc/yum.conf",
-            "/etc/pki/rpm-gpg/k",
-            "/etc/NetworkManager/system-connections/a.nmconnection",
-            "/etc/NetworkManager/NetworkManager.conf",
-        ] {
-            assert!(protected_path_problem(p).is_some(), "{p}");
-        }
-        for p in [
-            "/etc/app/app.ini",
-            "/etc/my.cnf",
-            "/etc/samba/smb.conf",
-            "/etc/dnfx/a",
-        ] {
-            assert!(protected_path_problem(p).is_none(), "{p}");
-        }
     }
 
     #[test]

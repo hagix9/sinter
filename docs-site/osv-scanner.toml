@@ -5,7 +5,11 @@
 #
 # No advisory is excepted. The css-what advisories (GHSA-9j36-46c5-8qff,
 # GHSA-2xp8-p559-r942, GHSA-4x64-245j-54h4; fixed in 8.1.0) are resolved by the
-# css-what override in package.json (V19-SEC-02), not by an exception. A new
+# css-what override in package.json (V19-SEC-02), and the domutils and
+# postcss-selector-parser advisories of 2026-12-22 (GHSA-42h4-gpjh-8xhf,
+# GHSA-5pwf-qwq7-cwxj, GHSA-67qx-9g9r-35qr, GHSA-f3vc-4w2g-4762,
+# GHSA-pvqx-4ghw-x6gp, GHSA-qx47-vpjg-465w, GHSA-67xj-gfww-g738; fixed in 4.1.0
+# and 7.1.8) by the overrides of those packages, not by an exception. A new
 # exception needs an IgnoredVulns table-array entry with id, ignoreUntil
 # (exclusive: the scan fails from that date on) and reason, and an Owner
 # decision; an exception is never extended automatically.

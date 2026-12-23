@@ -30,6 +30,8 @@ pub const NM_FIELDS: &[&str] = &[
     "state",
     "active",
     "checkpoint_timeout",
+    "mtu",
+    "zone",
 ];
 
 /// The fields of `with.ipv4`.
@@ -61,6 +63,18 @@ pub const PROFILE_FIELDS: &[&str] = &[
     "ipv6.gateway",
     "ipv6.dns",
 ];
+
+/// The Ethernet MTU setting (`mtu`, v1.22.0). Read only when declared, so
+/// the measured read form of every other profile is unchanged.
+pub const MTU_SETTING: &str = "802-3-ethernet.mtu";
+/// The firewalld zone of the profile (`zone`, v1.22.0). Read only when
+/// declared.
+pub const ZONE_SETTING: &str = "connection.zone";
+
+/// Smallest and largest declarable MTU (the IPv4 minimum, the largest
+/// 16-bit value).
+pub const MTU_MIN: i64 = 68;
+pub const MTU_MAX: i64 = 65535;
 
 /// `connection.type` of an Ethernet profile as NetworkManager stores it.
 pub const ETHERNET_SETTING: &str = "802-3-ethernet";
@@ -110,6 +124,17 @@ pub fn valid_name(s: &str) -> bool {
         && !s.starts_with(' ')
         && !s.ends_with(' ')
         && s.bytes().all(|b| (0x20..0x7f).contains(&b) && b != b'\\')
+}
+
+/// A firewalld zone name: 1-32 bytes, an ASCII letter or digit first, then
+/// letters, digits, `_` and `-`. Stricter than firewalld itself; anything
+/// else is refused rather than passed to `nmcli`.
+pub fn valid_zone(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 32
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
 /// A DNS name of RFC 1123 labels (lower case, at most 253 bytes, no
@@ -173,6 +198,11 @@ pub struct NmSpec {
     pub state: NmState,
     pub active: Option<bool>,
     pub checkpoint_timeout: u32,
+    /// `802-3-ethernet.mtu` (v1.22.0); `None` = not declared.
+    pub mtu: Option<u32>,
+    /// `connection.zone` (v1.22.0); `Some("")` = no zone (firewalld's
+    /// default zone); `None` = not declared.
+    pub zone: Option<String>,
 }
 
 impl NmSpec {
@@ -276,6 +306,34 @@ impl NmSpec {
                 ))
             }
         };
+        let mtu = match map.get("mtu") {
+            None | Some(Value::Null) => None,
+            Some(v) if literal_only && interpolated(v) => {
+                deferred = true;
+                None
+            }
+            Some(Value::Int(n)) if (MTU_MIN..=MTU_MAX).contains(n) => Some(*n as u32),
+            Some(_) => {
+                return Err(bad(
+                    ctx,
+                    "mtu must be an integer from 68 to 65535 (NetworkManager's automatic MTU cannot be declared)",
+                ))
+            }
+        };
+        let zone = match map.get("zone") {
+            None | Some(Value::Null) => None,
+            Some(v) if literal_only && interpolated(v) => {
+                deferred = true;
+                None
+            }
+            Some(Value::Str(s)) if s.is_empty() || valid_zone(s) => Some(s.clone()),
+            Some(_) => {
+                return Err(bad(
+                    ctx,
+                    "zone must be a firewalld zone name (1-32 bytes of A-Z, a-z, 0-9, _ and -, starting with a letter or digit) or \"\" for no zone",
+                ))
+            }
+        };
         let ipv4 = ip_spec(map.get("ipv4"), false, ctx, literal_only, &mut deferred)?;
         let ipv6 = ip_spec(map.get("ipv6"), true, ctx, literal_only, &mut deferred)?;
         if deferred {
@@ -290,7 +348,23 @@ impl NmSpec {
             state,
             active,
             checkpoint_timeout,
+            mtu,
+            zone,
         }))
+    }
+
+    /// The settings read in addition to [`PROFILE_FIELDS`]: the v1.22.0
+    /// fields, only when declared (a profile without them is read exactly
+    /// as before).
+    pub fn extra_fields(&self) -> Vec<&'static str> {
+        let mut v = Vec::new();
+        if self.mtu.is_some() {
+            v.push(MTU_SETTING);
+        }
+        if self.zone.is_some() {
+            v.push(ZONE_SETTING);
+        }
+        v
     }
 }
 
@@ -582,6 +656,11 @@ pub struct Profile {
     pub autoconnect: bool,
     pub ipv4: IpObs,
     pub ipv6: IpObs,
+    /// `802-3-ethernet.mtu` normalized (`auto` or the decimal value);
+    /// `None` when it was not read.
+    pub mtu: Option<String>,
+    /// `connection.zone` (`""`: no zone); `None` when it was not read.
+    pub zone: Option<String>,
 }
 
 fn split_list(v: &str) -> Vec<String> {
@@ -625,11 +704,11 @@ fn norm_addr(s: &str, v6: bool) -> std::result::Result<String, String> {
 /// contains a colon, so the first colon ends the name. Whether and how a
 /// backslash in a value is escaped is not measured: a value with a backslash
 /// is refused rather than interpreted, as is a control character.
-fn profile_line(l: &str) -> std::result::Result<(&str, &str), String> {
+fn profile_line<'a>(l: &'a str, extra: &[&str]) -> std::result::Result<(&'a str, &'a str), String> {
     let (key, val) = l
         .split_once(':')
         .ok_or_else(|| "a profile line without a field name and a colon".to_string())?;
-    if !PROFILE_FIELDS.contains(&key) {
+    if !PROFILE_FIELDS.contains(&key) && !extra.contains(&key) {
         return Err(format!("an unexpected field {:?} in nmcli output", key));
     }
     if val.chars().any(|c| c.is_control()) {
@@ -650,9 +729,29 @@ fn profile_line(l: &str) -> std::result::Result<(&str, &str), String> {
 /// Parse `-f <PROFILE_FIELDS> connection show uuid <uuid>`: every field
 /// exactly once, nothing else.
 pub fn parse_profile(text: &str) -> std::result::Result<Profile, String> {
+    parse_profile_with(text, &[])
+}
+
+/// An observed MTU: `auto` (NetworkManager's automatic MTU, printed for the
+/// value 0) or a decimal 1-65535 without a leading zero. The form is NOT
+/// VERIFIED on a real host; anything else is an error.
+fn norm_mtu(v: &str) -> std::result::Result<String, String> {
+    if v == "auto" {
+        return Ok(v.to_string());
+    }
+    match v.parse::<u32>() {
+        Ok(n) if (1..=65535).contains(&n) && n.to_string() == v => Ok(v.to_string()),
+        _ => Err(format!("an unknown {} value {:?}", MTU_SETTING, v)),
+    }
+}
+
+/// Parse `-f <PROFILE_FIELDS + extra> connection show uuid <uuid>`: every
+/// field exactly once, nothing else. `extra` is a subset of
+/// [`MTU_SETTING`] and [`ZONE_SETTING`] (see [`NmSpec::extra_fields`]).
+pub fn parse_profile_with(text: &str, extra: &[&str]) -> std::result::Result<Profile, String> {
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
     for l in lines(text)? {
-        let (key, val) = profile_line(l)?;
+        let (key, val) = profile_line(l, extra)?;
         let (key, val) = (key.to_string(), val.to_string());
         if seen.insert(key.clone(), val).is_some() {
             return Err(format!(
@@ -661,9 +760,22 @@ pub fn parse_profile(text: &str) -> std::result::Result<Profile, String> {
             ));
         }
     }
-    if let Some(m) = PROFILE_FIELDS.iter().find(|f| !seen.contains_key(**f)) {
+    if let Some(m) = PROFILE_FIELDS
+        .iter()
+        .chain(extra.iter())
+        .find(|f| !seen.contains_key(**f))
+    {
         return Err(format!("the field {} is missing in nmcli output", m));
     }
+    let mtu = match seen.get(MTU_SETTING) {
+        None => None,
+        Some(v) => Some(norm_mtu(v)?),
+    };
+    let zone = match seen.get(ZONE_SETTING) {
+        None => None,
+        Some(v) if v.is_empty() || valid_zone(v) => Some(v.clone()),
+        Some(_) => return Err(format!("a {} value in an unexpected form", ZONE_SETTING)),
+    };
     let g = |k: &str| seen[k].clone();
     let autoconnect = match g("connection.autoconnect").as_str() {
         "yes" => true,
@@ -730,6 +842,8 @@ pub fn parse_profile(text: &str) -> std::result::Result<Profile, String> {
         autoconnect,
         ipv4: ip("ipv4", false)?,
         ipv6: ip("ipv6", true)?,
+        mtu,
+        zone,
     })
 }
 
@@ -1066,6 +1180,27 @@ pub fn steps(spec: &NmSpec, obs: &Observed) -> std::result::Result<Steps, String
             out.settings.push(("connection.autoconnect".into(), yn(a)));
         }
     }
+    if let Some(m) = spec.mtu {
+        let d = m.to_string();
+        let o = p.and_then(|p| p.mtu.clone());
+        if o.as_deref() != Some(d.as_str()) || out.create {
+            if o.as_deref() != Some(d.as_str()) {
+                out.drift
+                    .push(("mtu".into(), o.unwrap_or_default(), d.clone()));
+            }
+            out.settings.push((MTU_SETTING.into(), d));
+        }
+    }
+    if let Some(z) = &spec.zone {
+        let o = p.and_then(|p| p.zone.clone());
+        if o.as_ref() != Some(z) || out.create {
+            if o.as_ref() != Some(z) {
+                out.drift
+                    .push(("zone".into(), o.unwrap_or_default(), z.clone()));
+            }
+            out.settings.push((ZONE_SETTING.into(), z.clone()));
+        }
+    }
     ip_diff("ipv4", &spec.ipv4, p.map(|p| &p.ipv4), &mut out);
     ip_diff("ipv6", &spec.ipv6, p.map(|p| &p.ipv6), &mut out);
     // An address or gateway needs the method that results to be manual
@@ -1271,12 +1406,18 @@ pub fn parse_devices(text: &str) -> std::result::Result<BTreeMap<String, String>
 }
 
 pub fn profile_argv(uuid: &str) -> Vec<String> {
+    profile_argv_with(uuid, &[])
+}
+
+/// [`profile_argv`] reading `extra` settings after [`PROFILE_FIELDS`].
+pub fn profile_argv_with(uuid: &str, extra: &[&str]) -> Vec<String> {
+    let fields: Vec<&str> = PROFILE_FIELDS.iter().chain(extra.iter()).copied().collect();
     vec![
         "-t".into(),
         "-e".into(),
         "yes".into(),
         "-f".into(),
-        PROFILE_FIELDS.join(","),
+        fields.join(","),
         "connection".into(),
         "show".into(),
         "uuid".into(),
@@ -1326,6 +1467,14 @@ pub fn observed_summary(obs: &Observed) -> BTreeMap<String, String> {
             m.insert("master".into(), p.master.clone());
             m.insert("ifname".into(), p.ifname.clone().unwrap_or_default());
             m.insert("autoconnect".into(), yn(p.autoconnect));
+            // Only when read (declared), so the summary of every other
+            // profile is unchanged.
+            if let Some(x) = &p.mtu {
+                m.insert("mtu".into(), x.clone());
+            }
+            if let Some(x) = &p.zone {
+                m.insert("zone".into(), x.clone());
+            }
             for (fam, o) in [("ipv4", &p.ipv4), ("ipv6", &p.ipv6)] {
                 m.insert(format!("{}.method", fam), o.method.clone());
                 m.insert(format!("{}.addresses", fam), show_list(&o.addresses));
@@ -1364,6 +1513,12 @@ pub fn desired_summary(spec: &NmSpec) -> BTreeMap<String, String> {
     }
     if let Some(a) = spec.active {
         m.insert("active".into(), yn(a));
+    }
+    if let Some(x) = spec.mtu {
+        m.insert("mtu".into(), x.to_string());
+    }
+    if let Some(x) = &spec.zone {
+        m.insert("zone".into(), x.clone());
     }
     for (fam, d) in [("ipv4", &spec.ipv4), ("ipv6", &spec.ipv6)] {
         if let Some(x) = &d.method {

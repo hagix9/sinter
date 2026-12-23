@@ -33,7 +33,10 @@ At the end you have:
 
 Step 5 shows how to check each of them.
 
-All of these were checked on a real host (GCE, Rocky Linux 10.2) on 2026-10-17.
+All of these were checked on a real host (GCE, Rocky Linux 10.2) on 2026-10-17, with the Sinter of that time (`3643945`, after v1.5.1).
+This tutorial now uses the Sinter v1.22.0 development source; for the recipes the only change is the allowance for the unsigned repositories
+(see "The accepted version and this tutorial's version" below).
+**This tutorial has not been run on a real host with that Sinter.**
 No Horizon screenshot was kept, so this tutorial shows none.
 
 ## Topology
@@ -98,8 +101,11 @@ In the acceptance, the cloud firewall allowed only SSH, ICMP and VPC-internal tr
 
 ### Sinter
 
-The features the recipes use need Sinter v1.5.0 or later.
-This tutorial mainly describes building it from the same source as the acceptance (step 2).
+The three repository files of the recipes declare the administrator allowance `accept_risk: [package-trust]`
+(see [Security limitations](#security-limitations)), and `sinter plan` / `sinter apply` pass `--accept-risk package-trust`.
+Both are new in Sinter v1.22.0: you need a Sinter built from the commit this tutorial checks out, or a release v1.22.0 or later.
+An older Sinter (for example v1.5.1, or the `3643945` of the acceptance) rejects the option `--accept-risk`.
+This tutorial mainly describes building Sinter from the checked-out source (step 2).
 
 ## The flow
 
@@ -129,22 +135,24 @@ The label next to each step's heading tells you where the command comes from.
 
 | Label | Meaning |
 |---|---|
-| <Badge text="Run in acceptance" variant="success" /> | an equivalent command ran successfully in the 2026-10-17 real-host acceptance (IP, user name, key and known_hosts paths, log locations and the like replaced) |
+| <Badge text="Run in acceptance" variant="success" /> | an equivalent command ran successfully in the 2026-10-17 real-host acceptance (IP, user name, key and known_hosts paths, log locations and the like replaced; `sinter plan` / `apply` ran without `--accept-risk package-trust`, which the Sinter of the acceptance did not have) |
 | <Badge text="Substituted" variant="caution" /> | a cloud-specific operation of the acceptance replaced by a generic step; not run in this form in the acceptance |
 | <Badge text="From the recipe" variant="note" /> | a step documented by the published recipe and its README |
 | <Badge text="Unverified" variant="danger" /> | not checked on a real host |
 
 The sample outputs are the acceptance's, with host names, IP addresses and times replaced by synthetic values.
+They come from the Sinter of the acceptance; the Sinter of this tutorial can differ in detail (for example, it adds the allowance lines described in step 4).
 Counts (number of RPMs, number of changed resources) are reference values; they are not guaranteed to be the same in every environment.
 
 ## The accepted version and this tutorial's version
 
 | Item | Value |
 |---|---|
-| Version used by this tutorial | commit `b058d663ad329b85e52f3d86bb0d096d7b63585c` of the Sinter repository (the OpenStack recipes as published in `c5fe8aa`, plus the fix to the secret generator) |
-| Sinter in the real-host acceptance | `3643945` (`main` after v1.5.1; the same product source as `b058d66`) |
+| Version used by this tutorial | commit `e31be93ca1ed9e0293367205e0aacf0413850122` of the Sinter repository (Sinter v1.22.0 development source; the OpenStack recipes as published in `c5fe8aa`, plus the fix to the secret generator in `b058d66`, and the v1.22.0 changes: the allowance declaration and the note for `compute.yaml`) |
+| Sinter in the real-host acceptance | `3643945` (`main` after v1.5.1) |
 | Recipe in the real-host acceptance | `0558b7b`, before publication |
-| Difference | Two places, both covered by tests and **not run on a real host**: (1) how the Keystone key steps handle their output (`files/ensure.sh`); the first apply is expected to report 2 more changed resources than the acceptance did. (2) `tools/gen-secrets.sh` no longer writes empty or partial secrets (it runs on the builder; what is applied to the AIO node does not change) |
+| Difference in the recipes | Three places, all covered by tests and **not run on a real host**: (1) how the Keystone key steps handle their output (`files/ensure.sh`); the first apply is expected to report 2 more changed resources than the acceptance did. (2) `tools/gen-secrets.sh` no longer writes empty or partial secrets (it runs on the builder; what is applied to the AIO node does not change). (3) The three repository files declare `accept_risk: [package-trust]`, and `plan` / `apply` pass `--accept-risk package-trust`; the content written to the AIO node does not change |
+| Difference in Sinter | The tutorial uses the Sinter of the pinned commit (v1.22.0 development), much newer than the acceptance's `3643945`. Its build (step 2-5) and the runs of steps 3–5 with it have **not been run on a real host**; the recipes are checked against it only by the repository's tests (`tests/openstack_recipes.rs` and others, on a simulated host) |
 
 ## Security limitations
 
@@ -154,6 +162,9 @@ The recipes keep the choices of hagistack, the installer they port. These are no
 - **The OpenStack RPMs are unsigned**, and the self-built, NFV SIG and RDO repositories use `gpgcheck=0`.
   `rpm -K --nosignature` checks digests only; it is **not a signature check**.
   Integrity between the builder and the AIO node is checked with SHA-256 (step 3).
+  Sinter refuses by default to write a repository file that turns signature checking off (the content rule `package-trust`).
+  The three repository files therefore declare `accept_risk: [package-trust]`, and step 4 runs `plan` and `apply` with
+  `--accept-risk package-trust`: an explicit decision of the administrator, declared in the recipe and enabled for each run, to accept this risk.
 - **firewalld is left as the image ships it.** In the cloud image used for the acceptance the default zone was `trusted`,
   so the host firewall accepted every port.
 - **Every service listens on the management network.** Anything that can reach the management address (for example other hosts in

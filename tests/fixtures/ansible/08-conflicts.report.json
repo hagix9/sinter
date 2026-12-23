@@ -1,0 +1,192 @@
+{
+  "complete": false,
+  "items": [
+    {
+      "ids": [
+        "sysctl-vm-swappiness"
+      ],
+      "index": 1,
+      "kind": "task",
+      "line": 7,
+      "module": "sysctl",
+      "name": "Swappiness",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "sysctl_persistent_file_differs",
+          "detail": "/etc/sysctl.conf",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [],
+      "index": 2,
+      "kind": "task",
+      "line": 11,
+      "module": "copy",
+      "name": "A file on the path the sysctl resource owns",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "sinter_validation_failed",
+          "detail": "conflicts with an earlier converted resource: conflicting ownership of path /etc/sysctl.d/90-sinter-vm.swappiness.conf by resources sysctl-vm-swappiness and file-etc-sysctl-d-90-sinter-vm-swappiness-conf",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 3,
+      "kind": "task",
+      "line": 16,
+      "module": "apt",
+      "name": "Same package twice",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_list_split",
+          "text": "Ansible installs the list in one transaction; Sinter declares one package resource per name and stops at the first failure."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "duplicate_target",
+          "detail": "package",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 4,
+      "kind": "task",
+      "line": 19,
+      "module": "apt",
+      "name": "Installed",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "duplicate_target",
+          "detail": "declared again by a later task",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 5,
+      "kind": "task",
+      "line": 22,
+      "module": "apt",
+      "name": "Removed again",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_absent_exact",
+          "text": "Sinter removes exactly this package and refuses when installed packages depend on it; Ansible's package manager may remove dependents."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "duplicate_target",
+          "detail": "package",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    }
+  ],
+  "next_steps": [
+    "sinter validate 08-conflicts.recipe.yaml",
+    "sinter plan <recipe> --host <test host> (add --sudo when the play used become); review every change",
+    "convert or rewrite every partial and unconverted item by hand before relying on the recipe",
+    "sinter apply, then sinter audit"
+  ],
+  "play_notes": [
+    {
+      "code": "hosts_not_converted",
+      "play": 1,
+      "text": "hosts was not converted to targets; run with --host or add targets for an inventory."
+    },
+    {
+      "code": "run_with_sudo",
+      "play": 1,
+      "text": "The play uses become: run sinter plan, apply and audit with --sudo."
+    }
+  ],
+  "recipe": "08-conflicts.recipe.yaml",
+  "recipe_sha256": "a2b16907e0f9d2b3a89b7a15c42d5310434b24d5d279cebd30a2bc5bce489557",
+  "schema": "sinter-ansible-convert-report/1",
+  "semantic_notes": [
+    {
+      "code": "candidate_only",
+      "text": "The recipe is a candidate. It was not applied and nothing was contacted. A converted task declares the same end state as the Ansible task; it is not proof that the playbook and the recipe behave the same on every host."
+    },
+    {
+      "code": "no_jinja2",
+      "text": "Jinja2 was never evaluated and no variable was resolved; any task that uses them is unconverted."
+    },
+    {
+      "code": "fail_fast",
+      "text": "Sinter stops at the first failed resource; Ansible's ignore_errors, rescue and per-host continuation are not reproduced."
+    },
+    {
+      "code": "no_variable_precedence",
+      "text": "Ansible's variable precedence, inventories, group_vars and host_vars were not read."
+    },
+    {
+      "code": "module_resolution",
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe and kernel_blacklist); a local library/ or collection override was not detected."
+    }
+  ],
+  "source": {
+    "file": "08-conflicts.yml",
+    "sha256": "f510525cbd4888be09a6db89ba7d5e5fd248321bdbcd96a29bc208493b1de87e"
+  },
+  "summary": {
+    "converted": 0,
+    "items": 5,
+    "kinds": {
+      "block": 0,
+      "handler": 0,
+      "import_playbook": 0,
+      "include": 0,
+      "role": 0,
+      "task": 5
+    },
+    "partial": 1,
+    "unconverted": 4
+  },
+  "validation": "passed"
+}

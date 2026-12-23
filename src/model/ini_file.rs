@@ -15,7 +15,7 @@ use super::{
 };
 use crate::error::{Result, SinterError};
 use crate::expressions::Scope;
-use crate::ini_file::{protected_path_problem, IniSpec, FIELDS};
+use crate::ini_file::{IniSpec, FIELDS};
 use crate::value::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,12 +32,13 @@ fn check_owner_group(with: &BTreeMap<String, Value>, ctx: &str) -> Result<()> {
     Ok(())
 }
 
+/// v1.22.0 (safe-system-config-edit §3.4): DNF, RPM, APT and
+/// NetworkManager configuration are ordinary partial edits; the content rule
+/// package-trust decides at plan and apply, and the generic rules (one owner
+/// per path, symlink and parent checks, partial-edit limits) apply as to any
+/// path.
 fn check_path(path: &str, ctx: &str) -> Result<()> {
-    validate_path(path).map_err(|e| SinterError::schema(format!("{}: {}", ctx, e.message)))?;
-    if let Some(why) = protected_path_problem(path) {
-        return Err(SinterError::schema(format!("{}: {} ({})", ctx, why, path)));
-    }
-    Ok(())
+    validate_path(path).map_err(|e| SinterError::schema(format!("{}: {}", ctx, e.message)))
 }
 
 /// Declaration-level shape check: unknown fields, wrong types and bad

@@ -27,13 +27,14 @@ backup: { paths: [...] }      # 省略可。v1.1.0 以降（apply 前にコピ�
 env: { NAME: value }          # 省略可。package/command の既定環境変数
 
 plugins: [{ id, version }]    # 省略可。v1.9.0 以降（トップレベルのレシピのみ）
-
-allow_writable_parents: [/opt/myapp]   # 省略可（トップレベルのレシピのみ）
 ```
 
 許可されるトップレベルフィールド: `version`、`vars`、`include`、
 `resources`、`handlers`、（v1.1.0 以降）`targets` と `backup`、`env`、（v1.9.0 以降）
-`plugins`、および `allow_writable_parents`。それ以外はスキーマエラーです。
+`plugins`。それ以外はスキーマエラーです。（以前のバージョンのトップレベル
+`allow_writable_parents` は、v1.22.0 でリソース単位の
+[`accept_risk`](#accept_riskv1220-から) に置き換わりました。
+[`accept_risk` への移行](#accept_risk-への移行v1220)を参照してください。）
 
 ## env
 
@@ -344,45 +345,162 @@ resources:
 `version` で有効にします。書けるのはトップレベルのレシピだけで、include されたファイルに
 `plugins` を書くと拒否します。
 
-## allow_writable_parents
+## accept_risk（*v1.22.0 から*）
 
-Sinter は通常、親ディレクトリを他のアカウントが（スティッキービットなしで）書き込める
-パス（モード `0777`、共有グループの `0775` など）を拒否します。Sinter の確認と変更の間に、
-他のアカウントがそこにあるエントリを差し替えられるからです。このフィールドには、それでも
-このレシピが **ファイル全体を公開する、またはファイルを削除する** ことを許すディレクトリを
-列挙します。
+Sinter の安全規則のいくつかは、現実の危険を防ぐものですが、管理者があえてその危険を
+引き受けなければならない場合があります。パッケージ署名のない社内ミラー、古い相手のための
+弱いシステム暗号ポリシー、他のアカウントが書き込めるディレクトリへのファイル全体の公開
+などです。それらの規則に限って、Sinter には限定された管理者許可が 1 つあります。許可は
+**2 つの半分** からなり、両方がそろったときだけ効果があります。
+
+1. リソースが `with` と並べて（`when` と同じ位置に）宣言する:
+   `accept_risk: [<rule>, …]`
+2. 実行が端末で有効にする: `sinter plan … --accept-risk <rule>` と
+   `sinter apply … --accept-risk <rule>`（繰り返し指定可）
 
 ```yaml
 version: 1
-allow_writable_parents: [/opt/myapp/drop]
+resources:
+  - id: internal-mirror
+    type: dnf_repository
+    accept_risk: [package-trust]
+    with:
+      name: internal
+      baseurl: https://mirror.example.invalid/el9/
+      gpgcheck: false
+```
+
+```toml
+[[resources]]
+id = "internal-mirror"
+type = "dnf_repository"
+accept_risk = ["package-trust"]
+[resources.with]
+name = "internal"
+baseurl = "https://mirror.example.invalid/el9/"
+gpgcheck = false
+```
+
+```sh
+sinter plan  site.yaml --accept-risk package-trust
+sinter apply site.yaml --accept-risk package-trust
+```
+
+規則（閉じた一覧です。未知の規則は読み込みエラーになり、この一覧を示します）:
+
+| 規則 | 許可すること | 宣言できるタイプ |
+|---|---|---|
+| `package-trust` | DNF、YUM、RPM、APT の設定でパッケージの署名検証や通信の検証を無効にする変更（[パッケージの信頼](#パッケージの信頼v1220-から)を参照） | `file`、`template`、`file_merge`、`ini_file`、`dnf_repository` |
+| `crypto-policy-weaker` | 暗号を弱める可能性があるとして Sinter が通常は拒否する `crypto_policy` の変更（[crypto_policy](/ja/reference/resources/crypto_policy/) を参照） | `crypto_policy` |
+| `writable-parent` | 他のアカウントが書き込めるディレクトリの直下でファイル全体を公開・削除すること（[下記](#writable-parent)を参照） | `file`、`template`、`file_merge`、`ini_file`、`directory`、`link`（使えるのは `file`、`template`、`file_merge` だけで、ほかはそこでは引き続き拒否します） |
+
+フィールドとフラグの規則:
+
+- `accept_risk` は、重複のない規則 id のリテラルの一覧です。`{{ }}` も変数も使えず、
+  空にもできません。規則が適用されないタイプに宣言すると読み込みエラーです。ループでは
+  各アイテムに宣言がコピーされます。ハンドラには宣言できません。
+- `--accept-risk` は `sinter plan` と `sinter apply` にだけあります。ほかのコマンド
+  （`audit`、`validate` など）では使い方の誤りです。プロジェクトの既定値にも環境変数にも
+  なりません。
+- 許可が効くのは、リソースごと・規則ごとに 2 つの半分がそろったときだけです。片方だけなら、
+  規則は許可がないときとまったく同じに拒否し、どちらの半分が足りないかを示します。plan と
+  apply は、実行が有効にしていない宣言（"declared but not enabled for this run"）と、
+  どのリソースも宣言していないフラグ（"enabled but no resource declares it"）について、
+  規則ごとに注記も付けます。
+- 使った許可はすべて一覧に出ます。plan と apply（テキスト）は使うごとに 1 行、
+  `allowance package-trust on internal-mirror (host web01): …` を表示し、JSON は
+  `"allowances": [{"rule", "resource", "host", "reason"}]` を持ちます。許可を使わない
+  実行の表示は変わらず、JSON に `allowances` キーはありません。
+- `plan --approval-request` / `apply --approval` では、宣言と有効にした規則が承認済み
+  プランに結び付けられます。異なる `--accept-risk` フラグや変えた宣言での apply は、何も
+  変更する前に `approved_plan_mismatch` になります。許可を使わないプランのダイジェストは
+  v1.22.0 より前と同じです。
+- MCP のマニフェストとトンネルのリクエストは、`accept_risk` を持つリソースを拒否し、
+  どちらも `--accept-risk` を渡せません。許可は、オペレーターの資格情報で端末の CLI を
+  実行する者からしか来ません。Sinter は端末の前の人と、同じアカウントを使うプログラムを
+  区別できません。人の判断が必要な場合は、許可を結び付ける承認フローを使ってください。
+
+### パッケージの信頼（*v1.22.0 から*）
+
+内容の規則 `package-trust` は、次のファイルを書くすべてのリソースについて、変更が
+パッケージの信頼を無効にするかどうかを判断します。
+
+| 形式 | パス |
+|---|---|
+| DNF/YUM の INI | `/etc/dnf/dnf.conf`、`/etc/yum.conf`、`/etc/dnf/libdnf5.conf.d/*.conf`、`/etc/yum.repos.d/*.repo`、`/etc/distro.repos.d/*.repo`、`/etc/dnf/repos.override.d/*.repo` |
+| RPM マクロ | `/etc/rpm/macros`、`/etc/rpm/macros.*` |
+| APT の 1 行形式のソース | `/etc/apt/sources.list`、`/etc/apt/sources.list.d/*.list` |
+| APT の deb822 形式のソース | `/etc/apt/sources.list.d/*.sources` |
+| APT の設定 | `/etc/apt/apt.conf`、`/etc/apt/apt.conf.d/*` |
+
+（`*` はパスの 1 要素です。）信頼を弱めるもの（「検出事項」）:
+
+- DNF/YUM: いずれかのセクションの `gpgcheck`、`pkg_gpgcheck`、`localpkg_gpgcheck`、
+  `repo_gpgcheck`、`sslverify` が偽の値（`0`、`false`、`no`、`off`、大文字小文字を
+  問わない）。真だったこれらのキーを削除することも含みます（DNF の既定値はすべてが真では
+  ありません）。
+- RPM: `%_pkgverify_level` が `none` または `digest`。
+- APT の 1 行形式: `deb` / `deb-src` 行の `[...]` オプションにある `trusted=yes`、
+  `allow-insecure=yes`、`allow-weak=yes`、`allow-downgrade-to-insecure=yes`。
+- APT の deb822 形式: `Trusted`、`Allow-Insecure`、`Allow-Weak`、
+  `Allow-Downgrade-To-Insecure` が `yes`。
+- APT の設定: `Acquire::AllowInsecureRepositories`、
+  `Acquire::AllowDowngradeToInsecureRepositories`、`Acquire::AllowWeakRepositories`、
+  `APT::Get::AllowUnauthenticated` が真、`Acquire::https::Verify-Peer` または
+  `Verify-Host`（ホストごとの指定も含む）が偽。平坦な形でも `{ }` の入れ子の形でも
+  同じです。
+- これらの形式のファイルで、Sinter が確実に読めず、これらの設定の名前を含むもの（たとえば
+  `apt.conf.d` の対応しない波かっこ、`#include`、DNF のファイルの最初のセクションより前の行）。
+
+判断は、変更前のファイル（現在の内容。ないときは空）と変更後の内容を比べます。許可が
+必要なのは、変更が **加える** 検出事項だけです。ファイルに既にあり、変更が触れない弱い設定が
+変更を妨げることはなく、弱い設定を強める・取り除くだけの変更は通常の変更です。Sinter は
+`plan` で判断し（終了コード 4、"plan: Sinter's package trust check would refuse this
+change at apply"）、`apply` でも実際に公開する内容でもう一度判断します。`dnf_repository`
+のリテラルの `gpgcheck: false` は、レシピの読み込み時に判断します。拒否のメッセージは
+ファイル、セクション・項目・キー、規則を示し、値は決して示しません。
+
+```text
+ini_file /etc/dnf/dnf.conf: [main] gpgcheck would switch package signature checking off (rule package-trust). Declare accept_risk: [package-trust] on this resource and run with --accept-risk package-trust if you mean it.
+```
+
+`sensitive` なリソースではパスも示しません。DNF のファイルは `ini_file` と同じ INI
+パーサーで読むので、検査と編集はファイルを同じように解釈します。ほかのパス（`/etc/dnf`、
+`/etc/yum`、`/etc/rpm`、`/etc/pki/rpm-gpg`、`/etc/apt` の残りや NetworkManager の
+ファイルを含む）は通常の設定です。`file_merge` と `ini_file` はほかのファイルと同じように
+編集します（v1.22.0 から。以前のバージョンはそこでの部分編集を拒否していました）。
+
+### writable-parent
+
+Sinter は通常、親ディレクトリを他のアカウントが（スティッキービットなしで）書き込める
+パス（モード `0777`、共有グループの `0775` など）を拒否します。Sinter の確認と変更の間に、
+他のアカウントがそこにあるエントリを差し替えられるからです。`writable-parent` を宣言し
+有効にしたリソースは、それでもそのようなディレクトリの直下で **ファイル全体を公開する、
+またはファイルを削除する** ことができます。
+
+```yaml
+version: 1
 resources:
   - id: drop_conf
     type: file
+    accept_risk: [writable-parent]
     with:
       path: /opt/myapp/drop/app.conf
       content: "level = 2\n"
 ```
 
-```toml
-allow_writable_parents = ["/opt/myapp/drop"]
-```
-
 規則:
 
-- 重複のない静的な絶対パスを最大 32 個（`{{ }}`、`.`/`..`、連続または末尾の `/` は不可）。
-  `/` は拒否します。書けるのはトップレベルのレシピだけです。include されたファイルに書くと
-  拒否し、バンドルファイルにはこのフィールドはなく、バンドルの各レシピは自分のリストだけを
-  使います。MCP のマニフェストでは使えません。
-- `sinter validate` は、列挙したディレクトリごとに警告を 1 つ表示します。
-- 列挙したディレクトリが受け入れられるのは、パスの **直接の親** であり、シンボリックリンクで
+- `sinter validate` は、これを宣言したリソースごとに警告を 1 つ表示します。
+- ディレクトリが受け入れられるのは、パスの **直接の親** であり、シンボリックリンクで
   ない実ディレクトリで、root（`--sudo` なしなら接続ユーザーも可）が所有し、他のアカウントの
   ディレクトリの中になく、ACL がなく、その上のディレクトリがすべて通常の検査に通り、実行が
   root（root ログインまたは `--sudo`）であるときだけです。
 - 使えるのは `file`、`template`、`file_merge` だけで、ファイル全体を（所有者・グループ・
   モードとともに）作成・置換するか、削除（`state: absent`）するときだけです。そこでは plan
   でも apply でも次を拒否します: 所有者・グループ・モードだけの変更、`validate` コマンド、
-  `directory`（`parents: true` が作る親も含む）、`link`、その他のリソースタイプ、その
-  ディレクトリ内のパスの `backup`。
+  `directory`（`parents: true` が作る親も含む）、`link`、`ini_file`、その他のリソース
+  タイプ、そのディレクトリ内のパスの `backup`（バックアップに許可はありません）。
 - 既存のエントリは、ないか、root（`--sudo` なしなら接続ユーザーも可）が所有しハード
   リンクが 1 つの通常ファイルでなければなりません。シンボリックリンクや他のアカウントの
   ファイルは拒否します。256 KiB を超える既存ファイルは拒否します（リンクをたどらずにその
@@ -401,8 +519,9 @@ allow_writable_parents = ["/opt/myapp/drop"]
   または既存のものと異なる `owner` や `group` の宣言です。これらを指定しない（既存の値を
   保つ）か、既存の値を宣言してください。より狭いモードは許可します。ファイルがまだない
   場合は、宣言した `owner`、`group`、`mode` を適用します。
-- このフィールドを使った結果にはすべて "parent … is writable by other accounts; allowed by
-  allow_writable_parents" という注記が付きます（テキストと JSON）。公開のたびに、Sinter は
+- この許可を使った結果にはすべて "parent … is writable by other accounts; allowed by
+  accept_risk writable-parent" という注記が付き（テキストと JSON）、実行の許可の一覧にも
+  載ります。公開のたびに、Sinter は
   自分の空の `.sinter-stage.*` ディレクトリを削除します。削除するのは、その名前で空であり、
   ステージングディレクトリの所有者（root）・ランダムなグループ・inode を持つエントリ 1 つだけ
   です（他のアカウントにはそのようなエントリを作れません）。その間に他のアカウントが改名・
@@ -412,27 +531,93 @@ allow_writable_parents = ["/opt/myapp/drop"]
   削除できるものであり、中身のあるディレクトリは決して削除しません。この削除は実機ではまだ計測していません（GNU
   `find -inum -empty -delete`、削除したディレクトリのリンク数）。
 
-ディレクトリを列挙することで受け入れること: そこに書き込めるアカウントは、Sinter が書いた
+`writable-parent` で受け入れること: そこに書き込めるアカウントは、Sinter が書いた
 後のファイルを置換・改名・削除でき、ファイルのモードが許す範囲で読め、管理対象の名前に
 別のファイルを置けます（Sinter はそれを置換するか、`file_merge` なら読めるアカウントを
 広げずに編集します）。Sinter が保証する
 のは、そのディレクトリを理由に root がその外の何かを書き込み・変更・削除せず、その外への
 リンクをたどらないこと、そこで見つけたファイルの内容を表示しない（`file_merge` はより広く
-読めるようにもしない）こと、そして公開した内容が宣言どおりだったことだけです。このフィールドがなくても、`sinter audit`
+読めるようにもしない）こと、そして公開した内容が宣言どおりだったことだけです。この許可がなくても、`sinter audit`
 はそのようなパスを読み取り専用で観測します（[audit](/ja/reference/cli/) を参照）。
+
+## `accept_risk` への移行（*v1.22.0*）
+
+v1.22.0 は以前の 2 つのスイッチを `accept_risk` に置き換え、互換の形は残していません。
+まだそれを使うレシピは読み込みに失敗し、メッセージが新しい形を示します。どちらも使わない
+レシピには影響がありません。
+
+`crypto_policy` の `allow_weaker` — 変更前:
+
+```yaml
+  - id: legacy-peers
+    type: crypto_policy
+    with:
+      policy: LEGACY
+      allow_weaker: true
+```
+
+変更後（`sinter plan|apply … --accept-risk crypto-policy-weaker` で実行します）:
+
+```yaml
+  - id: legacy-peers
+    type: crypto_policy
+    accept_risk: [crypto-policy-weaker]
+    with:
+      policy: LEGACY
+```
+
+古いフィールドは "allow_weaker was replaced in v1.22.0: declare accept_risk:
+[crypto-policy-weaker] on this resource and run with --accept-risk
+crypto-policy-weaker" で失敗します。
+
+トップレベルの `allow_writable_parents` — 変更前:
+
+```yaml
+allow_writable_parents: [/opt/myapp/drop]
+```
+
+変更後（`--accept-risk writable-parent` で実行します）: そのようなディレクトリの直下で
+ファイル全体を公開する各リソースに許可を宣言します。
+
+```yaml
+version: 1
+resources:
+  - id: drop_conf
+    type: file
+    accept_risk: [writable-parent]
+    with:
+      path: /opt/myapp/drop/app.conf
+      content: "level = 2\n"
+```
+
+古いキーは "allow_writable_parents was replaced in v1.22.0 (it lists …): declare
+accept_risk: [writable-parent] on each resource …" で失敗します。古い一覧と違い、許可は
+承認済みプランに結び付けられます。
+
+新たにできること、新たに検査されること:
+
+- `gpgcheck: false` の `dnf_repository`（以前は常に拒否）: `accept_risk:
+  [package-trust]` を宣言し、`--accept-risk package-trust` で実行します。
+- `.repo` ファイルに `gpgcheck=0` を書く `file` や `template`、APT のソースに
+  `[trusted=yes]` を加える `file_merge`（以前は検査なしで受け入れていました）: 同じ 2 つの
+  半分がなければ `package-trust` が拒否します。
+- `/etc/dnf/dnf.conf`、`*.repo`、RPM マクロ、NetworkManager の設定に対する `file_merge`
+  と `ini_file`（以前は読み込み時に拒否）: 通常の部分編集です。パッケージの信頼を弱める
+  変更だけが許可を必要とします。
 
 ## resources
 
 | フィールド | 必須 | 型 | 補足 |
 |-----------|------|-----|------|
 | `id` | はい | string | 一意。`depends_on`、`notify`、`registers` でも使われる。 |
-| `type` | はい | string | 23 の組み込みタイプ（[`file`](/ja/reference/resources/file/)、[`directory`](/ja/reference/resources/directory/)、[`link`](/ja/reference/resources/link/)、[`template`](/ja/reference/resources/template/)、[`command`](/ja/reference/resources/command/)、[`package`](/ja/reference/resources/package/)、[`service`](/ja/reference/resources/service/)、[`systemd_timer`](/ja/reference/resources/systemd_timer/)、[`nm_connection`](/ja/reference/resources/nm_connection/)、[`group`](/ja/reference/resources/group/)、[`user`](/ja/reference/resources/user/)、[`postgresql_role`](/ja/reference/resources/postgresql_role/)、[`file_merge`](/ja/reference/resources/file_merge/)、[`ini_file`](/ja/reference/resources/ini_file/)、[`dnf_repository`](/ja/reference/resources/dnf_repository/)、[`dnf_module`](/ja/reference/resources/dnf_module/)、[`crypto_policy`](/ja/reference/resources/crypto_policy/)、[`sysctl`](/ja/reference/resources/sysctl/)、[`hostname`](/ja/reference/resources/hostname/)、[`tuned`](/ja/reference/resources/tuned/)、[`timezone`](/ja/reference/resources/timezone/)、[`locale`](/ja/reference/resources/locale/)、[`kernel_module`](/ja/reference/resources/kernel_module/)）のいずれか、または有効にした [Resource Plugin](/ja/reference/resource-plugins/) の `<plugin>.<name>` タイプ（v1.9.0 から）。 |
+| `type` | はい | string | 23 の組み込みタイプ（[`file`](/ja/reference/resources/file/)、[`directory`](/ja/reference/resources/directory/)、[`link`](/ja/reference/resources/link/)、[`template`](/ja/reference/resources/template/)、[`command`](/ja/reference/resources/command/)、[`package`](/ja/reference/resources/package/)、[`service`](/ja/reference/resources/service/)、[`systemd_timer`](/ja/reference/resources/systemd_timer/)、[`nm_connection`](/ja/reference/resources/nm_connection/)、[`group`](/ja/reference/resources/group/)、[`user`](/ja/reference/resources/user/)、[`postgresql_role`](/ja/reference/resources/postgresql_role/)、[`file_merge`](/ja/reference/resources/file_merge/)、[`ini_file`](/ja/reference/resources/ini_file/)、[`dnf_repository`](/ja/reference/resources/dnf_repository/)、[`dnf_module`](/ja/reference/resources/dnf_module/)、[`crypto_policy`](/ja/reference/resources/crypto_policy/)、[`sysctl`](/ja/reference/resources/sysctl/)、[`hostname`](/ja/reference/resources/hostname/)、[`tuned`](/ja/reference/resources/tuned/)、[`timezone`](/ja/reference/resources/timezone/)、[`locale`](/ja/reference/resources/locale/)、[`kernel_module`](/ja/reference/resources/kernel_module/)、v1.22.0 の開発ラインでは [`selinux_boolean`](/ja/reference/resources/selinux_boolean/) も）のいずれか、または有効にした [Resource Plugin](/ja/reference/resource-plugins/) の `<plugin>.<name>` タイプ（v1.9.0 から）。 |
 | `with` | はい | map | タイプ固有のパラメータ（各リソースページを参照）。 |
 | `when` | いいえ | string | このリソースと依存先をゲートする boolean 式。 |
 | `loop` | いいえ | list | アイテムごとに 1 回展開。フィールド内で `{{ item }}`。 |
 | `depends_on` | いいえ | list | 先に完了している必要があるリソース id。v1.20.0 からは[ループ](/ja/concepts/resources/#ループ)の id で全インスタンスを指せる。v1.18.0 からは `{ id: <id>, allow_skipped: true }` の形も書ける（[リソースの結果と `allow_skipped`](#リソースの結果と-allow_skippedv1180-から)）。 |
 | `notify` | いいえ | list | 変更時に起動されるハンドラ id。 |
 | `sensitive` | いいえ | bool | このリソースのすべての値をマスクする。 |
+| `accept_risk` | いいえ | list | v1.22.0 から: このリソースが宣言する管理者許可（規則 id のリテラルの一覧）。実行が `--accept-risk <rule>` も渡したときだけ効く（[accept_risk](#accept_riskv1220-から)を参照）。 |
 
 ## handlers
 
@@ -782,17 +967,17 @@ resources:
 
 ## 復元用のフィールド（*v1.18.0 から*）
 
-*v1.18.0 で公開。* `password_locked` と `password_aging` に必要な失効の柵は、公開している linux-x86_64 版では、どの対応 OS でも拒否します（[対応プラットフォーム](/ja/guides/migration/#対応プラットフォーム) を参照）。 `sinter secrets restore-recipe` が書くレシピ候補は
+*v1.18.0 で公開。* `password_locked` と `password_aging` に必要な失効の柵は、v1.20.0 から実測した OS で使えます。v1.19.0 までの linux-x86_64 版は、どの対応 OS でも拒否します（[対応プラットフォーム](/ja/guides/migration/#対応プラットフォーム) を参照）。 `sinter secrets restore-recipe` が書くレシピ候補は
 これらのフィールドを使います（[移行と復旧](/ja/guides/migration/) を参照）。手で書くことも
 できます。どれもリテラルだけを受け付け（`{{ }}` は不可）、書いた値がそのまま使われます。
 
 | フィールド | 対象 | 値 | 意味 |
 |---|---|---|---|
-| `on_conflict` | `file`、`directory`、`link` | `replace`（既定）または `refuse` | 対象が既に存在し、内容が異なるときの動作。`replace` は従来の動作です（既存のレシピは変わりません）。`refuse` では、管理する次元（内容、所有者、グループ、モード、リンク先、対象の種類の違い）のどれかが異なると、`plan` は競合を報告し、`apply` はそのリソースを **何も変更する前に** 失敗させます。既に同じ対象は unchanged なので、復元が成功した後の再適用では何も変わりません。 |
+| `on_conflict` | `file`、`directory`、`link` | `replace`（既定）または `refuse` | 対象が既に存在し、内容が異なるときの動作。`replace`（従来の動作。既存のレシピは変わりません）は、異なる内容・所有者・グループ・モード・リンク先を置き換えます。種類の異なる対象（たとえば `file` を宣言したパスにあるシンボリックリンク、`directory` を宣言したパスにあるファイル）は **置き換えません**。それはどちらの値でも拒否し、そのリソースは失敗します。`refuse` では、管理する次元（内容、所有者、グループ、モード、リンク先）のどれかが異なると、`plan` は競合を報告し、`apply` はそのリソースを **何も変更する前に** 失敗させます。既に同じ対象は unchanged なので、復元が成功した後の再適用では何も変わりません。 |
 | `selinux_relabel` | `file`、`directory` | `true` または `false`（既定） | 読み取り専用の SELinux **タイプ**確認の対象にします（比べるのはタイプだけで、user・role・range の違いは一致として扱います）。`audit` は現在のラベルをポリシーの既定（`matchpathcon`）と比べ、違いを `selinux_type` のドリフトとして報告します。同じレシピの `/usr/sbin/restorecon` の command リソース（`restorecon -v -- <パス>`、または以前の `-R -v --` の形）が成功した後、`apply` はその command が指定した対象パスがポリシーのタイプになったことを確かめ、なっていなければその command を失敗させます。このフィールド自体はラベルを変更しません。変更するのは `restorecon` の command だけです。SELinux が適用されない対象（SELinux 無効、または EL 以外）ではラベルを比較せず、その旨を注記し判定は変えません。SELinux のモードや OS ファミリーが判定できない場合、ラベルを読めない場合はエラーです。`restore-recipe --selinux-relabel` は復元するすべての file と directory にこれを書きます。 |
 | `source_host` | `content` が秘密参照の `file` | 同じホスト: `{ ssh_host_key_sha256: "SHA256:…", machine_id: <秘密のパス> }`。再構築したホスト: `{ ssh_host_key_sha256: "SHA256:…", machine_id: null, recovery: { target_ssh_host_key_sha256: "SHA256:…" } }`（ほかのキーは不可。2 つの指紋は異なる） | restore-recipe がホストを識別するファイル（SSH ホスト鍵、`/etc/krb5.keytab`）にだけ書きます。ファイルをマシンに結び付けます。同じホスト: `plan` はターゲットのホスト鍵が記録したものであり、machine id が `match` であることを求めます。鍵が違う、`mismatch`、`unavailable` のいずれも拒否します（値は出しません）。再構築したホスト（`--rebuilt-host-recovery`）: `plan` はターゲットのホスト鍵が固定した鍵であることを求め、machine id は比較せず、同じサーバーであることを暗号学的に証明していないという WARNING を表示します。 |
-| `password_locked` | `user`（`password_hash` が必要） | `true` または `false` | `true`: アカウントを最終的にロック状態にします（`usermod -L`）。`false`: Sinter が設定するハッシュを使える状態にします。**Sinter は既存のロックを解除しません**。別のハッシュでロックされたアカウントに `false` を求めると拒否し、同じハッシュでロックされている場合は `plan` が何も適用しないことを示し、`audit` は `password_locked` の差分を報告します。 |
-| `password_aging` | `user`（`password_hash` が必要） | `last_change`、`min_days`、`max_days`、`warn_days`、`inactive_days`、`expire_date` をちょうど持つマップ。各値は 0–2147483647 の整数、または空欄を表す `-1` / `null` | shadow の有効期限と失効の欄 3–8（`last_change` と `expire_date` は 1970-01-01 からの日数）。欄ごとに比較し、名前と値を表示します（秘密ではありません）。 |
+| `password_locked` | `user`（`password_hash` の有無を問わない。*v1.22.0+*） | `true` または `false` | `true`: アカウントを最終的にロック状態にします（`usermod -L`）。`false`: Sinter が設定するハッシュを使える状態にします。**Sinter は既存のロックを解除しません**。別のハッシュでロックされたアカウントに `false` を求めると拒否し、同じハッシュでロックされている場合は `plan` が何も適用しないことを示し、`audit` は `password_locked` の差分を報告します。 |
+| `password_aging` | `user`（`password_hash` の有無を問わない。*v1.22.0+*） | `password_hash` があるときは `last_change`、`min_days`、`max_days`、`warn_days`、`inactive_days`、`expire_date` をちょうど持つマップ。ないときは `min_days`、`max_days`、`warn_days`、`inactive_days`、`expire_date` の 1 つ以上（`last_change` は不可）。各値は 0–2147483647 の整数、または空欄を表す `-1` / `null` | shadow の有効期限と失効の欄 3–8（`last_change` と `expire_date` は 1970-01-01 からの日数）。欄ごとに比較し、名前と値を表示します（秘密ではありません）。 |
 
 ```yaml
 version: 1
@@ -833,11 +1018,16 @@ resources:
   ためです。これらのパスワード、ロック、有効期限は Sinter では復元できません。別の
   管理用アカウントかコンソールを使ってください。
 - **実測したプラットフォームだけ。** この 2 つのフィールドを適用するのは、`chage` と
-  `usermod -L` の形を実測した環境だけです（Rocky Linux 10（aarch64）と、v1.20.0 からは x86_64 の Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04、v1.21.1 からは SSH の接続先として x86_64 の Rocky Linux 8 と AlmaLinux 8（8.10 で実測。RHEL 8 は対象外））。それ以外の環境、
+  `usermod -L` の形を実測した環境だけです（Rocky Linux 10（aarch64）と、v1.20.0 からは x86_64 の Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04、v1.21.1 からは SSH の接続先として x86_64 の Rocky Linux 8 と AlmaLinux 8（8.10 で実測。RHEL 8 は対象外）、v1.22.0 からは x86_64 の RHEL 9 / 10（9.9 と 10.3 で実測））。それ以外の環境、
   および `/usr/bin/chage`（`password_locked: true` の場合は `/usr/sbin/usermod` も）が
   ない場合、`plan` はそのユーザーを拒否し、ハッシュも適用しません。
 - 手で書く `user` では、従来どおり `password_hash` だけを使うこともできます。動作は
   [user](/ja/reference/resources/user/) のとおりです。
+- *v1.22.0+:* `password_hash` がない場合、この 2 つのフィールドはロックと指定した
+  有効期限の欄だけを `usermod -L` と `chage` で管理し、失効の柵は使いません
+  （パスワードを設定しないので、どの手順でもログイン可能にはなりません）。上の拒否
+  するアカウント、実測したプラットフォーム、ロックを解除しない規則、トンネルでの拒否は
+  そのまま適用します。[user](/ja/reference/resources/user/) を参照してください。
 
 復元レシピは秘密参照を含むため、MCP とトンネルは、秘密を含む他のレシピと同様に拒否します。
 `on_conflict: refuse` は動作を減らすだけです（`replace` でしない変更を起こすことはありません）。

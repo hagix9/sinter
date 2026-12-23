@@ -121,7 +121,6 @@ resources:
     with: { state: present }
 EOF
 sed 's/0.1.0/0.2.0/' r1.yml > r2.yml
-X="--no-config --plugin-root $ROOT"
 
 # --- describe -----------------------------------------------------------------
 run 0 "describe the package before installing it" "$S" plugin describe pkg/v1.tar.gz
@@ -149,18 +148,18 @@ run 0 "install 0.1.0 (--yes --catalog-sha256)" "$S" plugin install pkg/v1.tar.gz
 has "Mutate operations allowed: none" "install allows no mutate operation by itself"
 run 0 "list" "$S" plugin list --plugin-root "$ROOT" --json
 has '"status": "installed"' "list shows the package installed"
-run 0 "validate a recipe that uses the plugin" "$S" validate r1.yml $X
-run 2 "plan without a mutate permission is refused before contacting the target" "$S" plan r1.yml $X
+run 0 "validate a recipe that uses the plugin" "$S" validate r1.yml --no-config --plugin-root "$ROOT"
+run 2 "plan without a mutate permission is refused before contacting the target" "$S" plan r1.yml --no-config --plugin-root "$ROOT"
 has "create_marker" "the refusal names the operation"
 run 0 "permit create_marker" "$S" plugin permit example_marker@0.1.0 --allow-mutate create_marker --yes --plugin-root "$ROOT"
 if [ "$linux" = 1 ]; then
-  run 0 "plan (would change)" "$S" plan r1.yml $X
+  run 0 "plan (would change)" "$S" plan r1.yml --no-config --plugin-root "$ROOT"
   [ ! -e "$TARGET/ready" ] && ok "plan did not create the marker" || bad "plan created the marker"
-  run 7 "audit before apply reports drift" "$S" audit r1.yml $X
-  run 0 "apply runs the third-party mutate operation" "$S" apply r1.yml $X
+  run 7 "audit before apply reports drift" "$S" audit r1.yml --no-config --plugin-root "$ROOT"
+  run 0 "apply runs the third-party mutate operation" "$S" apply r1.yml --no-config --plugin-root "$ROOT"
   [ -e "$TARGET/ready" ] && ok "the marker file exists after apply" || bad "the marker file is missing after apply"
-  run 0 "audit after apply: no drift" "$S" audit r1.yml $X
-  run 0 "a second apply" "$S" apply r1.yml --format json $X
+  run 0 "audit after apply: no drift" "$S" audit r1.yml --no-config --plugin-root "$ROOT"
+  run 0 "a second apply" "$S" apply r1.yml --format json --no-config --plugin-root "$ROOT"
   has '"change": "none"' "the second apply changes nothing"
 else
   skipped "plan / audit / apply on the local target (Sinter's local target needs Linux; run this script on Linux)"
@@ -170,12 +169,12 @@ fi
 run 0 "update to 0.2.0 with --keep-mutate" "$S" plugin update pkg/v2.tar.gz --keep-mutate --yes --catalog-sha256 "$C2" --plugin-root "$ROOT" --json
 has '"carried_mutate": []' "the changed operation's permission is not carried"
 has '~ op create_marker (definition changed)' "update shows the changed definition"
-run 2 "plan with 0.2.0 is refused until its operation is permitted" "$S" plan r2.yml $X
+run 2 "plan with 0.2.0 is refused until its operation is permitted" "$S" plan r2.yml --no-config --plugin-root "$ROOT"
 run 0 "permit create_marker for 0.2.0" "$S" plugin permit example_marker@0.2.0 --allow-mutate create_marker --yes --plugin-root "$ROOT"
 if [ "$linux" = 1 ]; then
-  run 0 "apply with 0.2.0" "$S" apply r2.yml $X
+  run 0 "apply with 0.2.0" "$S" apply r2.yml --no-config --plugin-root "$ROOT"
   [ -e "$TARGET/ready2" ] && ok "the 0.2.0 marker exists after apply" || bad "the 0.2.0 marker is missing"
-  run 0 "audit with 0.2.0: no drift" "$S" audit r2.yml $X
+  run 0 "audit with 0.2.0: no drift" "$S" audit r2.yml --no-config --plugin-root "$ROOT"
 else
   skipped "apply / audit with 0.2.0 (needs Linux)"
 fi
@@ -185,7 +184,7 @@ has "Result (first-party and stores): OK" "verify: the stores are OK"
 
 # --- revoke and remove ------------------------------------------------------------
 run 0 "revoke the publisher key" "$S" plugin publisher revoke example-dev --yes --plugin-root "$ROOT"
-run 2 "a recipe using a plugin signed by the revoked key is refused" "$S" validate r2.yml $X
+run 2 "a recipe using a plugin signed by the revoked key is refused" "$S" validate r2.yml --no-config --plugin-root "$ROOT"
 has "revoked" "the refusal says the key is revoked"
 run 0 "list after revoke" "$S" plugin list --plugin-root "$ROOT" --json
 has '"status": "revoked-key"' "list shows revoked-key"

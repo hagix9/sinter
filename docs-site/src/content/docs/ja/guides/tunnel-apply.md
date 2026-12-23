@@ -47,6 +47,8 @@ Sinter v1.17.0 は、次のフィールドと値を tunnel 経由で拒否しま
 - `dnf_repository` の type（`baseurl`、`mirrorlist`、`metalink`、`gpgkey` で
   パッケージマネージャを別のリポジトリと鍵に向けられ、そのパッケージが root で
   スクリプトを実行します）
+- `selinux_boolean` の type（v1.22.0 の開発ライン。boolean は SELinux の制限を
+  弱められ、承認の経路のためのレビューを受けていません）
 - 変数で組み立てた `path` で、変数を適用した後の値が常に拒否されるパス
   （`.ssh` ディレクトリなど）や、パスの allow-list の外になるもの。v1.17.0 は
   パスを `{{ … }}` を含む書かれたままの文字列で判定していたため、レシピの既定値
@@ -191,6 +193,15 @@ controller 1 台、ターゲット `web01`、承認者アカウント `owner`、
    リポジトリの定義は端末で `sinter apply` を使って行ってください。
    高リスクのツリーより上のディレクトリ（`/etc` そのものなど）も許可しない
    でください。ディレクトリの所有者は、その下にあるものを置き換えられます。
+   v1.22.0 から、管理者許可を宣言したリソース（`accept_risk:`。
+   [accept_risk](/ja/reference/recipe-format/#accept_riskv1220-から) を参照）は、
+   policy の設定にかかわらず tunnel 経由では拒否し、tunnel には
+   `--accept-risk` を渡す手段がありません。そのような変更は端末で
+   `sinter plan|apply --accept-risk …` を使って行ってください。v1.22.0 は
+   `/etc/crypto-policies`、`/etc/tuned`、`/etc/distro.repos.d`、`/var/lib/rpm`、
+   `/var/lib/dpkg`、`/proc`、`/sys`（その下のすべてを含む）も高リスクに分類し、
+   セグメントの中に `/` がある `sysctl` の名前は、`/` を `.` と読んだ場合も
+   拒否するカーネルパラメータと照らし合わせます。
 
 4. **署名鍵**を `/var/lib/sinter-apply/allowed_signers`（root、0644）に、
    principal ごとに 1 行で書きます。
@@ -360,6 +371,41 @@ runner の `known_hosts` にその鍵だけがある場合、2 つのストア�
 runner の起動にはこのディレクトリ（所有者 `sinter-runner`、モード 0700。
 `sinter runner init` が作成）が必要です。
 
+:::caution[既知の制限: 1 台のマシンを 2 つの名前と異なるホスト鍵で登録した場合]
+ロックは、マシンではなく、固定したホスト鍵（`host_key_sha256`）に対するものです。固定した
+鍵が同じターゲットは、名前が違っても 1 つのロックを共有します。次の両方に当てはまると、
+Sinter には 2 つのターゲットが同じマシンだと分かりません。
+
+- そのマシンを異なる名前で書いている。たとえば、一方はホスト名、もう一方は IP アドレスや
+  別名。
+- それぞれに、そのマシンの異なるホスト鍵を固定している。たとえば、一方は ed25519 鍵、
+  もう一方は RSA 鍵や ECDSA 鍵。
+
+この場合は別々のロックになり、2 つのストアの runner が、そのマシンを同時に変更することが
+あります。1 つのストアの runner は承認を 1 つずつ順に処理するので、ストアが 1 つなら、この
+問題は起きません。runner も `sinter serve check --all` も、この状態を報告しません。異なる鍵を
+拒否するのは、ホスト名とポートが同じ場合だけです。
+
+避けるには:
+
+- 各マシンを、すべての `executor.toml` で同じ `host` で書きます。
+- 複数の名前が必要なら、すべてに同じホスト鍵を固定し（どこでも ed25519 鍵を使う）、runner の
+  `known_hosts` にもその鍵だけを入れます。
+
+確認するには、すべてのストアで固定している内容を一覧し、同じマシンかもしれない 2 つの名前の
+鍵を比べます。両方に同じ鍵が表示されれば、同じマシンです（またはホスト鍵ごと複製した
+マシンです）。`ssh-keyscan` は応答した相手を証明しません。出力はこの比較だけに使い、
+`known_hosts` には入れないでください。
+
+```sh
+sudo sh -c 'grep -HE "^ *(\[targets\.|host *=|port *=|host_key_sha256 *=)" /var/lib/sinter-apply*/executor.toml'
+ssh-keyscan -t ed25519 web01.example.com 192.0.2.10
+```
+
+ターミナルでの `sinter apply` は、ホストのロックをまったく取りません。runner が変更している
+可能性のあるホストに対しては実行しないでください。
+:::
+
 ## 実行が indeterminate になったら
 
 1. 同じ変更をむやみに依頼し直さないでください。
@@ -409,6 +455,8 @@ tunnel 経由で拒否するもの: `command` リソースと handler、`include
 `allow_skipped` を書いた `depends_on` の要素
 （`refused_until_approved_plan_binding`。依頼ツール、承認者、co-sign、runner で、接続の前）、
 plan に `when` のエラーがある依頼（plan の後、依頼を保存する前）も拒否します。
+v1.22.0 からは、unit が対象の `services` にない `service` handler も拒否します
+（`service` リソースと同じく完全一致）。
 この一覧はすべてではありません。基準は operate policy です。通常の CLI、ローカルの
 承認、MCP、tunnel の機能ごとの違いは [レシピの形式](/ja/reference/recipe-format/#v1180-の機能を使える場所) の
 「v1.18.0 の機能を使える場所」にまとめています。

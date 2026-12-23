@@ -33,11 +33,12 @@ handlers: []                     # optional
 ```
 
 Allowed top-level fields: `version`, `vars`, `include`, `resources`,
-`handlers`, `targets`, `backup`, `env`, `plugins` (v1.9.0+),
-`allow_writable_parents` (v1.16.0+) and `probes` (v1.18.0+). Anything else is
-a schema error (exit 2). `targets`, `env`, `plugins`, `allow_writable_parents`
-and `probes` are allowed only in the recipe that is run, not in an included
-file.
+`handlers`, `targets`, `backup`, `env`, `plugins` (v1.9.0+) and `probes`
+(v1.18.0+). Anything else is a schema error (exit 2). `targets`, `env`,
+`plugins` and `probes` are allowed only in the recipe that is run, not in an
+included file. The top-level `allow_writable_parents` (added in v1.16.0) was
+removed in v1.22.0 for the resource-level `accept_risk: [writable-parent]`;
+the old key is a load error naming the new form.
 
 ## Variables
 
@@ -226,12 +227,18 @@ unless a guard, a false `when` or an earlier failure stops it.
   `sinter-backup-restore`).
 - `plugins: [{ id, version }]`: enables Resource Plugins (see
   `sinter-plugin-development`).
-- `allow_writable_parents: [dir, ...]` (v1.16.0+): lets `file`, `template`
-  and `file_merge` publish or remove a whole file whose direct parent other
-  accounts can write to, as root only. At most 32 static paths; `validate`
-  warns for each; MCP refuses it. Metadata-only changes, `validate` commands,
-  directories, links and backups stay refused there. Use it only when the
-  recipe owner accepts what the CLI reference describes.
+- `accept_risk: [rule, ...]` on a resource (v1.22.0+, beside `with`): an
+  administrator allowance for one of the closed rules `package-trust`
+  (switching package signature or transport checks off in DNF, RPM or APT
+  configuration; `file`, `template`, `file_merge`, `ini_file`,
+  `dnf_repository`), `crypto-policy-weaker` (`crypto_policy`; replaces
+  `allow_weaker`) and `writable-parent` (publishing or removing a whole file
+  whose direct parent other accounts can write to, as root only; replaces the
+  top-level `allow_writable_parents`). A literal list only, copied to loop
+  items, not on handlers. It takes effect only when the run also passes
+  `sinter plan|apply --accept-risk <rule>`; plan lists every use, approvals
+  bind it, MCP and the tunnel refuse it. Never add it to make a refusal go
+  away: it is the recipe owner's explicit decision to take that risk.
 - `probes:` (v1.18.0+): closed, read-only observations, at most 64:
   `path` / `file` / `directory` / `symlink` (`path`; fields `kind`, `uid`,
   `gid`, `mode`, `size`, `mtime`, `empty`, `target`; `read: { max_bytes }`

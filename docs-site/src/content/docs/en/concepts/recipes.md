@@ -20,10 +20,13 @@ equivalent behavior.
 | `backup` | map | Paths copied on the target before apply changes anything (from v1.1.0). |
 | `env` | map | Default environment for `package` and `command` resources. |
 | `plugins` | list | [Resource Plugins](/en/reference/resource-plugins/) the recipe enables (from v1.9.0; top-level recipe only). |
-| `allow_writable_parents` | list | Directories other accounts can write to in which this recipe may publish whole files (top-level recipe only). |
 
 No other top-level fields are allowed. See the
-[Recipe Format](/en/reference/recipe-format/) for each field.
+[Recipe Format](/en/reference/recipe-format/) for each field. (The top-level
+`allow_writable_parents` of earlier versions was replaced in v1.22.0 by the
+resource-level [`accept_risk`](/en/reference/recipe-format/#accept_risk-v1220):
+a resource may declare an administrator allowance for one of a few safety
+rules, which takes effect only when the run also passes `--accept-risk`.)
 
 ## Variables
 

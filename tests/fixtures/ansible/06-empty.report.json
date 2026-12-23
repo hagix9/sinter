@@ -1,0 +1,66 @@
+{
+  "complete": true,
+  "items": [],
+  "next_steps": [
+    "sinter validate 06-empty.recipe.yaml",
+    "sinter plan <recipe> --host <test host> (add --sudo when the play used become); review every change",
+    "convert or rewrite every partial and unconverted item by hand before relying on the recipe",
+    "sinter apply, then sinter audit"
+  ],
+  "play_notes": [
+    {
+      "code": "hosts_not_converted",
+      "play": 1,
+      "text": "hosts was not converted to targets; run with --host or add targets for an inventory."
+    },
+    {
+      "code": "run_without_become",
+      "play": 1,
+      "text": "The play does not use become: Ansible ran the tasks as the connecting user. Run Sinter as that user without --sudo, or check the owner of files it creates."
+    }
+  ],
+  "recipe": "06-empty.recipe.yaml",
+  "recipe_sha256": "a17583ff510d25c24c489103f6d08f9ea215208c8e1eb2a10d0c754133cc4d85",
+  "schema": "sinter-ansible-convert-report/1",
+  "semantic_notes": [
+    {
+      "code": "candidate_only",
+      "text": "The recipe is a candidate. It was not applied and nothing was contacted. A converted task declares the same end state as the Ansible task; it is not proof that the playbook and the recipe behave the same on every host."
+    },
+    {
+      "code": "no_jinja2",
+      "text": "Jinja2 was never evaluated and no variable was resolved; any task that uses them is unconverted."
+    },
+    {
+      "code": "fail_fast",
+      "text": "Sinter stops at the first failed resource; Ansible's ignore_errors, rescue and per-host continuation are not reproduced."
+    },
+    {
+      "code": "no_variable_precedence",
+      "text": "Ansible's variable precedence, inventories, group_vars and host_vars were not read."
+    },
+    {
+      "code": "module_resolution",
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe and kernel_blacklist); a local library/ or collection override was not detected."
+    }
+  ],
+  "source": {
+    "file": "06-empty.yml",
+    "sha256": "978e93af3ce84e80ccb5292a2333b0ea5fcf564193b57ca455baf18829cf3745"
+  },
+  "summary": {
+    "converted": 0,
+    "items": 0,
+    "kinds": {
+      "block": 0,
+      "handler": 0,
+      "import_playbook": 0,
+      "include": 0,
+      "role": 0,
+      "task": 0
+    },
+    "partial": 0,
+    "unconverted": 0
+  },
+  "validation": "passed"
+}

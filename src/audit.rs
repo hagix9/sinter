@@ -200,6 +200,9 @@ pub struct AuditReport {
     /// The target's facts with their records (F4 §11.2). `None` only for
     /// reports built by hand.
     pub facts: Option<Box<crate::facts::Facts>>,
+    /// v1.22.0 P2D-F04: the target lacks a program that observing some
+    /// resources needs (at most one notice per missing program).
+    pub target_notices: Vec<crate::target_deps::TargetNotice>,
 }
 
 impl AuditReport {
@@ -207,6 +210,9 @@ impl AuditReport {
     /// Sensitive resources never print raw values.
     pub fn render_text(&self) -> String {
         let mut out = String::from("== Sinter AUDIT ==\n");
+        for n in &self.target_notices {
+            out.push_str(&format!("note: {}\n", n.text()));
+        }
         for r in &self.resources {
             out.push_str(&r.render_line());
             out.push('\n');
@@ -362,10 +368,13 @@ fn run_audit_in_budget(mut engine: Engine) -> Result<AuditReport> {
         let r = engine.fs.take_nss_mismatches().iter().fold(r, |r, m| {
             append_note(r, Some(crate::engine::nss_mismatch_note(&res, m)))
         });
-        let note = engine
-            .fs
-            .take_writable_used()
-            .map(|d| writable_audit_note(&d, engine.model.writable_parents.contains(&d)));
+        let note = engine.fs.take_writable_used().map(|d| {
+            writable_audit_note(
+                &d,
+                res.accept_risk
+                    .contains(&crate::allowance::RiskRule::WritableParent),
+            )
+        });
         let r = append_note(r, note);
         // plugin-platform §6.1.1: the result names its plugin resource.
         let r = append_note(r, res.plugin_origin.as_ref().map(|o| o.provenance_note()));
@@ -384,6 +393,7 @@ fn run_audit_in_budget(mut engine: Engine) -> Result<AuditReport> {
     let summary = AuditSummary::from_results(&results);
     let commands = engine.fs.log();
     Ok(AuditReport {
+        target_notices: engine.audit_target_notices(),
         resources: results,
         summary,
         commands,
@@ -502,6 +512,7 @@ fn audit_resource(engine: &mut Engine, res: &FrozenResource) -> AuditResourceRes
         "sysctl" => audit_sysctl(engine, res, item.as_ref(), sensitive),
         "hostname" => audit_hostname(engine, res, item.as_ref(), sensitive),
         "timezone" => audit_timezone(engine, res, item.as_ref(), sensitive),
+        "selinux_boolean" => audit_selinux_boolean(engine, res, item.as_ref(), sensitive),
         "locale" => audit_locale(engine, res, item.as_ref(), sensitive),
         "kernel_module" => audit_kernel_module(engine, res, item.as_ref(), sensitive),
         "tuned" => audit_tuned(engine, res, item.as_ref(), sensitive),
@@ -1410,6 +1421,11 @@ fn audit_service(
         Ok(b) => b,
         Err(r) => return *r,
     };
+    // v1.22.0 P2A-05: audited only when declared.
+    let want_masked = match obs_or_error(res, sensitive, ev_bool(&vals, "masked")) {
+        Ok(b) => b,
+        Err(r) => return *r,
+    };
     if let Some(state) = &want_state {
         if state != "running" && state != "stopped" {
             let mut r = AuditResourceResult::base(res, AuditResourceStatus::Error, sensitive);
@@ -1455,6 +1471,14 @@ fn audit_service(
             "running".to_string(),
             true,
         ));
+        if want_masked == Some(false) {
+            r.details.push(AuditDriftDetail::new(
+                "masked",
+                "true".to_string(),
+                "false".to_string(),
+                sensitive,
+            ));
+        }
         r.reason = Some("service is masked and cannot be running".to_string());
         return r;
     }
@@ -1496,6 +1520,23 @@ fn audit_service(
             details.push(AuditDriftDetail::new(
                 "enabled",
                 obs.unit_file_state.clone(),
+                want.to_string(),
+                sensitive,
+            ));
+        }
+    }
+    // v1.22.0 P2A-05: only the persistent mask counts as masked; a
+    // runtime-only mask is drift either way (plan refuses it).
+    if let Some(want) = want_masked {
+        let is = obs.unit_file_state == "masked";
+        if is != want || obs.unit_file_state == "masked-runtime" {
+            details.push(AuditDriftDetail::new(
+                "masked",
+                if obs.unit_file_state == "masked-runtime" {
+                    "masked-runtime".to_string()
+                } else {
+                    is.to_string()
+                },
                 want.to_string(),
                 sensitive,
             ));
@@ -1718,6 +1759,36 @@ fn audit_hostname(
         });
     }
     r
+}
+
+/// Audit a `selinux_boolean`: the running value (dimension `runtime`) and,
+/// with `persist`, the local persistent customization (dimension
+/// `persistent`). A host without SELinux or with SELinux disabled, an
+/// unknown boolean and every observation failure are errors, never drift.
+fn audit_selinux_boolean(
+    engine: &mut Engine,
+    res: &FrozenResource,
+    item: Option<&EvalVal>,
+    sensitive: bool,
+) -> AuditResourceResult {
+    let drift = match obs_or_error(
+        res,
+        sensitive,
+        engine.selinux_boolean_audit(res, item, sensitive),
+    ) {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let details = drift
+        .into_iter()
+        .map(|(dim, o, d)| AuditDriftDetail::new(&dim, o, d, sensitive))
+        .collect();
+    finish_drift(
+        res,
+        sensitive,
+        details,
+        "the SELinux boolean matches (runtime, and the local persistent setting when persist is true; the policy default is not read)",
+    )
 }
 
 /// Audit a `timezone`: the zone `/etc/localtime` names against the declared
@@ -2230,19 +2301,22 @@ fn audit_manager_facet(
 }
 
 /// DESIGN §63.3: the note of an audit result whose path is in a directory
-/// other accounts can write to.
-fn writable_audit_note(dir: &str, listed: bool) -> String {
-    if listed {
+/// other accounts can write to. `declared`: the resource declares
+/// `accept_risk: [writable-parent]` (v1.22.0; audit has no run flag).
+fn writable_audit_note(dir: &str, declared: bool) -> String {
+    if declared {
         format!(
-            "parent {} is writable by other accounts: observed without following links; \
-             allowed by allow_writable_parents for publishing",
+            "parent {} is writable by other accounts: observed without following links; the \
+             resource declares accept_risk writable-parent, so plan and apply publish there \
+             when run with --accept-risk writable-parent",
             dir
         )
     } else {
         format!(
-            "parent {d} is writable by other accounts: observed without following links; Sinter \
-             refuses to change this path unless allow_writable_parents lists {d}",
-            d = dir
+            "parent {} is writable by other accounts: observed without following links; Sinter \
+             refuses to change this path unless the resource declares accept_risk: \
+             [writable-parent] and the run enables it with --accept-risk writable-parent",
+            dir
         )
     }
 }

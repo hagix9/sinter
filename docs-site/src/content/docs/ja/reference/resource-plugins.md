@@ -64,7 +64,8 @@ firewalld 0.2.0 を、v1.15.0 より前のリリースは firewalld 0.3.0 を拒
 - Sinter を root で実行する場合（`sudo` 経由など）は、`HOME` がどこを指していても、root 所有の
   プラグインファイルだけを受け付けます。
 - Linux では、他者に書き込みを許す POSIX ACL のエントリは ACL マスクによって拒否されます。
-  macOS では ACL を検出しません。
+  macOS でも、変更を許す ACL の項目があれば拒否されます（v1.19.0 から。
+  [ファイルと権限](/ja/guides/third-party-plugins/#b7-ファイルと権限)を参照）。
 - Unix 以外のコントローラーではプラグインを拒否します。
 
 ## プラグインをインストールする
@@ -218,9 +219,15 @@ handlers:
 *v1.19.0 から利用できます。*
 
 第三者プラグインはパッケージ（ディレクトリ、`.tar`、`.tar.gz`）で、manifest
-`sinter-plugin.toml`、専用の catalog と plugin（形式 1 のみ）、manifest の SSH 署名
+`sinter-plugin.toml`、専用の catalog と plugin（形式 1。v1.22.0 からは
+[外部 HTTPS API 用の形式 2](/ja/guides/api-plugins/) も。形式 2 は検査だけで、実行できません）、manifest の SSH 署名
 （`sinter-plugin.toml.sig`、namespace `sinter-plugin@v1`）を含みます。Sinter はダウンロード
 しません。`github:` や URL は拒否されます。ファイルを自分で取得して渡してください。
+
+初めて書くときは [はじめてのプラグイン](/ja/guides/plugin-quickstart/) から始めてください。
+プラグインの書き方・署名・配布と、導入して使う方法は
+[第三者プラグインガイド](/ja/guides/third-party-plugins/)、ファイルの全項目は
+[プラグインファイルの形式](/ja/reference/plugin-format/) にあります。
 
 > 有効な署名は、これらのファイルを誰が公開したかを示すだけです。安全であること、observe
 > 操作がホストを変更しないことは示しません。
@@ -272,7 +279,8 @@ sinter plugin list | verify [--dev-plugins]
 - `permit` と `unpermit` は、導入済みパッケージの mutate の許可だけを変えます。
 - `publisher revoke` は鍵を 1 回の書込で失効させます。その鍵が署名したプラグインは、次に
   プラグインを読み込む実行から拒否されます。すでに読み込んだ実行は、そのまま最後まで動きます。
-  記録は残るので、`list` と `verify` は `revoked-key` と表示します。`publisher rotate` は次の鍵を
+  記録は残るので、`list` と `verify` は `revoked-key` と表示します。失効した
+  鍵は、同じプラグインルートに二度と登録できません。`publisher rotate` は次の鍵を
   追加し、`--retire-old` で今の鍵を退役させます（その鍵が署名した導入済みパッケージは引き続き
   読み込まれ、新しい導入には使えません）。承認は新しい鍵に移りません。
 - `remove` はパッケージの記録とファイルを消します。tombstone が残り、同じ版を別の中身で

@@ -1720,10 +1720,7 @@ impl SshExecutor {
         let result: Result<()> = (|| {
             while !(stdout_eof && stderr_eof) {
                 if Instant::now() >= deadline {
-                    return Err(SinterError::indeterminate(format!(
-                        "remote command timed out after {}s after dispatch",
-                        req.timeout_secs
-                    )));
+                    return Err(timed_out_after_dispatch(req.timeout_secs));
                 }
                 // Defensive: keep the session timeout at most one short slice
                 // after dispatch. libssh2 consults it only for blocking waits,
@@ -1752,11 +1749,12 @@ impl SshExecutor {
                         }
                         Ok(_) => progressed = true,
                         Err(StreamErr::WouldBlock) => {}
-                        Err(StreamErr::Other(e)) => {
-                            return Err(SinterError::indeterminate(format!(
-                                "SSH stdout read failed after dispatch: {}",
-                                e
-                            )));
+                        Err(e) => {
+                            return Err(stream_failure_after_dispatch(
+                                e,
+                                "stdout",
+                                req.timeout_secs,
+                            ));
                         }
                     }
                 }
@@ -1779,11 +1777,12 @@ impl SshExecutor {
                         }
                         Ok(_) => progressed = true,
                         Err(StreamErr::WouldBlock) => {}
-                        Err(StreamErr::Other(e)) => {
-                            return Err(SinterError::indeterminate(format!(
-                                "SSH stderr read failed after dispatch: {}",
-                                e
-                            )))
+                        Err(e) => {
+                            return Err(stream_failure_after_dispatch(
+                                e,
+                                "stderr",
+                                req.timeout_secs,
+                            ))
                         }
                     }
                 }
@@ -1793,10 +1792,7 @@ impl SshExecutor {
                     match stdin_data {
                         Some(data) if stdin_off < data.len() => {
                             if Instant::now() >= deadline {
-                                return Err(SinterError::indeterminate(format!(
-                                    "SSH stdin write timed out after {}s",
-                                    req.timeout_secs
-                                )));
+                                return Err(timed_out_after_dispatch(req.timeout_secs));
                             }
                             match channel.write(&data[stdin_off..]) {
                                 Ok(0) => {
@@ -1809,10 +1805,7 @@ impl SshExecutor {
                                     progressed = true;
                                     if stdin_off >= data.len() {
                                         send_stdin_eof(&mut channel, deadline).map_err(|e| {
-                                            SinterError::indeterminate(format!(
-                                                "SSH stdin EOF failed after dispatch: {}",
-                                                e
-                                            ))
+                                            stdin_eof_failure_after_dispatch(e, req.timeout_secs)
                                         })?;
                                         stdin_eof_sent = true;
                                     }
@@ -1833,10 +1826,7 @@ impl SshExecutor {
                             // handled above): send EOF so commands like /bin/cat
                             // can terminate, matching local /dev/null semantics.
                             send_stdin_eof(&mut channel, deadline).map_err(|e| {
-                                SinterError::indeterminate(format!(
-                                    "SSH stdin EOF failed after dispatch: {}",
-                                    e
-                                ))
+                                stdin_eof_failure_after_dispatch(e, req.timeout_secs)
                             })?;
                             stdin_eof_sent = true;
                             progressed = true;
@@ -1848,10 +1838,7 @@ impl SshExecutor {
                     break;
                 }
                 if Instant::now() >= deadline {
-                    return Err(SinterError::indeterminate(format!(
-                        "remote command timed out after {}s after dispatch",
-                        req.timeout_secs
-                    )));
+                    return Err(timed_out_after_dispatch(req.timeout_secs));
                 }
                 if !progressed {
                     wait_readable_until(self.session.as_raw_fd(), deadline);
@@ -1898,17 +1885,16 @@ impl SshExecutor {
         }
         let (completion, _close_note) = if !close_confirmed {
             (
-                Completion::Indeterminate {
-                    started: true,
-                    reason: format!(
-                        "SSH channel close was not confirmed within {}s after dispatch",
-                        req.timeout_secs
-                    ),
-                },
+                close_unconfirmed(deadline, req.timeout_secs),
                 Some("close unconfirmed".to_string()),
             )
         } else {
-            let c = remote_completion_until(&mut channel, self.session.as_raw_fd(), deadline);
+            let c = remote_completion_until(
+                &mut channel,
+                self.session.as_raw_fd(),
+                deadline,
+                req.timeout_secs,
+            );
             (c, None)
         };
         // Restore a short residual timeout for Drop/teardown rather than an
@@ -1976,10 +1962,7 @@ impl SshExecutor {
         let result: Result<()> = (|| {
             while !(stdout_eof && stderr_eof) {
                 if Instant::now() >= deadline {
-                    return Err(SinterError::indeterminate(format!(
-                        "remote command timed out after {}s after dispatch",
-                        req.timeout_secs
-                    )));
+                    return Err(timed_out_after_dispatch(req.timeout_secs));
                 }
                 bound_session_timeout(&self.session, deadline);
                 let mut progressed = false;
@@ -1997,6 +1980,9 @@ impl SshExecutor {
                         }
                         Ok(_) => progressed = true,
                         Err(StreamErr::WouldBlock) => {}
+                        Err(StreamErr::Deadline) => {
+                            return Err(timed_out_after_dispatch(req.timeout_secs));
+                        }
                         Err(StreamErr::Other(_)) => {
                             return Err(SinterError::indeterminate(
                                 "SSH read failed after dispatch",
@@ -2017,6 +2003,9 @@ impl SshExecutor {
                             progressed = true;
                         }
                         Err(StreamErr::WouldBlock) => {}
+                        Err(StreamErr::Deadline) => {
+                            return Err(timed_out_after_dispatch(req.timeout_secs));
+                        }
                         Err(StreamErr::Other(_)) => {
                             return Err(SinterError::indeterminate(
                                 "SSH read failed after dispatch",
@@ -2025,8 +2014,12 @@ impl SshExecutor {
                     }
                 }
                 if !stdin_eof_sent {
-                    send_stdin_eof(&mut channel, deadline).map_err(|_| {
-                        SinterError::indeterminate("SSH stdin EOF failed after dispatch")
+                    send_stdin_eof(&mut channel, deadline).map_err(|e| {
+                        if e.kind() == std::io::ErrorKind::TimedOut {
+                            timed_out_after_dispatch(req.timeout_secs)
+                        } else {
+                            SinterError::indeterminate("SSH stdin EOF failed after dispatch")
+                        }
                     })?;
                     stdin_eof_sent = true;
                     progressed = true;
@@ -2070,15 +2063,14 @@ impl SshExecutor {
             }
         }
         let completion = if !close_confirmed {
-            Completion::Indeterminate {
-                started: true,
-                reason: format!(
-                    "SSH channel close was not confirmed within {}s after dispatch",
-                    req.timeout_secs
-                ),
-            }
+            close_unconfirmed(deadline, req.timeout_secs)
         } else {
-            remote_completion_until(&mut channel, self.session.as_raw_fd(), deadline)
+            remote_completion_until(
+                &mut channel,
+                self.session.as_raw_fd(),
+                deadline,
+                req.timeout_secs,
+            )
         };
         let residual = deadline
             .checked_duration_since(Instant::now())
@@ -2160,16 +2152,35 @@ fn connect_tcp_bounded(
     )))
 }
 
+/// The completion of a channel whose close was not confirmed: the one
+/// timeout message when the operation deadline has passed (N-1), else the
+/// close failure itself.
+fn close_unconfirmed(deadline: Instant, timeout_secs: u64) -> Completion {
+    let reason = if Instant::now() >= deadline {
+        timed_out_after_dispatch(timeout_secs).message
+    } else {
+        format!(
+            "SSH channel close was not confirmed within {}s after dispatch",
+            timeout_secs
+        )
+    };
+    Completion::Indeterminate {
+        started: true,
+        reason,
+    }
+}
+
 fn remote_completion_until(
     channel: &mut ssh2::Channel,
     fd: std::os::raw::c_int,
     deadline: Instant,
+    timeout_secs: u64,
 ) -> Completion {
     loop {
         if Instant::now() >= deadline {
             return Completion::Indeterminate {
                 started: true,
-                reason: "SSH exit-status collection deadline exceeded".to_string(),
+                reason: timed_out_after_dispatch(timeout_secs).message,
             };
         }
         match channel.exit_signal() {
@@ -2414,7 +2425,46 @@ fn detect_uid(session: &ssh2::Session, setup_deadline: Instant) -> Result<u32> {
 
 enum StreamErr {
     WouldBlock,
+    /// The operation deadline passed before the read (reported by the
+    /// caller with [`timed_out_after_dispatch`], like every other check of
+    /// the same deadline).
+    Deadline,
     Other(String),
+}
+
+/// The one message of a remote command whose operation deadline passed after
+/// dispatch (v1.21.0 report 19 N-1). The deadline is checked in several
+/// places (top and bottom of the read loop, before each read, stdin write and
+/// EOF, channel close, exit status); whichever notices first reports this.
+fn timed_out_after_dispatch(timeout_secs: u64) -> SinterError {
+    SinterError::indeterminate(format!(
+        "remote command timed out after {}s after dispatch",
+        timeout_secs
+    ))
+}
+
+/// A stream read error after dispatch, as `exec_ssh` reports it.
+fn stream_failure_after_dispatch(e: StreamErr, stream: &str, timeout_secs: u64) -> SinterError {
+    match e {
+        StreamErr::Deadline => timed_out_after_dispatch(timeout_secs),
+        StreamErr::Other(m) => {
+            SinterError::indeterminate(format!("SSH {} read failed after dispatch: {}", stream, m))
+        }
+        // Never an error: the caller handles it before coming here.
+        StreamErr::WouldBlock => {
+            SinterError::indeterminate(format!("SSH {} read would block after dispatch", stream))
+        }
+    }
+}
+
+/// A stdin EOF error after dispatch: the deadline gives the one timeout
+/// message, anything else keeps its own.
+fn stdin_eof_failure_after_dispatch(e: std::io::Error, timeout_secs: u64) -> SinterError {
+    if e.kind() == std::io::ErrorKind::TimedOut {
+        timed_out_after_dispatch(timeout_secs)
+    } else {
+        SinterError::indeterminate(format!("SSH stdin EOF failed after dispatch: {}", e))
+    }
 }
 
 fn drain_stream<R: Read>(
@@ -2432,7 +2482,7 @@ fn drain_stream<R: Read>(
         // A successful-progress read loop must still honor the operation
         // deadline; continuous output must not extend the bound.
         if Instant::now() >= deadline {
-            return Err(StreamErr::Other("SSH operation deadline exceeded".into()));
+            return Err(StreamErr::Deadline);
         }
         match r.read(&mut tmp) {
             Ok(0) => return Ok(total),
@@ -2481,7 +2531,7 @@ fn drain_secret<R: Read>(
     let mut stderr = stderr;
     loop {
         if Instant::now() >= deadline {
-            return Err(StreamErr::Other("SSH operation deadline exceeded".into()));
+            return Err(StreamErr::Deadline);
         }
         match r.read(&mut tmp[..]) {
             Ok(0) => return Ok(total),
@@ -3463,6 +3513,11 @@ pub struct FakeTarget {
     pub home: String,
     /// Executables reported present by `test -x` capability probes.
     pub executables: std::collections::BTreeSet<String>,
+    /// Executables a successful dnf/apt-get install of a package puts in
+    /// place (package name -> paths). By default `attr` brings
+    /// `/usr/bin/getfattr`; a test clears it for a package whose program
+    /// stays missing.
+    pub package_executables: BTreeMap<String, Vec<String>>,
     /// Installed package set as reported by `rpm -q`/`dpkg-query`; mutated
     /// by `dnf`/`apt-get` install/remove operations.
     pub packages: std::collections::BTreeSet<String>,
@@ -3822,6 +3877,14 @@ pub struct DnfRepo {
 /// query ([`FakeTarget::with_fact_answers`]).
 pub const FAKE_BOOT_ID: &str = "00000000-0000-4000-8000-00000000b007";
 
+/// See [`FakeTarget::package_executables`].
+fn default_package_executables() -> BTreeMap<String, Vec<String>> {
+    BTreeMap::from([(
+        "attr".to_string(),
+        vec![crate::target_deps::GETFATTR.to_string()],
+    )])
+}
+
 impl FakeTarget {
     /// Answer the F1 fact queries with `answers` (test support; a query left
     /// out stays unmodeled and its facts unavailable).
@@ -3858,6 +3921,7 @@ impl FakeTarget {
             uid: 1000,
             gid: 1000,
             home: FAKE_HOME.to_string(),
+            package_executables: default_package_executables(),
             executables: [
                 "/usr/bin/dnf",
                 "/usr/bin/rpm",
@@ -3937,6 +4001,7 @@ impl FakeTarget {
             uid: 1000,
             gid: 1000,
             home: FAKE_HOME.to_string(),
+            package_executables: default_package_executables(),
             executables: [
                 "/usr/bin/dnf",
                 "/usr/bin/rpm",
@@ -4014,6 +4079,7 @@ impl FakeTarget {
             uid: 1000,
             gid: 1000,
             home: FAKE_HOME.to_string(),
+            package_executables: default_package_executables(),
             executables: ["/usr/bin/apt-get", "/usr/bin/dpkg-query", "/usr/bin/systemctl"]
                 .iter()
                 .map(|s| s.to_string())
@@ -4083,6 +4149,7 @@ impl FakeTarget {
             uid: 1000,
             gid: 1000,
             home: FAKE_HOME.to_string(),
+            package_executables: default_package_executables(),
             executables: ["/usr/bin/apt-get", "/usr/bin/dpkg-query", "/usr/bin/systemctl"]
                 .iter()
                 .map(|s| s.to_string())
@@ -4149,6 +4216,7 @@ impl FakeTarget {
             uid: 1000,
             gid: 1000,
             home: FAKE_HOME.to_string(),
+            package_executables: default_package_executables(),
             executables: std::collections::BTreeSet::new(),
             packages: std::collections::BTreeSet::new(),
             services: BTreeMap::new(),
@@ -4960,6 +5028,23 @@ impl FakeExecutor {
                     &req.args,
                 )
             }
+            "getsebool"
+                if req.program == crate::selinux_boolean::GETSEBOOL
+                    && self.target.executables.contains(&req.program) =>
+            {
+                crate::fake_osbase::getsebool(&self.target.el, &req.args)
+            }
+            "setsebool"
+                if req.program == crate::selinux_boolean::SETSEBOOL
+                    && self.target.executables.contains(&req.program) =>
+            {
+                crate::fake_osbase::setsebool(
+                    &self.target.el,
+                    self.target.fs.as_mut(),
+                    self.sudo || self.target.uid == 0,
+                    &req.args,
+                )
+            }
             "timedatectl"
                 if req.program == crate::timezone::TOOL
                     && self.target.executables.contains(&req.program) =>
@@ -5393,23 +5478,14 @@ impl FakeExecutor {
         }
         // The fixed observation queryformat contract: exit 0 with one
         // terminated `NAME|EPOCH|VERSION|RELEASE|ARCH` record per installed
-        // instance (versions and duplicates come from `pkgdb`); otherwise
-        // reference rpm 4.16 prints the absent marker to stdout (not stderr)
-        // and exits 1.
+        // instance the operand names (versions and duplicates come from
+        // `pkgdb`; a `NAME.ARCH` operand names the instances of that
+        // architecture); otherwise reference rpm 4.16 prints the absent
+        // marker to stdout (not stderr) and exits 1.
         let name = args.last().cloned().unwrap_or_default();
-        if self.target.packages.contains(&name) {
-            Self::exited(
-                0,
-                self.target.pkgdb.rpm_observation_text(&name),
-                String::new(),
-            )
-        } else {
-            Self::exited(
-                1,
-                format!("package {} is not installed\n", name),
-                String::new(),
-            )
-        }
+        self.target
+            .pkgdb
+            .rpm_observation(&self.target.packages, &name)
     }
 
     fn run_dpkg_query(&mut self, args: &[String]) -> Output {
@@ -5727,6 +5803,11 @@ impl FakeExecutor {
                 .first()
                 .map(|r| r.id.clone())
                 .unwrap_or_else(|| "baseos".to_string());
+            // dnf's arch-qualified operand `NAME.ARCH` resolves to the
+            // package NAME of that architecture: the row names the package
+            // and its architecture separately, as dnf prints it.
+            let (row_name, row_arch) =
+                crate::fakepkg::fake_dnf_split(&name).unwrap_or((name.as_str(), "x86_64"));
             let table = format!(
                 "Last metadata expiration check: 0:30:00 ago on Wed Sep 16 10:28:01 2026.\n\
                  Dependencies resolved.\n\
@@ -5734,13 +5815,14 @@ impl FakeExecutor {
                  Package                Architecture     Version                 Repository        Size\n\
                  ================================================================================\n\
                  Installing:\n \
-                 {n:<15}x86_64           1.0-1.el9             {r:<16} 1 k\n\n\
+                 {n:<15}{a:<17}1.0-1.el9             {r:<16} 1 k\n\n\
                  Transaction Summary\n\
                  ================================================================================\n\
                  Install  1 Package\n\n\
                  Total download size: 1 k\n\
                  Installed size: 2 k\n",
-                n = name,
+                n = row_name,
+                a = row_arch,
                 r = repoid
             );
             return Self::exited(1, table, "Operation aborted.\n".to_string());
@@ -5826,7 +5908,30 @@ impl FakeExecutor {
             stdout.push_str(&format!("pmstatus:{name}:100.0000:Removing {name}\n"));
         }
         if install {
-            self.target.packages.insert(name);
+            let base = if prog == "dnf" {
+                crate::platform::split_rpm_arch(&name).0
+            } else {
+                name.as_str()
+            };
+            if let Some(paths) = self.target.package_executables.get(base) {
+                self.target.executables.extend(paths.iter().cloned());
+            }
+            if prog == "dnf" {
+                // `NAME.ARCH` installs that architecture beside the others.
+                self.target
+                    .pkgdb
+                    .dnf_install_operand(&mut self.target.packages, &name);
+            } else {
+                self.target.packages.insert(name);
+            }
+            self.target
+                .pkgdb
+                .apply_install_side_effects(&mut self.target.packages);
+        } else if prog == "dnf" {
+            // `NAME.ARCH` removes only that architecture's instances.
+            self.target
+                .pkgdb
+                .dnf_remove_operand(&mut self.target.packages, &name);
         } else {
             self.target.packages.remove(&name);
         }
@@ -6214,6 +6319,53 @@ impl FakeExecutor {
                 }
             }
             "disable" => entry.2 = "disabled".to_string(),
+            // v1.22.0 P2A-05: the persistent mask, a link to /dev/null in
+            // /etc/systemd/system. Like systemd, mask refuses to replace any
+            // other entry there and unmask removes only the mask link.
+            "mask" => {
+                let path = crate::model::mask_link_path(&name);
+                if let Some(fs) = self.target.fs.as_mut() {
+                    match fs.nodes.get(&path).map(|n| n.kind.clone()) {
+                        None => fs.put_symlink(&path, "/dev/null", 0, 0),
+                        Some(crate::fakesys::FakeKind::Symlink(t)) if t == "/dev/null" => {}
+                        Some(_) => {
+                            return Self::exited(
+                                1,
+                                String::new(),
+                                format!("Failed to mask unit: File {} already exists.\n", path),
+                            )
+                        }
+                    }
+                }
+                if entry.2 != "masked" {
+                    self.target
+                        .manager
+                        .masked_from
+                        .insert(name.clone(), entry.2.clone());
+                }
+                entry.0 = "masked".to_string();
+                entry.2 = "masked".to_string();
+            }
+            "unmask" => {
+                let path = crate::model::mask_link_path(&name);
+                if let Some(fs) = self.target.fs.as_mut() {
+                    if matches!(
+                        fs.nodes.get(&path).map(|n| &n.kind),
+                        Some(crate::fakesys::FakeKind::Symlink(t)) if t == "/dev/null"
+                    ) {
+                        fs.nodes.remove(&path);
+                    }
+                }
+                if entry.2 == "masked" {
+                    entry.0 = "loaded".to_string();
+                    entry.2 = self
+                        .target
+                        .manager
+                        .masked_from
+                        .remove(&name)
+                        .unwrap_or_else(|| "disabled".to_string());
+                }
+            }
             "reload" => {}
             _ => {
                 return Self::exited(
@@ -6223,7 +6375,9 @@ impl FakeExecutor {
                 )
             }
         }
-        if matches!(verb, "enable" | "disable") && self.target.manager.implicit_reload_on_enable {
+        if matches!(verb, "enable" | "disable" | "mask" | "unmask")
+            && self.target.manager.implicit_reload_on_enable
+        {
             // Native implicit daemon-reload after the unit-file link change.
             self.target.manager.implicit_reload_count += 1;
             self.target.manager.sync(&mut self.target.services);
@@ -8038,5 +8192,92 @@ mod send_without_delay_tests {
                 .unwrap_or_else(|e| panic!("{host}: {}", e.message));
             assert!(tcp.nodelay().unwrap(), "{host}");
         }
+    }
+}
+
+#[cfg(test)]
+mod g_deadline_message_tests {
+    use super::*;
+
+    const ONE: &str = "remote command timed out after 3s after dispatch";
+
+    /// v1.21.0 report 19 N-1: one operation deadline yields one message.
+    /// The read loop of `exec_ssh` checks the deadline at its top and
+    /// `drain_stream` checks it again before each read; whichever notices
+    /// first gives the same text (before: "SSH stdout read failed after
+    /// dispatch: SSH operation deadline exceeded").
+    #[test]
+    fn g6_stream_deadline_gives_the_loop_timeout_message() {
+        let past = Instant::now() - Duration::from_millis(1);
+        for kind in [StreamKind::Stdout, StreamKind::Stderr] {
+            let mut r: &[u8] = b"data";
+            let mut sink = Vec::new();
+            let mut trunc = false;
+            let e = drain_stream(&mut r, &mut sink, &mut trunc, 1024, past, None, kind)
+                .expect_err("deadline");
+            assert!(matches!(e, StreamErr::Deadline));
+            let msg = stream_failure_after_dispatch(e, "stdout", 3);
+            assert_eq!(msg.message, ONE);
+            assert_eq!(msg.kind, crate::error::ErrorKind::Indeterminate);
+            assert!(sink.is_empty(), "nothing is read after the deadline");
+        }
+        // The loop's own check gives the very same error.
+        let loop_err = timed_out_after_dispatch(3);
+        assert_eq!(loop_err.message, ONE);
+        assert_eq!(loop_err.kind, crate::error::ErrorKind::Indeterminate);
+    }
+
+    /// The secret read path checks the same deadline the same way.
+    #[test]
+    fn g6_secret_stream_deadline_is_a_deadline() {
+        let past = Instant::now() - Duration::from_millis(1);
+        let mut r: &[u8] = b"secret";
+        let mut overflow = false;
+        let mut err = zeroize::Zeroizing::new(Vec::with_capacity(16));
+        let e =
+            drain_secret(&mut r, None, Some(&mut err), &mut overflow, past).expect_err("deadline");
+        assert!(matches!(e, StreamErr::Deadline));
+        assert!(err.is_empty());
+    }
+
+    /// A stdin EOF that hits the deadline gives the one message; any other
+    /// EOF failure keeps its own text, and a read failure that is not the
+    /// deadline keeps its own text too (no failure is hidden as a timeout).
+    #[test]
+    fn g6_other_failures_keep_their_own_message() {
+        let t = std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "SSH stdin EOF deadline exceeded",
+        );
+        assert_eq!(stdin_eof_failure_after_dispatch(t, 3).message, ONE);
+        let o = std::io::Error::other("SSH stdin EOF failed: broken");
+        let m = stdin_eof_failure_after_dispatch(o, 3);
+        assert_eq!(
+            m.message,
+            "SSH stdin EOF failed after dispatch: SSH stdin EOF failed: broken"
+        );
+        assert_eq!(m.kind, crate::error::ErrorKind::Indeterminate);
+        let r = stream_failure_after_dispatch(StreamErr::Other("reset".into()), "stderr", 3);
+        assert_eq!(r.message, "SSH stderr read failed after dispatch: reset");
+    }
+
+    /// A channel close not confirmed by the deadline is the same timeout;
+    /// one that failed earlier keeps the close message.
+    #[test]
+    fn g6_unconfirmed_close_at_the_deadline_is_the_same_timeout() {
+        let reason = |c: Completion| match c {
+            Completion::Indeterminate { started, reason } => {
+                assert!(started);
+                reason
+            }
+            other => panic!("{:?}", other),
+        };
+        let past = Instant::now() - Duration::from_millis(1);
+        assert_eq!(reason(close_unconfirmed(past, 3)), ONE);
+        let later = Instant::now() + Duration::from_secs(60);
+        assert_eq!(
+            reason(close_unconfirmed(later, 3)),
+            "SSH channel close was not confirmed within 3s after dispatch"
+        );
     }
 }

@@ -23,7 +23,8 @@
 
 Sinter を変更せずに、だれでもプラグインを書き、署名し、配布できます。パッケージは
 ディレクトリ、`.tar`、`.tar.gz` のどれかで、マニフェスト（`sinter-plugin.toml`）、
-カタログとプラグインのファイル各 1 つ（形式 1 だけ）、SSH 署名
+カタログとプラグインのファイル各 1 つ（ファイル形式 1。外部 HTTPS API 用の
+パッケージは下を参照）、SSH 署名
 （`ssh-keygen -Y sign -n sinter-plugin@v1`、Ed25519 か ECDSA）を含みます。
 
 ```sh
@@ -39,7 +40,16 @@ sinter plugin permit ID@VERSION --allow-mutate OP                # 変更操作�
 使えません。有効な署名が示すのは公開者で、安全であることではありません。`--unsigned` と
 `--dev-plugins` は使い捨てのターゲットでの開発用で、OS の sandbox ではありません。MCP と
 tunnel はプラグインを提供しません。作者向けの手引きとサンプルは Sinter のリポジトリの
-`docs/design/v1.19.0/third-party-plugin-guide.ja.md` と `examples/third-party-plugin/` です。
+`docs/design/v1.19.0/third-party-plugin-guide.ja.md` と `examples/third-party-plugin/`、
+写して書き換える出発点は `examples/plugin-starter/` です（`rename.sh` で id や版を変え、
+`check.sh` でサーバーなしに確かめ、`package.sh` でパッケージ化と署名をします）。
+
+外部 HTTPS API（v1.22.0+）: `compat.plugin_format = 2` と `transport = "https"` の
+パッケージは、Web の API への要求を記述します。Sinter は検査、表示、導入、検証を行い
+ますが、**操作は 1 つも実行できません**。それを使うレシピは拒否され、何も送信されず、
+認証情報も読まれません。サービスを管理する手段として説明してはいけません。`read` は
+作者の宣言で、証明ではありません。`aws` と `cloudflare` は予約された id です。見本は
+`examples/plugin-starter-api/` です。
 
 ## 層
 
@@ -68,7 +78,7 @@ tunnel はプラグインを提供しません。作者向けの手引きとサ�
   （`observe`、`mutate`、v1.18.0 から `validator`）、`program`、`argv`、
   `timeout_secs`、`slots`、`exit`（コード -> 状態）、observe のみ `stdout_map`。
 - プラグイン（ファイル形式 1）: `id`、`version`、`catalog = { id, version }`、`[[type]]` に
-  `name`、`fields`（`ident`、`port_spec`、`port_single`、`enum`）、`precheck`、
+  `name`、`fields`（`ident`、`port_spec`、`port_single`、`enum`、`ifname`、`cidr`、`ifaddr`）、`precheck`、
   任意の `deny`、`[[type.facet]]` に `name`、`observe`、`want`、`ensure`。
   プラグインファイルにはプログラム、argv、環境変数、作業ディレクトリ、標準入力の
   キーがありません。ファイルにシークレットを含めてはいけません。
@@ -96,7 +106,7 @@ tunnel はプラグインを提供しません。作者向けの手引きとサ�
   対応。
 - リテラルが変更に見える observe 操作は拒否（補助的な lint であり、安全性の根拠
   ではない）。
-- `deny` 規則（タイプごとに最大 8）は拒否するだけです。例: `ssh` サービスや
+- `deny` 規則（タイプごとに最大 16）は拒否するだけです。例: `ssh` サービスや
   `22/tcp` の削除。あらゆる締め出しの経路を防ぐものではありません。
 - `observe` とされた操作がホスト上で読み取り専用であることを Sinter は証明でき
   ません。それはカタログのレビューと所有者の証明（attestation）に依存します。
@@ -193,7 +203,8 @@ Sinter には実装されていません:
   `config.directive`、`config.block`）。
 - 型付きの SQL チャネル。
 - 公開のプラグインレジストリ、プラグインのダウンロード、サードパーティのプラグインでの
-  ファイル形式 2、`sinter plugin test`。
+  nginx・apache と同じ種類のファイル形式 2（`config`、`expand`）、`sinter plugin test`。
+- 外部 HTTPS API のプラグインの操作の実行。
 - MCP や tunnel でのプラグインタイプの公開。
 
 これらを使えるものとして説明してはいけません。組み込みタイプにも firewalld、nginx、

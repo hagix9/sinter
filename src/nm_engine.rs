@@ -189,9 +189,12 @@ impl Engine {
                 active_on: None,
             });
         };
+        // The v1.22.0 settings are read only when declared, so every
+        // other profile is read in the measured form.
+        let extra = spec.extra_fields();
         let profile = self
-            .nm_query(&nm::profile_argv(&entry.uuid), sensitive)
-            .and_then(|t| nm::parse_profile(&t))
+            .nm_query(&nm::profile_argv_with(&entry.uuid, &extra), sensitive)
+            .and_then(|t| nm::parse_profile_with(&t, &extra))
             .map_err(|w| fail("profile", w))?;
         if profile.uuid != entry.uuid || profile.id != spec.name {
             return Err(SinterError::apply(withheld(

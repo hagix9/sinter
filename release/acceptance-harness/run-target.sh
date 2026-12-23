@@ -94,7 +94,7 @@ PREP_TMO=${SINTER_PREP_TIMEOUT:-1200}   # target-prep.sh may wait for a running 
 SCP_TMO=${SINTER_SCP_TIMEOUT:-240}
 SSH_WAIT_TRIES=${SINTER_SSH_WAIT_TRIES:-60}
 UP_TRIES=${SINTER_UPLOAD_TRIES:-5}
-POLL_TRIES=${SINTER_ACCEPT_POLL_TRIES:-280}   # about 89 min with POLL_INT 15 and a 4-5 s ssh poll; README "Time budget"
+POLL_TRIES=${SINTER_ACCEPT_POLL_TRIES:-480}   # about 152 min with POLL_INT 15 and a 4-5 s ssh poll; README "Time budget"
 POLL_INT=${SINTER_ACCEPT_POLL_INTERVAL:-15}
 
 RUN_DIR="$OUT/runs/$RUN_ID"
@@ -302,7 +302,7 @@ finalize() { # finalize <verdict> <acc_rc> [remote_sha] [remote_stat] <reason>
   do_cleanup
   if [ "$verdict" = PASS ] && [ "$CLEANUP_OK" != 1 ]; then verdict="CLEANUP_FAILED"; fi
   if [ "$FAULT" = result ]; then save_fail "injected result failure"; else atomic_write "$RESULT_FILE" "$verdict" || true; fi
-  case "$verdict" in PASS|FAIL|TIMEOUT|NO_RAW_LOG|STALE_RAW_LOG|RAW_SHA_MISMATCH|INCOMPLETE|ERROR|CLEANUP_FAILED) : ;; *) verdict="ERROR" ;; esac
+  case "$verdict" in PASS|FAIL|TIMEOUT|NO_RAW_LOG|STALE_RAW_LOG|RAW_SHA_MISMATCH|INCOMPLETE|ERROR|CLEANUP_FAILED|PRECONDITION_MISSING) : ;; *) verdict="ERROR" ;; esac
   write_meta "$verdict" "$acc_rc" "$rsha" "$rstat" || true
   if [ "$verdict" = PASS ] && [ "$SAVE_FAILED" = 0 ] && [ "$CLEANUP_OK" = 1 ] \
      && [ -s "$RUN_DIR/run.json" ] && [ -s "$RESULT_FILE" ]; then

@@ -105,6 +105,28 @@ directories such as `/tmp` and `/var/tmp` are trusted, and when running as root
 a path inside an unprivileged account's own directory is accepted. See
 [file § Trust boundary](/en/reference/resources/file/#trust-boundary).
 
+**`the target has no /usr/bin/getfattr`** / **`sinter: note: … has no /usr/bin/getfattr`**
+
+The target lacks the `attr` package. Sinter cannot inspect the access metadata
+(POSIX ACLs, SELinux labels, other extended attributes) of the path or its
+parent directories, so it refuses every resource that reads or writes a path
+there, before that resource changes anything. The path itself was not found
+unsafe. Install the package on the managed host (not on the controller):
+`sudo dnf install attr` (RHEL family) or `sudo apt install attr` (Ubuntu), then
+run again. Sinter never installs it on its own, but a `package` resource `attr`
+placed before those resources does, in the same run. Resources that need no path
+(`package`, `service`, `user` …) run normally. If the message ends with "the
+program is still missing" or "finds the 'attr' package installed", the package's
+files are damaged: reinstall it on the host.
+
+`--require-target-tools: … nothing was changed` (exit 3) is the same cause: that
+option stops an apply before its first change. An apply with `--approval` that
+stops for this reason has used its approval: install the package, then plan and
+approve again ([why](/en/reference/cli/#require-target-tools-v1220)).
+See [Platforms](/en/compatibility/platforms/#the-attr-package-is-a-target-requirement).
+Before v1.22.0 the same refusal read `cannot inspect access metadata of parent
+path /; refusing unsafe path; the target has no /usr/bin/getfattr …`.
+
 **`service unit ... was not found`**
 
 The unit doesn't exist on the target. Install its package first

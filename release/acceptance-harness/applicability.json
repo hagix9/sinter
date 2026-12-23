@@ -1,6 +1,6 @@
 {
   "schema": "sinter-acceptance-applicability/1",
-  "note": "DESIGN §47.3, docs/design/v1.15.0-release-and-acceptance.md §2 (Owner decision D-8), docs/design/v1.16.0-release-and-acceptance.md §2 (the C entries of its table). A check may be reported NOT_APPLICABLE only for a listed (check, reason, target) and only when the target's log proves the reason with the fixed observation line. NOT_APPLICABLE is never counted as passed. v1.17.0 (acceptance-model.md §6): v117-kernel-core-multiversion is NOT_APPLICABLE on the Debian family (NOT_DNF_HOST) and on an EL host with fewer than two kernel-core versions (KERNEL_SINGLE_VERSION); the harness never installs a kernel.",
+  "note": "DESIGN §47.3, docs/design/v1.15.0-release-and-acceptance.md §2 (Owner decision D-8), docs/design/v1.16.0-release-and-acceptance.md §2 (the C entries of its table). A check may be reported NOT_APPLICABLE only for a listed (check, reason, target) and only when the target's log proves the reason with the fixed observation line. NOT_APPLICABLE is never counted as passed. v1.17.0 (acceptance-model.md §6): v117-kernel-core-multiversion is NOT_APPLICABLE on the Debian family (NOT_DNF_HOST) and on an EL host with fewer than two kernel-core versions (KERNEL_SINGLE_VERSION); the harness never installs a kernel. v1.22.0 (docs/design/v1.22.0/v1-acceptance-plan.md §4.4): v122-dnf-arch-qualified, v122-dnf-arch-qualified-remove and v122-dnf-arch-qualified-unavailable are NOT_APPLICABLE on the Debian family (NOT_DNF_HOST); the first two also on an EL host whose enabled repositories offer no zlib.i686, or whose dnf dry run of installing it would change installed packages (MULTILIB_NOT_INSTALLABLE); the harness never adds a repository or upgrades a package. v1.22.0 groups W, T and side effects (v1-acceptance-plan.md §4.1, §4.3): the DNF checks are NOT_APPLICABLE on the Debian family (NOT_DNF_HOST) and the APT checks on the EL targets (NOT_APT_HOST); v122-pkg-side-effect-mismatch needs a removal that plan predicted, and plan resolves nothing on DNF. The lock and target-dependency checks have no entry: they apply everywhere.",
   "entries": [
     {
       "check": "nm-profile-crud",
@@ -73,6 +73,150 @@
       "reason": "KERNEL_SINGLE_VERSION",
       "targets": ["rocky9", "rocky10", "rhel9", "rhel10", "alma9", "alma10"],
       "proof": "== observe v117-kernel-core family=redhat versions=<0|1>"
+    },
+    {
+      "check": "v122-dnf-arch-qualified",
+      "reason": "NOT_DNF_HOST",
+      "targets": ["ubuntu2404", "ubuntu2604"],
+      "proof": "== observe v116-os family=debian major=<n> dnf=absent"
+    },
+    {
+      "check": "v122-dnf-arch-qualified-remove",
+      "reason": "NOT_DNF_HOST",
+      "targets": ["ubuntu2404", "ubuntu2604"],
+      "proof": "== observe v116-os family=debian major=<n> dnf=absent"
+    },
+    {
+      "check": "v122-dnf-arch-qualified-unavailable",
+      "reason": "NOT_DNF_HOST",
+      "targets": ["ubuntu2404", "ubuntu2604"],
+      "proof": "== observe v116-os family=debian major=<n> dnf=absent"
+    },
+    {
+      "check": "v122-dnf-arch-qualified",
+      "reason": "MULTILIB_NOT_INSTALLABLE",
+      "targets": ["rocky9", "rocky10", "rhel9", "rhel10", "alma9", "alma10"],
+      "proof": "== observe v122-dnf-multiarch family=redhat probe=zlib.i686 installed=no transaction=<none|other> source=<cache|refresh>"
+    },
+    {
+      "check": "v122-dnf-arch-qualified-remove",
+      "reason": "MULTILIB_NOT_INSTALLABLE",
+      "targets": ["rocky9", "rocky10", "rhel9", "rhel10", "alma9", "alma10"],
+      "proof": "== observe v122-dnf-multiarch family=redhat probe=zlib.i686 installed=no transaction=<none|other> source=<cache|refresh>"
+    },
+    {
+      "check": "v122-weak-deps-dnf",
+      "reason": "NOT_DNF_HOST",
+      "targets": ["ubuntu2404", "ubuntu2604"],
+      "proof": "== observe v116-os family=debian major=<n> dnf=absent"
+    },
+    {
+      "check": "v122-weak-deps-approval-bound",
+      "reason": "NOT_DNF_HOST",
+      "targets": ["ubuntu2404", "ubuntu2604"],
+      "proof": "== observe v116-os family=debian major=<n> dnf=absent"
+    },
+    {
+      "check": "v122-package-trust-ordinary",
+      "reason": "NOT_DNF_HOST",
+      "targets": ["ubuntu2404", "ubuntu2604"],
+      "proof": "== observe v116-os family=debian major=<n> dnf=absent"
+    },
+    {
+      "check": "v122-package-trust-refused",
+      "reason": "NOT_DNF_HOST",
+      "targets": ["ubuntu2404", "ubuntu2604"],
+      "proof": "== observe v116-os family=debian major=<n> dnf=absent"
+    },
+    {
+      "check": "v122-package-trust-allowed",
+      "reason": "NOT_DNF_HOST",
+      "targets": ["ubuntu2404", "ubuntu2604"],
+      "proof": "== observe v116-os family=debian major=<n> dnf=absent"
+    },
+    {
+      "check": "v122-package-trust-rpm-macro",
+      "reason": "NOT_DNF_HOST",
+      "targets": ["ubuntu2404", "ubuntu2604"],
+      "proof": "== observe v116-os family=debian major=<n> dnf=absent"
+    },
+    {
+      "check": "v122-package-trust-unsigned-install",
+      "reason": "NOT_DNF_HOST",
+      "targets": ["ubuntu2404", "ubuntu2604"],
+      "proof": "== observe v116-os family=debian major=<n> dnf=absent"
+    },
+    {
+      "check": "v122-pkg-side-effect-dnf-apply",
+      "reason": "NOT_DNF_HOST",
+      "targets": ["ubuntu2404", "ubuntu2604"],
+      "proof": "== observe v116-os family=debian major=<n> dnf=absent"
+    },
+    {
+      "check": "v122-recommends-apt",
+      "reason": "NOT_APT_HOST",
+      "targets": ["rocky9", "rocky10", "rhel9", "rhel10", "alma9", "alma10"],
+      "proof": "== observe v116-os family=redhat major=<n> dnf=<file|link:path>"
+    },
+    {
+      "check": "v122-package-trust-apt",
+      "reason": "NOT_APT_HOST",
+      "targets": ["rocky9", "rocky10", "rhel9", "rhel10", "alma9", "alma10"],
+      "proof": "== observe v116-os family=redhat major=<n> dnf=<file|link:path>"
+    },
+    {
+      "check": "v122-pkg-side-effect-apt-plan",
+      "reason": "NOT_APT_HOST",
+      "targets": ["rocky9", "rocky10", "rhel9", "rhel10", "alma9", "alma10"],
+      "proof": "== observe v116-os family=redhat major=<n> dnf=<file|link:path>"
+    },
+    {
+      "check": "v122-pkg-side-effect-apt-apply",
+      "reason": "NOT_APT_HOST",
+      "targets": ["rocky9", "rocky10", "rhel9", "rhel10", "alma9", "alma10"],
+      "proof": "== observe v116-os family=redhat major=<n> dnf=<file|link:path>"
+    },
+    {
+      "check": "v122-pkg-side-effect-mismatch",
+      "reason": "NOT_APT_HOST",
+      "targets": ["rocky9", "rocky10", "rhel9", "rhel10", "alma9", "alma10"],
+      "proof": "== observe v116-os family=redhat major=<n> dnf=<file|link:path>"
+    },
+    {
+      "check": "v122-sysctl-slash-name",
+      "reason": "NOT_RHEL_FAMILY",
+      "targets": ["ubuntu2404", "ubuntu2604"],
+      "proof": "== observe v116-os family=debian major=<n> dnf=absent"
+    },
+    {
+      "check": "v122-selinux-boolean",
+      "reason": "SELINUX_NOT_INSTALLED",
+      "targets": ["ubuntu2404", "ubuntu2604"],
+      "proof": "== observe v122-selinux getenforce=absent mode=none"
+    },
+    {
+      "check": "v122-selinux-boolean-unsupported",
+      "reason": "SELINUX_PRESENT",
+      "targets": ["rocky9", "rocky10", "rhel9", "rhel10", "alma9", "alma10"],
+      "proof": "== observe v122-selinux getenforce=present mode=<Enforcing|Permissive|Disabled>"
+    },
+    {
+      "check": "v122-nm-mtu-zone",
+      "reason": "NM_NOT_INSTALLED",
+      "targets": ["ubuntu2404", "ubuntu2604"],
+      "proof": "== observe nm-presence nmcli=absent service=<inactive|not-found>"
+    },
+    {
+      "check": "v122-nm-checkpoint-rollback",
+      "reason": "NM_NOT_INSTALLED",
+      "targets": ["ubuntu2404", "ubuntu2604"],
+      "proof": "== observe nm-presence nmcli=absent service=<inactive|not-found>"
+    },
+    {
+      "check": "v122-crypto-policy-el10-weaker",
+      "reason": "NOT_EL10_CRYPTO_CASE",
+      "targets": ["ubuntu2404", "ubuntu2604", "rocky9", "rhel9", "alma9"],
+      "proof": "== observe v122-crypto tool=absent nosha1=absent legacy=absent, or tool=present nosha1=present legacy=<present|absent>"
     }
   ]
 }

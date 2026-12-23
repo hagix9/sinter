@@ -1,0 +1,7 @@
+version: 1
+plugins:
+  - { id: hello_marker, version: 0.1.0 }
+resources:
+  - id: marker
+    type: hello_marker.marker
+    with: { state: present }

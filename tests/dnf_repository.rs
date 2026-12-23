@@ -937,8 +937,9 @@ fn invalid_declarations_are_rejected_when_the_recipe_is_loaded() {
         ("file-dots", repo("r", "      name: x\n      file: /etc/yum.repos.d/../x.repo\n      enabled: true\n"), "directly inside /etc/yum.repos.d/"),
         ("file-ext", repo("r", "      name: x\n      file: /etc/yum.repos.d/x.conf\n      enabled: true\n"), "ends in .repo"),
         ("enabled-type", repo("r", "      name: x\n      enabled: \"yes\"\n"), "enabled must be a boolean"),
-        ("gpgcheck-off", repo("r", "      name: x\n      gpgcheck: false\n"), "never writes gpgcheck=0"),
-        ("repo-gpgcheck-off", repo("r", "      name: x\n      repo_gpgcheck: false\n"), "never writes gpgcheck=0"),
+        // v1.22.0: without accept_risk: [package-trust], decided at load.
+        ("gpgcheck-off", repo("r", "      name: x\n      gpgcheck: false\n"), "gpgcheck false would switch package signature checking off (rule package-trust). Declare accept_risk: [package-trust] on this resource and run with --accept-risk package-trust if you mean it."),
+        ("repo-gpgcheck-off", repo("r", "      name: x\n      repo_gpgcheck: false\n"), "repo_gpgcheck false would switch repository metadata signature checking off (rule package-trust)"),
         ("url-scheme", repo("r", "      name: x\n      baseurl: ftp://mirror.example.invalid/\n"), "must start with https://, http:// or file:///"),
         ("url-userinfo", repo("r", "      name: x\n      baseurl: https://user:synthetic-password@repo.example.invalid/\n"), "credentials in repository URLs are not supported"),
         ("url-user", repo("r", "      name: x\n      mirrorlist: http://user@repo.example.invalid/\n"), "credentials in repository URLs are not supported"),

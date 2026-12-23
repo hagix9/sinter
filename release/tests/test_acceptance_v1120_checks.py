@@ -15,12 +15,20 @@ also runs against that binary (a Unix controller is enough: the plugin commands
 contact no target). Its root-run check needs a real `sudo` and is expected to
 fail there; it is covered by the fake. The recipe_vars section writes files on
 the local target and runs on Linux only, in the release acceptance.
+
+A real sinter refuses a plugin root with an ancestor that another user could
+change (DESIGN 38.5), for example a TMPDIR on a macOS external volume, whose
+mount point is group-writable. The real-binary test therefore works below
+TMPDIR only when every ancestor passes that rule, else below
+$SINTER_TRUSTED_TMP_BASE or the sticky system directory, as
+release/test-trusted-tmpdir.sh does. It never skips for this reason.
 """
 import hashlib
 import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -249,11 +257,36 @@ def results(stdout):
     return (re.findall(r"^== check (\S+) ok$", stdout, re.M), re.findall(r"^== check (\S+) FAIL$", stdout, re.M))
 
 
+def untrusted_ancestor(path):
+    """The first directory, `path` included, that DESIGN 38.5 refuses above a plugin root; None when all pass."""
+    path = os.path.realpath(path)
+    while True:
+        st = os.stat(path)
+        if st.st_uid not in (0, os.getuid()) or (st.st_mode & 0o022 and not st.st_mode & stat.S_ISVTX):
+            return "%s (owner %d, mode %o)" % (path, st.st_uid, stat.S_IMODE(st.st_mode))
+        if path == os.path.dirname(path):
+            return None
+        path = os.path.dirname(path)
+
+
+def trusted_base():
+    """A directory whose ancestors a real sinter accepts above a plugin root."""
+    named = os.environ.get("SINTER_TRUSTED_TMP_BASE")
+    system = "/private/tmp" if sys.platform == "darwin" else "/tmp"
+    why = []
+    for base in [named] if named else [tempfile.gettempdir(), system]:
+        bad = untrusted_ancestor(base)
+        if bad is None:
+            return base
+        why.append(bad)
+    raise AssertionError("no trusted directory for a real binary; set SINTER_TRUSTED_TMP_BASE: " + "; ".join(why))
+
+
 class V1120Checks(unittest.TestCase):
-    def run_section(self, name, defect="", exe=None):
+    def run_section(self, name, defect="", exe=None, base=None):
         # The private directory of a run (mode 0700 below a sticky or root-owned
         # ancestor) is what the plugin root's ancestor checks see on a target.
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory(dir=base) as d:
             os.chmod(d, 0o700)
             state = os.path.join(d, "state"); os.mkdir(state)
             s = os.path.join(d, "x"); os.mkdir(s)
@@ -360,10 +393,34 @@ class V1120Checks(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("SINTER_ACCEPTANCE_REAL_BIN"), "SINTER_ACCEPTANCE_REAL_BIN not set")
     def test_the_plugin_section_against_a_real_binary(self):
-        ok, bad, log = self.run_section("plugin-checks", exe=os.environ["SINTER_ACCEPTANCE_REAL_BIN"])
+        exe = os.path.abspath(os.environ["SINTER_ACCEPTANCE_REAL_BIN"])
+        base = trusted_base()
+        ok, bad, log = self.run_section("plugin-checks", exe=exe, base=base)
         # `sudo` here is the stand-in function: a real binary is not run as root.
         self.assertEqual(bad, ["plugin-root-run-refused"], log)
         self.assertEqual(sorted(ok), sorted(set(NEW["plugin-checks"]) - {"plugin-root-run-refused"}), log)
+        # Control: the same binary below a group-writable directory refuses to install, for that reason.
+        with tempfile.TemporaryDirectory(dir=base) as d:
+            root = os.path.join(d, "shared", "root")
+            for mode, rc in ((0o770, 2), (0o700, 0)):
+                os.makedirs(os.path.dirname(root), exist_ok=True)
+                os.chmod(os.path.dirname(root), mode)
+                p = subprocess.run([exe, "plugin", "install", "firewalld@0.2.0", "--dry-run", "--plugin-root", root],
+                                   capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+                self.assertEqual(p.returncode, rc, p.stderr)
+                self.assertEqual("an ancestor of the plugin root is writable by group or others" in p.stderr, rc == 2,
+                                 p.stderr)
+                self.assertFalse(os.path.exists(root))
+
+    def test_an_untrusted_ancestor_is_found_as_the_product_finds_it(self):
+        with tempfile.TemporaryDirectory(dir=trusted_base()) as d:
+            inner = os.path.join(d, "a", "b")
+            os.makedirs(inner)
+            for mode, trusted in ((0o755, True), (0o775, False), (0o757, False), (0o1777, True)):
+                with self.subTest(mode=oct(mode)):
+                    os.chmod(os.path.join(d, "a"), mode)
+                    bad = untrusted_ancestor(inner)
+                    self.assertEqual(bad is None, trusted, bad)
 
     def test_the_expected_id_set_is_derived_and_keeps_the_original_checks(self):
         ids = [l.strip() for l in open(os.path.join(HARNESS, "expected-check-ids.txt")) if l.strip()]
@@ -382,7 +439,17 @@ class V1120Checks(unittest.TestCase):
                  "fw03-no-residue"]
         # v1.16.0 adds the v1160-checks section, 29 v116-* checks (test_acceptance_v1160.py)
         v1150 += [i for i in ids if i.startswith("v116-")]
-        self.assertEqual(len([i for i in ids if i.startswith("v116-")]), 29)
+        self.assertEqual(len([i for i in ids if i.startswith("v116-")]), 26)
+        # v1.22.0 OD-P2B-2: v116-writable-publish, v116-dnf-repository-gpgcheck-refused and
+        # v116-crypto-policy replaced by seven v122-* checks in the same section
+        v1150 += [i for i in ids if i.startswith("v122-")]
+        # ... Phase 2-D-R1 adds the groups of test_acceptance_v122_kita.py, 22 checks
+        kita = ("v122-weak-deps-", "v122-recommends-", "v122-package-trust-", "v122-pkg-", "v122-target-dep-")
+        self.assertEqual(len([i for i in ids if i.startswith(kita)]), 22)
+        # ... and v1.22.0 DNF NAME.ARCH adds the v122-multiarch-checks section, 3 v122-dnf-arch-qualified* checks
+        # (test_acceptance_v122_multiarch.py): 7 + 3
+        self.assertEqual(len([i for i in ids if i.startswith("v122-") and not i.startswith(("v122-dnf-arch-qualified",) + kita)]), 7 + 13)   # + 13: the v122-kb-* sections (test_acceptance_v122_groups.py)
+        self.assertEqual(len([i for i in ids if i.startswith("v122-dnf-arch-qualified")]), 3)
         # v1.17.0 adds the v117-checks section, 7 v117-* checks (test_acceptance_v117.py)
         v1150 += [i for i in ids if i.startswith("v117-")]
         self.assertEqual(len([i for i in ids if i.startswith("v117-")]), 7)

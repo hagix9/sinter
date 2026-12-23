@@ -214,12 +214,13 @@ The levels are fixed in `release/check_acceptance_manifest.py`
 environment input. A compat label may carry a full run (more, never less); a
 full label never runs a profile. The compatibility profiles are
 `release/acceptance-harness/compat-profiles.json` (versioned; its SHA-256 at
-`RC_COMMIT` is pinned in the manifest as `compat_profile`): `compat-alma` runs
-49 of the 112 v1.17.0 checks and `compat-rhel` 52 (AlmaLinux's plus the TuneD
-block) — integrity and platform, the DNF package path, discover and
+`RC_COMMIT` is pinned in the manifest as `compat_profile`): in version 5
+(v1.22.0) `compat-alma` runs 90 of the 154 checks and `compat-rhel` 93
+(AlmaLinux's plus the TuneD block) — integrity and platform, the DNF package path, discover and
 NetworkManager, DNF repository and module, crypto policy, sysctl, hostname,
 timezone, locale, kernel module, PGDG, the firewalld 0.3.0 sequence with
-`risk-approved-apply`, residue, and the RPM-relevant v1.17.0 checks. Every
+`risk-approved-apply`, residue, the RPM-relevant v1.17.0 checks and the
+distribution-dependent v1.22.0 groups. Every
 other check is `NOT_RUN` there (never PASS); any change of the profile file is
 a reviewed change that selects the full impact scope.
 
@@ -331,9 +332,21 @@ sha256sum <STAGING_ROOT>/tier/TIER_ASSESSMENT.json   # the tier record digest of
   started: the review compares its `recorded_at` with the builder record's
   start time, and its SHA-256 is quoted in the builder record. A tier record
   later than the builder start is refused unless the Owner records an
-  exception. (A mechanical check of this order in `make_approval_set.py` /
-  `verify_approval_set.py` is not implemented yet; until then the human
-  review checks it.)
+  exception. From v1.22.0 this order is checked mechanically by
+  `release/tier_order.py` (stdlib only): `tier_assess.py` writes
+  `recorded_at`; the Owner's tier approval (`sinter-tier-approval/1`, written
+  by the Owner, never by a tool or an agent) names the record's SHA-256, tier,
+  scope and targets; `tier_order.py pre-build` must accept both before the
+  builder starts and writes `BUILD-START.json` (the local builder,
+  `run-local-gate.sh build`, refuses to start without it:
+  `SINTER_LG_TIER_RECORD`, `SINTER_LG_TIER_APPROVAL`); and
+  `make_approval_set.py` assembles no set for a `/2` manifest unless
+  `tier_order.py verify` accepts record ≤ approval ≤ builder start and an
+  accepted scope that is not lower than the approved tier (`--tier-record`,
+  `--tier-approval`, `--build-start`; an Owner exception,
+  `sinter-tier-order-exception/1`, covers the order only and is reported as
+  `ORDER_EXCEPTION_OWNER`). A builder driven outside `run-local-gate.sh`
+  runs `tier_order.py pre-build` itself before the build.
 - Changing `release/acceptance-impact.toml` is itself a full-scope change, so
   the first release after a table change is Tier F.
 
@@ -1037,6 +1050,64 @@ exists: it announces the new version, and its dev-container change starts
 publication. Never use the documentation workflow's manual dispatch on a
 branch (its deploy job would publish that branch).
 
+## Publication privacy scan (before any push of a branch to be published, and before step 14)
+
+From v1.22.0. A file that is clean today can still publish an internal name
+through an older commit: `git push` sends every commit of the branch, not
+only its final tree, and a removal in a later commit leaves the earlier
+version readable. The scan therefore covers everything that is published:
+
+- the Git history that the push or the Release makes reachable: every
+  commit in `<published-base>..<branch>` (the base is the commit already on
+  the public remote, for example the last release tag or `origin/main`),
+  their patches, commit messages and the files of each commit's tree;
+- the docs commit `D`, the documentation site build, the release notes, the
+  acceptance evidence bundle and every staged asset (archives unpacked);
+- images: the public image checks (`release/public-images/`) and the
+  image policy; a text scan never clears an image.
+
+Patterns: the internal host names, user names, addresses and local paths of
+the environment the release was developed and tested in. **They are never
+written into the repository** (not even as a pattern list): the operator keeps
+the pattern file outside the repository (mode 0600) or types the patterns in.
+The scan is read-only; it changes no commit, branch or file.
+
+```sh
+PAT=<outside-the-repository>/privacy-patterns.txt   # one fixed string per line, mode 0600
+RANGE=<published-base>..<branch>
+# 1. patches and messages of every commit in the range (merges against each parent)
+git log -p -m --format='@@commit %H%n%B' "$RANGE" | grep -c -i -w -F -f "$PAT"   # expect 0
+# 2. per commit, to locate a hit (prints commit ids and counts only, never the matched text)
+for c in $(git rev-list "$RANGE"); do
+  n=$(git show -m --format='%B' -p "$c" | grep -c -i -w -F -f "$PAT")
+  [ "$n" -gt 0 ] && echo "$c $n"
+done
+# 3. the tree of every commit in the range (a file kept unchanged since an older commit)
+for c in $(git rev-list "$RANGE"); do
+  n=$(git grep -l -i -w -F -f "$PAT" "$c" -- | wc -l)
+  [ "$n" -gt 0 ] && echo "$c files=$n"
+done
+# 4. staged assets and the site build: unpack into a scratch directory outside the repository, then
+grep -r -l -i -w -F -f "$PAT" <scratch>/ | wc -l                                   # expect 0
+```
+
+Report commit ids, file names and counts only; never paste a matched value
+into a report, a ledger or an AI prompt. Record the range, the commands, the
+pattern file's SHA-256 (not its content) and the counts in the gate ledger.
+
+A hit stops the push or the publication. What happens to history needs an
+explicit Owner decision in the Owner's own words; the agent never rewrites
+history by itself. The options and their effect:
+
+| Option | Effect | Approval |
+|---|---|---|
+| Keep the branch private and publish through a squash (or a new commit) onto `main` | the published history no longer contains the commits with the hit; the private branch keeps them; pins to commits of that branch (for example a tutorial pin) must be moved to the published commit first | Owner decision on the publication form; no history rewrite |
+| Leave the history as it is | only if the branch is never pushed to a public remote; the hit stays in the private history | Owner decision; record why the hit is acceptable |
+| Rewrite the branch history (rebase, filter) and force-push | removes the hit from the branch; every clone, pin and evidence record that names an old commit id breaks | explicit Owner approval for the rewrite and the force-push (AGENTS hygiene policy item 14); never done without it |
+
+For v1.22.0 the Owner chose the first option (2026-12-23): the development branch stays private and a clean
+history is made for publication. Procedure: `docs/design/v1.22.0/publication-history-plan.md`.
+
 ## Step 13 — Staging and human review
 
 Only after the step-12 checker PASS. Assemble outside the repository, under
@@ -1098,6 +1169,9 @@ Publishing requires explicit human review of, in order:
    Owner exceptions decision and its NOT-RUN targets; for a `/4` approval
    set the verifier prints them as `ACCEPTANCE`, `TARGET`, `NOT-RUN` and
    `OWNER_EXCEPTIONS_SHA256` lines)
+
+The publication privacy scan above must have ended with no hit (or with an
+Owner decision recorded for each hit) for the history and every staged file.
 
 No publish until the human confirms all five. The approval covers exactly
 the staged bytes; any change to a staged file voids it.

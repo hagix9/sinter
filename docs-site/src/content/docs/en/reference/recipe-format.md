@@ -27,13 +27,14 @@ backup: { paths: [...] }      # optional, v1.1.0+ (copied before apply)
 env: { NAME: value }          # optional default environment for package/command
 
 plugins: [{ id, version }]    # optional, v1.9.0+ (top-level recipe only)
-
-allow_writable_parents: [/opt/myapp]   # optional (top-level recipe only)
 ```
 
 Top-level fields allowed: `version`, `vars`, `include`, `resources`,
-`handlers`, (from v1.1.0) `targets` and `backup`, `env`, (from v1.9.0)
-`plugins`, and `allow_writable_parents`. Anything else is a schema error.
+`handlers`, (from v1.1.0) `targets` and `backup`, `env` and (from v1.9.0)
+`plugins`. Anything else is a schema error. (The top-level
+`allow_writable_parents` of earlier versions was replaced in v1.22.0 by the
+resource-level [`accept_risk`](#accept_risk-v1220): see
+[Migrating to `accept_risk`](#migrating-to-accept_risk-v1220).)
 
 ## env
 
@@ -369,37 +370,165 @@ resources:
 `id` and `version`. Allowed only in the top-level recipe; an included file that
 declares `plugins` is rejected.
 
-## allow_writable_parents
+## accept_risk (*v1.22.0+*)
 
-Sinter normally refuses a path whose parent directory other accounts can write
-to without the sticky bit (mode `0777`, `0775` with a shared group, …): another
-account could swap an entry there between Sinter's check and its change. This
-field lists such directories in which this recipe may still **publish a whole
-file or remove one**:
+A few of Sinter's safety rules protect against a real risk that an
+administrator may still have to take on purpose: an internal mirror without
+package signatures, a weaker system crypto policy for an old peer, a whole file
+published in a directory other accounts can write to. For those rules (and
+only those), Sinter has one limited administrator allowance. It takes **two
+halves**, and only both together have an effect:
+
+1. the resource declares it, beside `with` (like `when`):
+   `accept_risk: [<rule>, …]`;
+2. the run enables it on the terminal: `sinter plan … --accept-risk <rule>`
+   and `sinter apply … --accept-risk <rule>` (repeatable).
 
 ```yaml
 version: 1
-allow_writable_parents: [/opt/myapp/drop]
+resources:
+  - id: internal-mirror
+    type: dnf_repository
+    accept_risk: [package-trust]
+    with:
+      name: internal
+      baseurl: https://mirror.example.invalid/el9/
+      gpgcheck: false
+```
+
+```toml
+[[resources]]
+id = "internal-mirror"
+type = "dnf_repository"
+accept_risk = ["package-trust"]
+[resources.with]
+name = "internal"
+baseurl = "https://mirror.example.invalid/el9/"
+gpgcheck = false
+```
+
+```sh
+sinter plan  site.yaml --accept-risk package-trust
+sinter apply site.yaml --accept-risk package-trust
+```
+
+The rules (a closed list; an unknown one is a load error that lists these):
+
+| Rule | What it allows | Types it may be declared on |
+|---|---|---|
+| `package-trust` | a change that switches package signature or transport checks off in DNF, YUM, RPM or APT configuration (see [Package trust](#package-trust-v1220)) | `file`, `template`, `file_merge`, `ini_file`, `dnf_repository` |
+| `crypto-policy-weaker` | a `crypto_policy` change Sinter would otherwise refuse as possibly weakening cryptography (see [crypto_policy](/en/reference/resources/crypto_policy/)) | `crypto_policy` |
+| `writable-parent` | publishing or removing a whole file directly in a directory other accounts can write to (see [below](#writable-parent)) | `file`, `template`, `file_merge`, `ini_file`, `directory`, `link` (only `file`, `template` and `file_merge` can use it; the others are still refused there) |
+
+Rules of the field and the flag:
+
+- `accept_risk` is a literal list of distinct rule identifiers: no `{{ }}`,
+  no variable, not empty. A rule declared on a type it does not apply to is a
+  load error. A loop copies the declaration to every item; a handler may not
+  declare it.
+- `--accept-risk` exists only on `sinter plan` and `sinter apply`; elsewhere
+  (`audit`, `validate`, …) it is a usage error. It is not a project default
+  and not an environment variable.
+- Per resource and per rule, the allowance is in effect only when both halves
+  are present. With one half only, the rule refuses exactly as without an
+  allowance, and the refusal says which half is missing. Plan and apply also
+  add a note per rule for a declaration the run does not enable ("declared but
+  not enabled for this run") and for a flag no resource declares ("enabled but
+  no resource declares it").
+- Every use is listed. Plan and apply (text) print one line per use,
+  `allowance package-trust on internal-mirror (host web01): …`; JSON has
+  `"allowances": [{"rule", "resource", "host", "reason"}]`. A run that uses
+  none prints nothing new and its JSON has no `allowances` key.
+- With `plan --approval-request` / `apply --approval`, the declarations and
+  the enabled rules are bound into the approved plan: applying with other
+  `--accept-risk` flags, or with a changed declaration, is
+  `approved_plan_mismatch` before any change. A plan that uses no allowance
+  has the same digest as before v1.22.0.
+- MCP manifests and tunnel requests refuse any resource that carries
+  `accept_risk`, and neither can pass `--accept-risk`: an allowance only comes
+  from someone running the terminal CLI with the operator's credentials.
+  Sinter cannot tell a person at the terminal from a program using the same
+  account; where a human decision is required, use the approval flow, which
+  binds the allowances.
+
+### Package trust (*v1.22.0+*)
+
+The content rule `package-trust` decides, for every writer of these files,
+whether a change switches package trust off:
+
+| Format | Paths |
+|---|---|
+| DNF/YUM INI | `/etc/dnf/dnf.conf`, `/etc/yum.conf`, `/etc/dnf/libdnf5.conf.d/*.conf`, `/etc/yum.repos.d/*.repo`, `/etc/distro.repos.d/*.repo`, `/etc/dnf/repos.override.d/*.repo` |
+| RPM macros | `/etc/rpm/macros`, `/etc/rpm/macros.*` |
+| APT one-line sources | `/etc/apt/sources.list`, `/etc/apt/sources.list.d/*.list` |
+| APT deb822 sources | `/etc/apt/sources.list.d/*.sources` |
+| APT configuration | `/etc/apt/apt.conf`, `/etc/apt/apt.conf.d/*` |
+
+(`*` is one path component.) What weakens trust (a "finding"):
+
+- DNF/YUM: `gpgcheck`, `pkg_gpgcheck`, `localpkg_gpgcheck`, `repo_gpgcheck` or
+  `sslverify` with a false value (`0`, `false`, `no`, `off`, any case) in any
+  section; also removing one of these keys that was true (DNF's defaults are
+  not all true).
+- RPM: `%_pkgverify_level` set to `none` or `digest`.
+- APT one-line: `trusted=yes`, `allow-insecure=yes`, `allow-weak=yes` or
+  `allow-downgrade-to-insecure=yes` in the `[...]` options of a `deb` /
+  `deb-src` line.
+- APT deb822: `Trusted`, `Allow-Insecure`, `Allow-Weak` or
+  `Allow-Downgrade-To-Insecure` set to `yes`.
+- APT configuration: `Acquire::AllowInsecureRepositories`,
+  `Acquire::AllowDowngradeToInsecureRepositories`,
+  `Acquire::AllowWeakRepositories` or `APT::Get::AllowUnauthenticated` true;
+  `Acquire::https::Verify-Peer` or `Verify-Host` (also per host) false; in the
+  flat and in the nested `{ }` form.
+- A file of one of these formats that Sinter cannot read with certainty and
+  that names one of these settings (for example unbalanced braces in
+  `apt.conf.d`, an `#include`, lines before the first section of a DNF file).
+
+The decision compares the file before the change (the current content; empty
+when absent) with the content after it. Only findings the change **adds**
+need the allowance: weak settings already in the file that the change does
+not touch never block it, and a change that only strengthens or removes weak
+settings is ordinary. Sinter decides in `plan` (exit 4, "plan: Sinter's
+package trust check would refuse this change at apply") and again in
+`apply` on the content it actually publishes; a literal `gpgcheck: false` of
+`dnf_repository` is decided when the recipe is loaded. The refusal names the
+file, the section, entry or key and the rule, never a value:
+
+```text
+ini_file /etc/dnf/dnf.conf: [main] gpgcheck would switch package signature checking off (rule package-trust). Declare accept_risk: [package-trust] on this resource and run with --accept-risk package-trust if you mean it.
+```
+
+For a `sensitive` resource the path is left out as well. DNF files are read
+with the same INI parser `ini_file` uses, so the check and the edit read the
+file the same way. Every other path, including the rest of `/etc/dnf`,
+`/etc/yum`, `/etc/rpm`, `/etc/pki/rpm-gpg`, `/etc/apt` and NetworkManager's
+files, is ordinary configuration: `file_merge` and `ini_file` edit it like any
+other file (from v1.22.0; earlier versions refused partial edits there).
+
+### writable-parent
+
+Sinter normally refuses a path whose parent directory other accounts can write
+to without the sticky bit (mode `0777`, `0775` with a shared group, …): another
+account could swap an entry there between Sinter's check and its change. With
+`writable-parent` declared and enabled, the resource may still **publish a
+whole file or remove one** directly in such a directory:
+
+```yaml
+version: 1
 resources:
   - id: drop_conf
     type: file
+    accept_risk: [writable-parent]
     with:
       path: /opt/myapp/drop/app.conf
       content: "level = 2\n"
 ```
 
-```toml
-allow_writable_parents = ["/opt/myapp/drop"]
-```
-
 Rules:
 
-- At most 32 distinct static absolute paths (no `{{ }}`, no `.`/`..`, no
-  repeated or trailing `/`); `/` is refused. Only in the top-level recipe: an
-  included file that declares it is rejected, a bundle file has no such field,
-  and each recipe of a bundle uses only its own list. MCP manifests may not use it.
-- `sinter validate` shows one warning per listed directory.
-- A listed directory is accepted only as the **direct parent** of the path, only
+- `sinter validate` shows one warning per resource that declares it.
+- The directory is accepted only as the **direct parent** of the path, only
   when it is a real directory (not a symbolic link) owned by root (or, without
   `--sudo`, by the connecting user), not inside another account's directory,
   without an ACL, every directory above it passing the usual checks, and only
@@ -408,8 +537,8 @@ Rules:
   the whole file (with its owner, group and mode) or to remove it
   (`state: absent`). Refused there, in plan and in apply: a change of owner,
   group or mode alone, a `validate` command, `directory` (also the parents
-  `parents: true` would create), `link`, any other resource type, and a
-  `backup` of a path in the directory.
+  `parents: true` would create), `link`, `ini_file`, any other resource type,
+  and a `backup` of a path in the directory (a backup never has an allowance).
 - The existing entry must be absent, or a regular file owned by root (or the
   connecting user without `--sudo`) with one hard link; a symbolic link or a
   file of another account is refused. An existing file larger than 256 KiB is
@@ -430,8 +559,9 @@ Rules:
   `group` other than the existing one. Leave them unset (the existing values
   are kept) or declare the existing ones; a narrower mode is allowed. When the
   file does not exist yet, the declared `owner`, `group` and `mode` apply.
-- Every result that used the field carries the note "parent … is writable by
-  other accounts; allowed by allow_writable_parents" (text and JSON). Each
+- Every result that used the allowance carries the note "parent … is writable
+  by other accounts; allowed by accept_risk writable-parent" (text and JSON),
+  and the run lists it among its allowances. Each
   publication removes its own empty `.sinter-stage.*` directory: Sinter removes
   only the one entry with that name that is empty and has the staging
   directory's owner (root), random group and inode, which no other account can
@@ -443,28 +573,96 @@ Rules:
   directory with anything in it is never removed. This removal has not yet been measured on a real host (GNU
   `find -inum -empty -delete`, the link count of a removed directory).
 
-What you accept by listing a directory: any account that can write to it can
+What you accept with `writable-parent`: any account that can write to it can
 replace, rename or remove the file after Sinter wrote it, can read what the
 file's mode allows, and can put another file under the managed name (Sinter
 then replaces it, or `file_merge` edits it without widening who can read it).
 Sinter only guarantees that root does not write, change, follow a link to or
 remove anything outside the directory because of it, that it never shows (and
 `file_merge` never makes more widely readable) the content of a file found in
-it, and that what it published was the declared content. Without the field, `sinter audit` still observes such
+it, and that what it published was the declared content. Without the allowance, `sinter audit` still observes such
 a path read-only (see [audit](/en/reference/cli/)).
+
+## Migrating to `accept_risk` (*v1.22.0*)
+
+v1.22.0 replaced two earlier switches by `accept_risk` and keeps no
+compatibility form: a recipe that still uses one fails to load with a message
+that names the new form. Recipes that use neither are unaffected.
+
+`crypto_policy` `allow_weaker` — before:
+
+```yaml
+  - id: legacy-peers
+    type: crypto_policy
+    with:
+      policy: LEGACY
+      allow_weaker: true
+```
+
+after (and run `sinter plan|apply … --accept-risk crypto-policy-weaker`):
+
+```yaml
+  - id: legacy-peers
+    type: crypto_policy
+    accept_risk: [crypto-policy-weaker]
+    with:
+      policy: LEGACY
+```
+
+The old field now fails with "allow_weaker was replaced in v1.22.0: declare
+accept_risk: [crypto-policy-weaker] on this resource and run with
+--accept-risk crypto-policy-weaker".
+
+Top-level `allow_writable_parents` — before:
+
+```yaml
+allow_writable_parents: [/opt/myapp/drop]
+```
+
+after (and run with `--accept-risk writable-parent`): declare the allowance on
+each resource that publishes a whole file directly in such a directory:
+
+```yaml
+version: 1
+resources:
+  - id: drop_conf
+    type: file
+    accept_risk: [writable-parent]
+    with:
+      path: /opt/myapp/drop/app.conf
+      content: "level = 2\n"
+```
+
+The old key fails with "allow_writable_parents was replaced in v1.22.0 (it
+lists …): declare accept_risk: [writable-parent] on each resource …". Unlike
+the old list, the allowance is bound into approved plans.
+
+Newly possible, and newly checked:
+
+- `dnf_repository` with `gpgcheck: false` (refused outright before):
+  declare `accept_risk: [package-trust]` and run with
+  `--accept-risk package-trust`.
+- A `file` or `template` that writes `gpgcheck=0` into a `.repo` file, or a
+  `file_merge` that adds `[trusted=yes]` to an APT source (accepted without a
+  check before): now refused by `package-trust` unless the same two halves
+  are present.
+- `file_merge` and `ini_file` on `/etc/dnf/dnf.conf`, `*.repo`, RPM macros
+  and NetworkManager configuration (refused at load before): ordinary partial
+  edits; only a change that weakens package trust needs the allowance.
 
 ## resources
 
 | Field | Required | Type | Notes |
 |-------|----------|------|-------|
 | `id` | yes | string | Unique; also used by `depends_on`, `notify`, `registers`. |
-| `type` | yes | string | One of the 23 built-in types — [`file`](/en/reference/resources/file/), [`directory`](/en/reference/resources/directory/), [`link`](/en/reference/resources/link/), [`template`](/en/reference/resources/template/), [`command`](/en/reference/resources/command/), [`package`](/en/reference/resources/package/), [`service`](/en/reference/resources/service/), [`systemd_timer`](/en/reference/resources/systemd_timer/), [`nm_connection`](/en/reference/resources/nm_connection/), [`group`](/en/reference/resources/group/), [`user`](/en/reference/resources/user/), [`postgresql_role`](/en/reference/resources/postgresql_role/), [`file_merge`](/en/reference/resources/file_merge/), [`ini_file`](/en/reference/resources/ini_file/), [`dnf_repository`](/en/reference/resources/dnf_repository/), [`dnf_module`](/en/reference/resources/dnf_module/), [`crypto_policy`](/en/reference/resources/crypto_policy/), [`sysctl`](/en/reference/resources/sysctl/), [`hostname`](/en/reference/resources/hostname/), [`tuned`](/en/reference/resources/tuned/), [`timezone`](/en/reference/resources/timezone/), [`locale`](/en/reference/resources/locale/) and [`kernel_module`](/en/reference/resources/kernel_module/) — or a `<plugin>.<name>` type from an enabled [Resource Plugin](/en/reference/resource-plugins/) (from v1.9.0). |
+| `type` | yes | string | One of the 23 built-in types — [`file`](/en/reference/resources/file/), [`directory`](/en/reference/resources/directory/), [`link`](/en/reference/resources/link/), [`template`](/en/reference/resources/template/), [`command`](/en/reference/resources/command/), [`package`](/en/reference/resources/package/), [`service`](/en/reference/resources/service/), [`systemd_timer`](/en/reference/resources/systemd_timer/), [`nm_connection`](/en/reference/resources/nm_connection/), [`group`](/en/reference/resources/group/), [`user`](/en/reference/resources/user/), [`postgresql_role`](/en/reference/resources/postgresql_role/), [`file_merge`](/en/reference/resources/file_merge/), [`ini_file`](/en/reference/resources/ini_file/), [`dnf_repository`](/en/reference/resources/dnf_repository/), [`dnf_module`](/en/reference/resources/dnf_module/), [`crypto_policy`](/en/reference/resources/crypto_policy/), [`sysctl`](/en/reference/resources/sysctl/), [`hostname`](/en/reference/resources/hostname/), [`tuned`](/en/reference/resources/tuned/), [`timezone`](/en/reference/resources/timezone/), [`locale`](/en/reference/resources/locale/) and [`kernel_module`](/en/reference/resources/kernel_module/) (and, in the v1.22.0 development line, [`selinux_boolean`](/en/reference/resources/selinux_boolean/)) — or a `<plugin>.<name>` type from an enabled [Resource Plugin](/en/reference/resource-plugins/) (from v1.9.0). |
 | `with` | yes | map | Type-specific parameters (see each resource page). |
 | `when` | no | string | Boolean expression gating this resource and dependents. |
 | `loop` | no | list | Expand once per item; `{{ item }}` in fields. |
 | `depends_on` | no | list | Resource ids that must complete first. From v1.20.0 the id of a [loop](/en/concepts/resources/#loops) means all its instances. From v1.18.0 an entry may also be `{ id: <id>, allow_skipped: true }` (see [Resource results and `allow_skipped`](#resource-results-and-allow_skipped-v1180)). |
 | `notify` | no | list | Handler ids triggered on change. |
 | `sensitive` | no | bool | Redact all of this resource's values. |
+| `accept_risk` | no | list | From v1.22.0: the administrator allowances this resource declares, a literal list of rule ids; each takes effect only when the run also passes `--accept-risk <rule>` (see [accept_risk](#accept_risk-v1220)). |
 
 ## handlers
 
@@ -854,7 +1052,7 @@ changed, and a signed or local approval does not lift it.
 
 ## Restore fields (*v1.18.0+*)
 
-*Released in v1.18.0.* The expiry fence that `password_locked` and `password_aging` need is refused on the published linux-x86_64 binary on every supported OS (see [Supported platforms](/en/guides/migration/#supported-platforms)). `sinter secrets
+*Released in v1.18.0.* The expiry fence that `password_locked` and `password_aging` need works on the measured systems from v1.20.0 on; the linux-x86_64 binaries up to v1.19.0 refuse it on every supported OS (see [Supported platforms](/en/guides/migration/#supported-platforms)). `sinter secrets
 restore-recipe` writes candidate recipes that use these fields (see
 [Migration and recovery](/en/guides/migration/)); they can also be written by
 hand. Each accepts only a literal (no `{{ }}`), so the value that runs is the
@@ -862,11 +1060,11 @@ value written.
 
 | Field | On | Values | Meaning |
 |---|---|---|---|
-| `on_conflict` | `file`, `directory`, `link` | `replace` (default) or `refuse` | What happens when the object already exists and differs. `replace` is the behaviour of earlier versions (existing recipes are unchanged). With `refuse`, if any managed dimension differs (content, owner, group, mode, link target, or a different object type), `plan` reports a conflict and `apply` fails that resource **before any change**; an object that is already equal is unchanged, so re-applying after a successful restore changes nothing. |
+| `on_conflict` | `file`, `directory`, `link` | `replace` (default) or `refuse` | What happens when the object already exists and differs. `replace` (the behaviour of earlier versions; existing recipes are unchanged) replaces a differing content, owner, group, mode or link target. It does **not** replace an object of a different type (for example a symbolic link where a `file` is declared, or a file where a `directory` is): that is refused with either value, and the run fails for that resource. With `refuse`, if any managed dimension differs (content, owner, group, mode or link target), `plan` reports a conflict and `apply` fails that resource **before any change**; an object that is already equal is unchanged, so re-applying after a successful restore changes nothing. |
 | `selinux_relabel` | `file`, `directory` | `true` or `false` (default) | Marks the resource for a read-only SELinux **type** check (only the type is compared; user, role and range differences match). `audit` compares the current label with the policy default (`matchpathcon`) and reports a difference as drift on `selinux_type`. After a `/usr/sbin/restorecon` command resource of the same recipe succeeds (`restorecon -v -- <paths>`, or the older `-R -v --` form), `apply` checks that each marked path it named carries the policy type and fails that command if not. The field never changes a label; only the `restorecon` command does. Where SELinux does not apply (SELinux disabled, or a non-EL target) the label is not compared: a note says so and the verdict is unchanged. An unknown SELinux mode or OS family, or a label that cannot be read, is an error. `restore-recipe --selinux-relabel` writes it on every restored file and directory. |
 | `source_host` | `file` whose `content` is a secret reference | Same host: `{ ssh_host_key_sha256: "SHA256:…", machine_id: <secret path> }`. Rebuilt host: `{ ssh_host_key_sha256: "SHA256:…", machine_id: null, recovery: { target_ssh_host_key_sha256: "SHA256:…" } }` (no other keys; the two fingerprints differ) | Written by restore-recipe for host-identity files only (SSH host keys, `/etc/krb5.keytab`): binds the file to a machine. Same host: `plan` requires the target's host key to be the recorded one and the machine id to `match`; a different key, a `mismatch` or an `unavailable` machine id refuses (the value is never shown). Rebuilt host (`--rebuilt-host-recovery`): `plan` requires the target's host key to be the pinned one, does not compare the machine id, and prints a WARNING that the same server is not proven cryptographically. |
-| `password_locked` | `user` (requires `password_hash`) | `true` or `false` | `true`: the account ends locked (`usermod -L`). `false`: the hash Sinter sets is usable. **Sinter never removes an existing lock**: a desired `false` on an account locked with a different hash is refused; on one locked with the same hash, `plan` notes that nothing is applied and `audit` reports drift on `password_locked`. |
-| `password_aging` | `user` (requires `password_hash`) | a map of exactly `last_change`, `min_days`, `max_days`, `warn_days`, `inactive_days`, `expire_date`, each an integer 0–2147483647, or `-1` / `null` for an empty field | The shadow aging and expiry fields 3–8 (days since 1970-01-01 for `last_change` and `expire_date`). Compared per field; shown by name and value (they are not secret). |
+| `password_locked` | `user` (with or without `password_hash`, *v1.22.0+*) | `true` or `false` | `true`: the account ends locked (`usermod -L`). `false`: the hash Sinter sets is usable. **Sinter never removes an existing lock**: a desired `false` on an account locked with a different hash is refused; on one locked with the same hash, `plan` notes that nothing is applied and `audit` reports drift on `password_locked`. |
+| `password_aging` | `user` (with or without `password_hash`, *v1.22.0+*) | with `password_hash`: a map of exactly `last_change`, `min_days`, `max_days`, `warn_days`, `inactive_days`, `expire_date`; without it: one or more of `min_days`, `max_days`, `warn_days`, `inactive_days`, `expire_date` (not `last_change`); each an integer 0–2147483647, or `-1` / `null` for an empty field | The shadow aging and expiry fields 3–8 (days since 1970-01-01 for `last_change` and `expire_date`). Compared per field; shown by name and value (they are not secret). |
 
 ```yaml
 version: 1
@@ -908,12 +1106,18 @@ How a `user` with `password_locked` or `password_aging` is applied:
   cannot be restored by Sinter; use another administrative account or the
   console.
 - **Measured platforms only.** These two fields are applied only where the
-  `chage` and `usermod -L` forms were measured (Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64 and, from v1.21.1, Rocky Linux 8 and AlmaLinux 8 on x86_64 as SSH targets (8.10 measured; not RHEL 8));
+  `chage` and `usermod -L` forms were measured (Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64 and, from v1.21.1, Rocky Linux 8 and AlmaLinux 8 on x86_64 as SSH targets (8.10 measured; not RHEL 8) and, from v1.22.0, RHEL 9 / 10 on x86_64 (9.9 and 10.3 measured));
   elsewhere, and when `/usr/bin/chage` (or, for `password_locked: true`,
   `/usr/sbin/usermod`) is missing, `plan` refuses the user and the hash is
   not applied either.
 - A hand-written `user` may still use `password_hash` alone, with the
   behaviour described in [user](/en/reference/resources/user/#password-hash).
+- *v1.22.0+:* without `password_hash` the two fields manage only the lock and
+  the named aging fields, with `usermod -L` and `chage` and without the expiry
+  fence (no password is set, so no step can make the account loginable). The
+  refused accounts, the measured platforms, the never-unlock rule and the
+  tunnel refusal above apply unchanged. See
+  [user](/en/reference/resources/user/#lock-and-aging-without-password_hash).
 
 Restore recipes hold secret references, so MCP and the tunnel refuse them as
 they refuse any recipe with secrets. `on_conflict: refuse` only removes

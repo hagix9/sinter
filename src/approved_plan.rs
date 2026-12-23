@@ -188,6 +188,11 @@ pub(crate) fn frozen_part(r: &crate::model::FrozenResource) -> std::result::Resu
     if !r.resource_refs.is_empty() {
         body["resource_refs"] = json!(r.resource_refs);
     }
+    // v1.22.0 (DESIGN §1.6): the declared allowances, only when present, so
+    // the bodies (and digests) of every other resource are unchanged.
+    if !r.accept_risk.is_empty() {
+        body["accept_risk"] = json!(r.accept_risk.iter().map(|x| x.id()).collect::<Vec<_>>());
+    }
     // v1.20.0: the `mode` resolved at load, only when it is an expression.
     if r.mode_is_expression() {
         body["frozen"]["mode"] = match &r.mode {
@@ -781,6 +786,19 @@ impl crate::engine::Engine {
             with.insert(k.clone(), crate::canonical::typed_json(val).ok()?);
         }
         body["with"] = J::Object(with);
+        // v1.22.0 (DESIGN §1.6): the allowances this run enables for the
+        // resource (declared and enabled by `--accept-risk`), only when
+        // present: an apply with other run flags than the approved plan's
+        // has another applied digest (`approved_plan_mismatch`).
+        let enabled: Vec<&str> = res
+            .accept_risk
+            .iter()
+            .filter(|r| self.accept_risk.contains(r))
+            .map(|r| r.id())
+            .collect();
+        if !enabled.is_empty() {
+            body["accept_risk_enabled"] = json!(enabled);
+        }
         if let Some(src) = res.controller_file.as_ref() {
             let sensitive = res.sensitive || res.derived_sensitive;
             let file = self
@@ -805,7 +823,59 @@ impl crate::engine::Engine {
             let secret = self.resource_secret(res).ok()?;
             body["secret_sha256"] = json!(inner_sha256(&secret[..]));
         }
+        // v1.22.0 P2A-01, P2A-07: the effective install-resolution value and
+        // its source, only when one is given, so every other body (and every
+        // existing approval) is unchanged.
+        if let Some(o) = self.install_resolution_body(res) {
+            body["install_resolution"] = o;
+        }
         Some(body)
+    }
+
+    /// The install-resolution part of a core `package` resource's applied
+    /// body (v1.22.0 P2A-01, P2A-07): `--install-weak-deps` of this run (not
+    /// for a package a plugin type expanded, which never takes it) over the
+    /// recipe's `install_weak_deps`, and the recipe's `install_recommends`,
+    /// each with its source. Independent of the target's backend, so a
+    /// different command-line value is a different digest on every target.
+    /// `None`: nothing given (the body is the one of earlier releases).
+    pub(crate) fn install_resolution_body(&self, res: &crate::model::FrozenResource) -> Option<J> {
+        if res.type_ != "package" {
+            return None;
+        }
+        let cli = if res.plugin_origin.is_none() {
+            self.install_weak_deps_cli
+        } else {
+            None
+        };
+        let weak = crate::model::package_install_option(
+            &res.with,
+            crate::model::PACKAGE_INSTALL_WEAK_DEPS,
+        );
+        let rec = crate::model::package_install_option(
+            &res.with,
+            crate::model::PACKAGE_INSTALL_RECOMMENDS,
+        );
+        if cli.is_none() && weak.is_none() && rec.is_none() {
+            return None;
+        }
+        let mut o = serde_json::Map::new();
+        if let Some(v) = cli.or(weak) {
+            o.insert(
+                "install_weak_deps".into(),
+                json!({
+                    "effective": v,
+                    "source": if cli.is_some() { "command_line" } else { "recipe" },
+                }),
+            );
+        }
+        if let Some(v) = rec {
+            o.insert(
+                "install_recommends".into(),
+                json!({"effective": v, "source": "recipe"}),
+            );
+        }
+        Some(J::Object(o))
     }
 
     /// The applied digest of a resource (see [`Engine::applied_body`]),
@@ -1065,6 +1135,7 @@ mod tests {
         let mut rep = Engine::new_approval_replan(m.clone(), opts(Mode::Plan, t))
             .unwrap()
             .with_observation_batching(false)
+            .with_plan_package_simulation(true)
             .with_approval_binding(binding)
             .run()
             .unwrap();
@@ -1381,6 +1452,175 @@ mod tests {
         assert!(rep.applied_digests.is_none() && rep.binding_kind.is_none());
     }
 
+    /// v1.22.0 (DESIGN §1.6, safe-system-config-edit §4.3): the allowance
+    /// is bound only when present. A resource without `accept_risk` has the
+    /// declared part and applied digest it had before (no new key, and the
+    /// run flags change nothing for it); a declaration is in the declared
+    /// part, the enabled rules are in the applied body, and an apply whose
+    /// `--accept-risk` differs from the approved plan's is refused with
+    /// `approved_plan_mismatch` before the resource is dispatched.
+    #[test]
+    fn the_allowance_is_bound_only_when_present() {
+        use crate::allowance::RiskRule;
+        let k = || Binding::Keyed(Zeroizing::new(KEY.to_vec()));
+        let plain = "version: 1\nresources:\n  - id: a\n    type: file\n    with: { path: /etc/app/a, content: \"a\\n\" }\n";
+        let declared = "version: 1\nresources:\n  - id: a\n    type: file\n    accept_risk: [writable-parent]\n    with: { path: /etc/app/a, content: \"a\\n\" }\n";
+        let flags = || std::collections::BTreeSet::from([RiskRule::WritableParent]);
+        let replan_with = |m: &crate::model::Model,
+                           f: std::collections::BTreeSet<RiskRule>|
+         -> (RunReport, crate::approval_snapshot::ApprovalSnapshot) {
+            let mut rep = Engine::new_approval_replan(m.clone(), opts(Mode::Plan, target()))
+                .unwrap()
+                .with_observation_batching(false)
+                .with_approval_binding(k())
+                .with_accept_risk(f)
+                .run()
+                .unwrap();
+            let snap = rep.approval_snapshot.take().unwrap();
+            (rep, snap)
+        };
+        // The declared part of a resource without the key keeps exactly the
+        // keys it had before v1.22.0.
+        let m = model(plain);
+        let part = frozen_part(&m.resources[0]).unwrap();
+        let keys: Vec<&str> = part
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|k| k.as_str())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "declared_with",
+                "depends_on",
+                "derived_sensitive",
+                "fact_refs",
+                "frozen",
+                "id",
+                "loop_index",
+                "loop_item",
+                "notify",
+                "plugin_origin",
+                "sensitive",
+                "type",
+                "when"
+            ]
+        );
+        // A run that neither declares nor enables an allowance keeps the
+        // report documents it had (no new key, no new text line).
+        let rep = replan_with(&m, Default::default()).0;
+        let doc = crate::output::run_report_json(&rep, "plan");
+        assert!(doc.get("allowances").is_none() && doc.get("allowance_notes").is_none());
+        assert!(rep.allowances.is_empty() && rep.allowance_notes.is_empty());
+        // No declaration: the run flags do not change the applied digest.
+        let d_plain = replan_with(&m, Default::default())
+            .0
+            .applied_digests
+            .unwrap()["a"]
+            .clone();
+        let d_plain_flag = replan_with(&m, flags()).0.applied_digests.unwrap()["a"].clone();
+        assert_eq!(d_plain, d_plain_flag);
+        // A declaration is part of the declared part and of the digest.
+        let md = model(declared);
+        let part = frozen_part(&md.resources[0]).unwrap();
+        assert_eq!(part["accept_risk"], json!(["writable-parent"]));
+        let d_decl = replan_with(&md, Default::default())
+            .0
+            .applied_digests
+            .unwrap()["a"]
+            .clone();
+        let d_decl_flag = replan_with(&md, flags()).0.applied_digests.unwrap()["a"].clone();
+        assert_ne!(d_plain, d_decl, "the declaration is bound");
+        assert_ne!(d_decl, d_decl_flag, "the enabled rules are bound");
+        // Approved with the flag, applied without it (and the reverse):
+        // approved_plan_mismatch before dispatch, nothing written.
+        for (approve, run) in [(flags(), Default::default()), (Default::default(), flags())] {
+            let (rep, snap) = replan_with(&md, approve);
+            let approved = ApprovedPlan::for_tests_from_report(&rep, KEY);
+            let r = Engine::new_approved_apply(
+                md.clone(),
+                opts(Mode::Apply, target()),
+                std::sync::Arc::new(crate::progress::NoopSink),
+                snap,
+                approved,
+            )
+            .unwrap()
+            .with_accept_risk(run)
+            .run()
+            .unwrap();
+            let why = reason(&r, "a");
+            assert!(
+                why.starts_with(&format!("{}: a: content_differs: ", MISMATCH)),
+                "{why}"
+            );
+            assert_eq!(written(&r, "/etc/app/a"), None);
+            assert_ne!(r.status, crate::engine::AggregateStatus::Success);
+        }
+        // The same flags apply.
+        let (rep, snap) = replan_with(&md, flags());
+        let approved = ApprovedPlan::for_tests_from_report(&rep, KEY);
+        let r = Engine::new_approved_apply(
+            md.clone(),
+            opts(Mode::Apply, target()),
+            std::sync::Arc::new(crate::progress::NoopSink),
+            snap,
+            approved,
+        )
+        .unwrap()
+        .with_accept_risk(flags())
+        .run()
+        .unwrap();
+        assert_eq!(
+            r.status,
+            crate::engine::AggregateStatus::Success,
+            "{:?}",
+            reason(&r, "a")
+        );
+    }
+
+    /// v1.22.0 Phase 2-B-R1 (P2B-F02): a declaration that differs from the
+    /// approved plan's (removed, or added) with the same run flags is
+    /// `approved_plan_mismatch` before the resource is dispatched; nothing
+    /// is written.
+    #[test]
+    fn a_declaration_changed_after_approval_is_refused_before_any_write() {
+        use crate::allowance::RiskRule;
+        let k = || Binding::Keyed(Zeroizing::new(KEY.to_vec()));
+        let plain = "version: 1\nresources:\n  - id: a\n    type: file\n    with: { path: /etc/app/a, content: \"a\\n\" }\n";
+        let declared = "version: 1\nresources:\n  - id: a\n    type: file\n    accept_risk: [writable-parent]\n    with: { path: /etc/app/a, content: \"a\\n\" }\n";
+        let flags = || std::collections::BTreeSet::from([RiskRule::WritableParent]);
+        for (approved_src, applied_src) in [(declared, plain), (plain, declared)] {
+            let mut rep =
+                Engine::new_approval_replan(model(approved_src), opts(Mode::Plan, target()))
+                    .unwrap()
+                    .with_observation_batching(false)
+                    .with_approval_binding(k())
+                    .with_accept_risk(flags())
+                    .run()
+                    .unwrap();
+            let snap = rep.approval_snapshot.take().unwrap();
+            let approved = ApprovedPlan::for_tests_from_report(&rep, KEY);
+            let r = Engine::new_approved_apply(
+                model(applied_src),
+                opts(Mode::Apply, target()),
+                std::sync::Arc::new(crate::progress::NoopSink),
+                snap,
+                approved,
+            )
+            .and_then(|e| e.with_accept_risk(flags()).run());
+            match r {
+                Err(e) => assert!(e.message.contains(MISMATCH), "{}", e.message),
+                Ok(r) => {
+                    let why = reason(&r, "a");
+                    assert!(why.starts_with(&format!("{}: a: ", MISMATCH)), "{why}");
+                    assert_eq!(written(&r, "/etc/app/a"), None);
+                    assert_ne!(r.status, crate::engine::AggregateStatus::Success);
+                }
+            }
+        }
+    }
+
     /// Owner #71 section 8.5 (L7.target, back-end defence): the applied
     /// digest binds the approved target path, so changing the path after
     /// approval is refused before dispatch and nothing is written to the
@@ -1425,6 +1665,249 @@ mod tests {
         assert_ne!(r.status, crate::engine::AggregateStatus::Success);
     }
 
+    const PKG: &str = "version: 1\nresources:\n  - id: p\n    type: package\n    with: { name: nano, state: present }\n  - id: f\n    type: file\n    with: { path: /etc/app/f, content: \"f\\n\" }\n";
+
+    fn el() -> FakeTarget {
+        FakeTarget::rocky9().with_fake_fs().with_fs_dir("/etc/app")
+    }
+
+    fn replan_iwd(
+        m: &crate::model::Model,
+        cli: Option<bool>,
+    ) -> (RunReport, crate::approval_snapshot::ApprovalSnapshot) {
+        let mut rep = Engine::new_approval_replan(m.clone(), opts(Mode::Plan, el()))
+            .unwrap()
+            .with_observation_batching(false)
+            .with_install_weak_deps(cli)
+            .with_approval_binding(Binding::Keyed(Zeroizing::new(KEY.to_vec())))
+            .run()
+            .unwrap();
+        let snap = rep.approval_snapshot.take().unwrap();
+        (rep, snap)
+    }
+
+    fn apply_iwd(
+        m: &crate::model::Model,
+        snap: crate::approval_snapshot::ApprovalSnapshot,
+        plan: ApprovedPlan,
+        cli: Option<bool>,
+    ) -> RunReport {
+        Engine::new_approved_apply(
+            m.clone(),
+            opts(Mode::Apply, el()),
+            std::sync::Arc::new(crate::progress::NoopSink),
+            snap,
+            plan,
+        )
+        .unwrap()
+        .with_install_weak_deps(cli)
+        .run()
+        .unwrap()
+    }
+
+    fn dnf_mutations(r: &RunReport) -> usize {
+        r.commands
+            .iter()
+            .filter(|c| {
+                c.program == "/usr/bin/dnf"
+                    && c.args.iter().any(|a| a == "install")
+                    && !c
+                        .args
+                        .iter()
+                        .any(|a| a == "--assumeno" || a == "--downloadonly")
+            })
+            .count()
+    }
+
+    /// v1.22.0 P2A-01 design §11 test 5 (digest stability): without a value
+    /// the applied body has no install-resolution part, so the applied digest
+    /// is the one of earlier releases; a resource that is not a core package
+    /// never depends on `--install-weak-deps`; with it, each value is its
+    /// own digest, and the recipe value and the command-line value differ.
+    #[test]
+    fn the_install_resolution_is_bound_only_when_given() {
+        let digests = |body: &str, cli: Option<bool>| {
+            let (rep, _) = replan_iwd(&model(body), cli);
+            rep.applied_digests.unwrap()
+        };
+        let none = digests(PKG, None);
+        let f = |cli| digests(PKG, cli)["f"].clone().unwrap();
+        let p = |cli| digests(PKG, cli)["p"].clone().unwrap();
+        assert_eq!(f(None), f(Some(false)), "a file never takes it");
+        assert_eq!(f(None), f(Some(true)));
+        assert_eq!(none["p"].clone().unwrap(), p(None), "deterministic");
+        assert_ne!(p(None), p(Some(false)));
+        assert_ne!(p(None), p(Some(true)));
+        assert_ne!(p(Some(false)), p(Some(true)));
+        // The recipe value is its own digest too, and not the command line's.
+        let rec = PKG.replace(
+            "state: present }",
+            "state: present, install_weak_deps: false }",
+        );
+        let r = digests(&rec, None)["p"].clone().unwrap();
+        assert_ne!(r, p(None));
+        assert_ne!(r, p(Some(false)), "the source is bound");
+        // The body itself: no part without a value, the part with one.
+        let m = model(PKG);
+        let mut e = Engine::new(m.clone(), opts(Mode::Plan, el())).unwrap();
+        let body = e.applied_body(&m.resources[0], None).unwrap();
+        assert!(body.get("install_resolution").is_none(), "{body}");
+        let mut e = e.with_install_weak_deps(Some(false));
+        let body = e.applied_body(&m.resources[0], None).unwrap();
+        assert_eq!(
+            body["install_resolution"],
+            json!({"install_weak_deps": {"effective": false, "source": "command_line"}})
+        );
+        let body = e.applied_body(&m.resources[1], None).unwrap();
+        assert!(body.get("install_resolution").is_none());
+        let m = model(&PKG.replace(
+            "state: present }",
+            "state: present, install_recommends: true }",
+        ));
+        let mut e = Engine::new(m.clone(), opts(Mode::Plan, el())).unwrap();
+        assert_eq!(
+            e.install_resolution_body(&m.resources[0]),
+            Some(json!({"install_recommends": {"effective": true, "source": "recipe"}}))
+        );
+        let body = e.applied_body(&m.resources[0], None).unwrap();
+        assert!(body.get("install_resolution").is_some());
+        // A package a plugin type expanded never takes the command line.
+        let mut expanded = m.resources[0].clone();
+        expanded.with.remove("install_recommends");
+        expanded.plugin_origin = Some(crate::plugin::expand::PluginOrigin {
+            plugin_resource_id: "web".into(),
+            plugin_id: "demo".into(),
+            plugin_version: "0.1.0".into(),
+            plugin_sha256: "0".repeat(64),
+            plugin_type: "demo.server".into(),
+            os_refs: Vec::new(),
+        });
+        let e = e.with_install_weak_deps(Some(false));
+        assert_eq!(e.install_resolution_body(&expanded), None);
+        let (eff, rec) =
+            e.package_install_resolution(&expanded, crate::platform::PackageBackend::Dnf);
+        assert_eq!(eff, None);
+        assert_eq!(
+            rec.install_weak_deps.unwrap().status,
+            crate::result::InstallOptionStatus::NotAppliedPluginType
+        );
+    }
+
+    /// v1.22.0 P2A-01 design §11 test 4: an approval taken with one
+    /// `--install-weak-deps` applies with the same value; with the other
+    /// value, or without it, the package resource is refused before it is
+    /// dispatched (`approved_plan_mismatch`, content_differs) and nothing is
+    /// installed. Without a value on both sides it applies as before.
+    #[test]
+    fn an_apply_with_another_install_weak_deps_than_approved_is_refused() {
+        let m = model(PKG);
+        for (planned, applied, ok) in [
+            (Some(false), Some(false), true),
+            (Some(true), Some(true), true),
+            (None, None, true),
+            (Some(false), Some(true), false),
+            (Some(true), Some(false), false),
+            (Some(false), None, false),
+            (None, Some(false), false),
+        ] {
+            let (rep, snap) = replan_iwd(&m, planned);
+            let approved = ApprovedPlan::for_tests_from_report(&rep, KEY);
+            let r = apply_iwd(&m, snap, approved, applied);
+            let case = format!("{planned:?} -> {applied:?}");
+            if ok {
+                assert_eq!(
+                    r.status,
+                    crate::engine::AggregateStatus::Success,
+                    "{case}: {}",
+                    reason(&r, "p")
+                );
+                assert_eq!(dnf_mutations(&r), 1, "{case}");
+                let want = applied.map(|v| {
+                    format!(
+                        "--setopt=install_weak_deps={}",
+                        if v { "True" } else { "False" }
+                    )
+                });
+                for c in r.commands.iter().filter(|c| {
+                    c.program == "/usr/bin/dnf" && c.args.iter().any(|a| a == "install")
+                }) {
+                    let got: Vec<&String> = c
+                        .args
+                        .iter()
+                        .filter(|a| a.starts_with("--setopt=install_weak_deps="))
+                        .collect();
+                    assert_eq!(got, want.iter().collect::<Vec<_>>(), "{case}");
+                }
+            } else {
+                let why = reason(&r, "p");
+                assert!(
+                    why.starts_with(&format!("{}: p: content_differs: ", MISMATCH)),
+                    "{case}: {why}"
+                );
+                assert_eq!(dnf_mutations(&r), 0, "{case}: nothing installed");
+                assert!(
+                    !r.commands.iter().any(|c| c.program == "/usr/bin/dnf"
+                        && c.args.iter().any(|a| a == "--downloadonly")),
+                    "{case}: nothing downloaded"
+                );
+                assert_ne!(r.status, crate::engine::AggregateStatus::Success);
+                let s = mismatch_summary(&r).unwrap();
+                assert_eq!(s["category"], "content_differs");
+                assert_eq!(s["changed"], json!([]), "{case}");
+            }
+        }
+    }
+
+    /// v1.22.0 Phase 2-D: DNF's arch-qualified package name is bound as
+    /// written. `glibc` and `glibc.i686` are different identities: their
+    /// frozen parts and applied digests differ, a plan approved for one
+    /// never applies the other (refused before anything is dispatched), and
+    /// the approved `glibc.i686` installs exactly `glibc.i686`.
+    #[test]
+    fn an_arch_qualified_package_name_is_its_own_approved_identity() {
+        let body = |name: &str| {
+            format!(
+                "version: 1\nresources:\n  - id: p\n    type: package\n    with: {{ name: {name}, state: present }}\n"
+            )
+        };
+        let host = || el().with_package("glibc");
+        let k = || Binding::Keyed(Zeroizing::new(KEY.to_vec()));
+        let (m_bare, m_arch) = (model(&body("glibc")), model(&body("glibc.i686")));
+        let part = frozen_part(&m_arch.resources[0]).unwrap();
+        assert_eq!(part["frozen"]["package_name"], json!("glibc.i686"));
+        assert_ne!(part, frozen_part(&m_bare.resources[0]).unwrap());
+        let (rep_arch, snap_arch) = replan(&m_arch, host(), k());
+        assert_eq!(rep_arch.resources[0].change, crate::result::Change::Changed);
+        let (rep_bare, _) = replan(&m_bare, host(), k());
+        // The bare name is installed already (no dispatch digest needed);
+        // the i686 plan has one, and it is bound to the arch-qualified text.
+        let d_arch = rep_arch.applied_digests.clone().unwrap()["p"].clone();
+        if let Some(d_bare) = rep_bare.applied_digests.clone().unwrap().get("p") {
+            assert_ne!(&d_arch, d_bare);
+        }
+        // Approved glibc.i686, applied with the recipe changed to
+        // glibc.x86_64: refused before the resource is dispatched.
+        let m_other = model(&body("glibc.x86_64"));
+        let approved = ApprovedPlan::for_tests_from_report(&rep_arch, KEY);
+        let r = apply(&m_other, host(), snap_arch, approved);
+        assert!(reason(&r, "p").starts_with(MISMATCH), "{}", reason(&r, "p"));
+        assert_eq!(dnf_mutations(&r), 0);
+        // Approved and applied glibc.i686: installs exactly that operand.
+        let (rep, snap) = replan(&m_arch, host(), k());
+        let approved = ApprovedPlan::for_tests_from_report(&rep, KEY);
+        let r = apply(&m_arch, host(), snap, approved);
+        assert_eq!(
+            r.status,
+            crate::engine::AggregateStatus::Success,
+            "{}",
+            reason(&r, "p")
+        );
+        assert_eq!(dnf_mutations(&r), 1);
+        assert!(r.commands.iter().any(|c| c.program == "/usr/bin/dnf"
+            && c.args.iter().any(|a| a == "-y")
+            && c.args.last().map(String::as_str) == Some("glibc.i686")));
+    }
+
     /// An unkeyed (tunnel) binding never digests a sensitive value, a
     /// controller file or a secret: such a resource has no applied digest
     /// (the approver refuses it; the runner would never run it).
@@ -1440,5 +1923,199 @@ mod tests {
         assert_eq!(ds["s"], None);
         assert_eq!(ds["c"], None);
         assert!(ds["p"].is_some());
+    }
+
+    /// v1.22.0 P2A-01 regression golden (shared body): applied digests and
+    /// apply argv of package recipes without the new fields.
+    fn p2a01_golden_dump() -> String {
+        const R: &str = "version: 1\nresources:\n  - id: a\n    type: package\n    with: { name: nano, state: present }\n  - id: b\n    type: package\n    with: { name: tree, state: present, timeout_seconds: 120, env: { HTTP_PROXY: \"http://proxy.example.com:3128\" } }\n  - id: c\n    type: package\n    with: { name: vim, state: absent }\n  - id: d\n    type: package\n    with: { name: httpd, state: present, creates_accounts: { users: [apache], groups: [apache] } }\n  - id: f\n    type: file\n    with: { path: /etc/app/x.conf, content: \"x\\n\" }\n";
+        let m = model(R);
+        let mut out = String::new();
+        for (name, t) in [
+            (
+                "rocky9",
+                FakeTarget::rocky9()
+                    .with_fake_fs()
+                    .with_fs_dir("/etc/app")
+                    .with_package("vim"),
+            ),
+            (
+                "ubuntu2404",
+                FakeTarget::ubuntu2404()
+                    .with_fake_fs()
+                    .with_fs_dir("/etc/app")
+                    .with_package("vim"),
+            ),
+        ] {
+            let (rep, _) = replan(&m, t.clone(), Binding::Keyed(Zeroizing::new(KEY.to_vec())));
+            out.push_str(&format!(
+                "{name} digests {}\n",
+                serde_json::to_string(&rep.applied_digests).unwrap()
+            ));
+            let rep = Engine::new(m.clone(), opts(Mode::Apply, t))
+                .unwrap()
+                .run()
+                .unwrap();
+            for c in &rep.commands {
+                // v1.22.0 Phase 2-D added read-only commands around an
+                // install (the installed-package list before and after, and
+                // the APT simulation); they are pinned by
+                // `p2d_side_effect_reads_are_the_only_new_commands`. Every
+                // other argv stays byte-identical.
+                if is_p2d_side_effect_read(c) {
+                    continue;
+                }
+                out.push_str(&format!("{name} argv {} {:?}\n", c.program, c.args));
+            }
+        }
+        out
+    }
+
+    fn is_p2d_side_effect_read(c: &crate::executor::CommandRecord) -> bool {
+        use crate::platform::PackageBackend;
+        (c.program == "/usr/bin/apt-get" && PackageBackend::is_apt_install_simulation(&c.args))
+            || (c.program == "/usr/bin/dpkg-query"
+                && c.args == PackageBackend::Apt.versioned_inventory_args())
+            || (c.program == "/usr/bin/rpm"
+                && c.args == PackageBackend::Dnf.versioned_inventory_args())
+    }
+
+    /// v1.22.0 Phase 2-D: the only commands the side-effect report adds to
+    /// the apply of the golden recipe are, per install, one installed-package
+    /// list before and one after the install, and on APT one simulation
+    /// right before it (same resolution argv); the removal (`c`) and the file
+    /// get none. Plan adds nothing on DNF and one simulation per APT install.
+    #[test]
+    fn p2d_side_effect_reads_are_the_only_new_commands() {
+        const R: &str = "version: 1\nresources:\n  - id: a\n    type: package\n    with: { name: nano, state: present }\n  - id: c\n    type: package\n    with: { name: vim, state: absent }\n";
+        let m = model(R);
+        for (apt, t) in [
+            (false, FakeTarget::rocky9().with_package("vim")),
+            (true, FakeTarget::ubuntu2404().with_package("vim")),
+        ] {
+            let rep = Engine::new(m.clone(), opts(Mode::Apply, t.clone()))
+                .unwrap()
+                .run()
+                .unwrap();
+            assert_eq!(rep.status, crate::engine::AggregateStatus::Success);
+            let progs: Vec<&str> = rep
+                .commands
+                .iter()
+                .filter(|c| is_p2d_side_effect_read(c))
+                .map(|c| c.program.as_str())
+                .collect();
+            let want: Vec<&str> = if apt {
+                vec![
+                    "/usr/bin/dpkg-query",
+                    "/usr/bin/apt-get",
+                    "/usr/bin/dpkg-query",
+                ]
+            } else {
+                vec!["/usr/bin/rpm", "/usr/bin/rpm"]
+            };
+            assert_eq!(progs, want);
+            // Before the one install mutation and after it, in that order.
+            let idx = |f: &dyn Fn(&crate::executor::CommandRecord) -> bool| {
+                rep.commands.iter().position(f).unwrap()
+            };
+            let mutation = idx(&|c| {
+                c.args.iter().any(|a| a == "-y")
+                    && c.args.iter().any(|a| a == "install")
+                    && !c.args.iter().any(|a| a == "--downloadonly")
+            });
+            let first = idx(&|c| is_p2d_side_effect_read(c));
+            let last = rep
+                .commands
+                .iter()
+                .rposition(is_p2d_side_effect_read)
+                .unwrap();
+            assert!(first < mutation && mutation < last);
+            // Only the terminal CLI's plan runs the APT simulation.
+            for cli in [false, true] {
+                let plan = Engine::new(m.clone(), opts(Mode::Plan, t.clone()))
+                    .unwrap()
+                    .with_observation_batching(false)
+                    .with_plan_package_simulation(cli)
+                    .run()
+                    .unwrap();
+                let reads: Vec<&crate::executor::CommandRecord> = plan
+                    .commands
+                    .iter()
+                    .filter(|c| is_p2d_side_effect_read(c))
+                    .collect();
+                assert_eq!(reads.len(), usize::from(apt && cli));
+                assert!(reads.iter().all(|c| c.program == "/usr/bin/apt-get"));
+            }
+        }
+    }
+
+    /// v1.22.0 Phase 2-D (requirement 5): what an install also changes is
+    /// never part of the applied digest. Two targets whose resolvers differ
+    /// (one install also removes a package, the other does not) give the
+    /// same digests, and an approval taken on one applies on the other: the
+    /// difference is reported, not refused.
+    #[test]
+    fn p2d_side_effects_never_enter_the_applied_digest() {
+        const R: &str = "version: 1\nresources:\n  - id: a\n    type: package\n    with: { name: chrony, state: present }\n";
+        let m = model(R);
+        let plain = FakeTarget::ubuntu2404().with_package("systemd-timesyncd");
+        let mut conflicting = plain.clone();
+        conflicting
+            .pkgdb
+            .install_removes
+            .push("systemd-timesyncd".into());
+        let key = || Binding::Keyed(Zeroizing::new(KEY.to_vec()));
+        let (rep_plain, snap) = replan(&m, plain.clone(), key());
+        let (rep_conf, _) = replan(&m, conflicting.clone(), key());
+        assert_eq!(rep_plain.applied_digests, rep_conf.applied_digests);
+        assert!(rep_plain.applied_digests.as_ref().unwrap()["a"].is_some());
+        let k = ("a".to_string(), None);
+        assert_ne!(rep_plain.package_effects[&k], rep_conf.package_effects[&k]);
+        // Approved where the install removes nothing; applied where it does.
+        let approved = ApprovedPlan::for_tests_from_report(&rep_plain, KEY);
+        let r = apply(&m, conflicting, snap, approved);
+        assert_eq!(
+            r.status,
+            crate::engine::AggregateStatus::Success,
+            "{:?}",
+            r.resources
+        );
+        let fx = &r.package_effects[&k];
+        let actual = fx.actual.as_ref().unwrap();
+        match actual {
+            crate::package_effects::Knowledge::Determined { set, .. } => {
+                assert_eq!(set.count(crate::package_effects::EffectKind::Remove), 1)
+            }
+            other => panic!("{other:?}"),
+        }
+        // v1.22.0 Phase 2-D-R1: what this apply shows is its own prediction
+        // (here: a removal the approved plan's preview did not have), and it
+        // is labelled so; nothing presents it as the approved plan's.
+        assert_eq!(fx.stage, crate::package_effects::Stage::Apply);
+        assert_ne!(fx.preview, rep_plain.package_effects[&k].preview);
+        let j = fx.to_json();
+        assert_eq!(j["preview"]["moment"], "before_change");
+        let text = fx.text_lines().join("\n");
+        assert!(
+            text.contains("(predicted by apply right before the change, "),
+            "{text}"
+        );
+        assert!(!text.contains("plan preview"), "{text}");
+        let planned = &rep_plain.package_effects[&k];
+        assert_eq!(planned.to_json()["preview"]["moment"], "plan");
+    }
+
+    /// Design §11 tests 2 and 5, "unset is unchanged": without the new
+    /// fields and without `--install-weak-deps`, the applied digests (keyed
+    /// binding) and every apply argv on an EL and an Ubuntu target are
+    /// byte-identical to the base before this change (`cdbeac1d`, v1.21.1 +
+    /// the v1.22.0 Phase 2-A designs). The fixture was produced by this
+    /// same function run on that base tree.
+    #[test]
+    fn p2a01_unset_is_byte_identical_to_the_base() {
+        assert_eq!(
+            p2a01_golden_dump(),
+            include_str!("../tests/fixtures/p2a01/unset_golden.txt")
+        );
     }
 }

@@ -228,10 +228,11 @@ parent chain Sinter has accepted, and it refuses rather than guessing.
 - Directories others can write without the sticky bit, shared directories owned
   by another account, and shared directories inside another account's tree stay
   refused.
-- **Listed writable directories**: a recipe can list a directory others can
-  write without the sticky bit in
-  [`allow_writable_parents`](/en/reference/recipe-format/#allow_writable_parents).
-  Run as root, it is then accepted as the direct parent for creating, replacing
+- **Writable directories with the allowance**: a resource can declare
+  [`accept_risk: [writable-parent]`](/en/reference/recipe-format/#writable-parent)
+  for a directory others can write without the sticky bit, and the run enables
+  it with `--accept-risk writable-parent`. Run as root, the directory is then
+  accepted as the direct parent for creating, replacing
   or removing the whole file only; a change of owner, group or mode alone and
   `validate` stay refused there, the existing file must be root's with one hard
   link and at most 256 KiB (and still the same file when it is read), and every

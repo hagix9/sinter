@@ -1,0 +1,25 @@
+# Synthetic playbook written for the Sinter converter tests: objects that are
+# valid alone but that Sinter does not accept together in one recipe.
+- name: Conflicts
+  hosts: all
+  become: true
+  tasks:
+    - name: Swappiness
+      sysctl:
+        name: vm.swappiness
+        value: 10
+    - name: A file on the path the sysctl resource owns
+      copy:
+        dest: /etc/sysctl.d/90-sinter-vm.swappiness.conf
+        content: "vm.swappiness = 10\n"
+        mode: "0644"
+    - name: Same package twice
+      apt:
+        name: [git, git]
+    - name: Installed
+      apt:
+        name: git
+    - name: Removed again
+      apt:
+        name: git
+        state: absent

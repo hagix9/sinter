@@ -85,6 +85,7 @@ class RFixture(tvas.Fixture):
         mpath = f"release/evidence/v{VERSION}/acceptance-manifest.json"
         self.D = v115.commit_on(self.repo, [self.rc], {mpath: self.manifest_bytes, "README.md": "Sinter 9.9.9\n"},
                                 "docs: v9.9.9")
+        self._tier_order()
         p = self.make(self.set)
         assert p.returncode == 0, p.stderr
         self.digest = p.stdout.strip()
@@ -93,7 +94,30 @@ class RFixture(tvas.Fixture):
         return run([sys.executable, MAKE, out, "--acceptance", acceptance or self.acceptance,
                     "--evidence", self.evidence, "--collector", os.path.join(self.repo, "release/acceptance-harness/collect-evidence.py"),
                     *sum((["--collector-run", d] for d in self.collector_runs), []), "--rc-tree", self.tree]
-                   + (["--docs-commit", self.D, "--rc-repo", self.repo] if docs else []))
+                   + (["--docs-commit", self.D, "--rc-repo", self.repo] if docs else [])
+                   + ["--tier-record", self.tier_record, "--tier-approval", self.tier_approval,
+                      "--build-start", self.build_start])
+
+    def _tier_order(self):
+        """v1.22.0: the step-2 tier record, the Owner's approval of it and the build start, in this order
+        (release/tier_order.py; synthetic, fixed times before the fixture runs)."""
+        tier = {"full": "F", "representative": "R", "patch": "P"}[self.scope]
+        rec = (json.dumps({"schema": "sinter-tier-assessment/1", "tier": tier, "acceptance_scope": self.scope,
+                           "required_targets": list(LABELS), "recorded_at": "2025-12-31T20:00:00Z"},
+                          indent=2, sort_keys=True) + "\n").encode()
+        self.tier_record = os.path.join(self.root, "tier", "TIER_ASSESSMENT.json")
+        write(self.tier_record, rec)
+        appr = (json.dumps({"schema": "sinter-tier-approval/1", "tier_record_sha256": H(rec), "tier": tier,
+                            "acceptance_scope": self.scope, "required_targets": list(LABELS),
+                            "approved_at": "2025-12-31T21:00:00Z", "approved_by": "Owner",
+                            "owner_statement_ref": "SYNTHETIC-TIER-APPROVAL"}, indent=2, sort_keys=True) + "\n").encode()
+        self.tier_approval = os.path.join(self.root, "tier", "TIER-APPROVAL.json")
+        write(self.tier_approval, appr)
+        self.build_start = os.path.join(self.root, "tier", "BUILD-START.json")
+        write(self.build_start, (json.dumps({"schema": "sinter-build-start/1", "rc_commit": self.rc,
+                                             "started_at": "2025-12-31T22:00:00Z", "tier_record_sha256": H(rec),
+                                             "tier_approval_sha256": H(appr), "tier": tier,
+                                             "acceptance_scope": self.scope}, indent=2, sort_keys=True) + "\n").encode())
 
     def level(self, lb):
         return LEVELS[lb] if self.scope == "representative" else "full"
@@ -313,13 +337,63 @@ class Base(unittest.TestCase):
 
 
 class TierRGo(Base):
+    def test_make_refuses_a_set_without_the_tier_decision_before_the_build(self):
+        """v1.22.0 (V117-L21, repeated in v1.21.0): no approval set unless the tier record and the Owner's
+        approval of it came before the builder start (release/tier_order.py verify)."""
+        f = self.f
+        keep = (f.tier_record, f.tier_approval, f.build_start)
+        appr = json.loads(read(f.tier_approval))
+        start = json.loads(read(f.build_start))
+
+        def alt(name, doc):
+            path = os.path.join(self.work, name)
+            write(path, json.dumps(doc, indent=2, sort_keys=True) + "\n")
+            return path
+
+        late_appr = alt("late-approval.json", dict(appr, approved_at="2025-12-31T23:00:00Z"))
+        late_start = dict(start, tier_approval_sha256=H(read(late_appr, "rb")))
+        cases = {
+            "no tier record": (os.path.join(self.work, "none.json"), f.tier_approval, f.build_start),
+            "no Owner approval": (f.tier_record, os.path.join(self.work, "none.json"), f.build_start),
+            "approved after the build start": (f.tier_record, late_appr, alt("start-late-appr.json", late_start)),
+            "recorded after the build start": (f.tier_record, f.tier_approval,
+                                               alt("start-early.json", dict(start, started_at="2025-12-31T19:00:00Z"))),
+            "build start of another commit": (f.tier_record, f.tier_approval,
+                                              alt("start-other.json", dict(start, rc_commit="1" * 40))),
+            "lower tier approved than accepted": None,
+        }
+        try:
+            for name, files in cases.items():
+                with self.subTest(name):
+                    if files is None:   # the approved tier is F, the acceptance only R: a tier is never lowered
+                        rec = json.loads(read(keep[0]))
+                        rec.update(tier="F", acceptance_scope="full")
+                        r = alt("tier-f.json", rec)
+                        a = alt("appr-f.json", dict(appr, tier="F", acceptance_scope="full", tier_record_sha256=H(read(r, "rb"))))
+                        files = (r, a, alt("start-f.json", dict(start, tier="F", acceptance_scope="full",
+                                                                tier_record_sha256=H(read(r, "rb")),
+                                                                tier_approval_sha256=H(read(a, "rb")))))
+                    f.tier_record, f.tier_approval, f.build_start = files
+                    out = os.path.join(self.work, "refused-" + name.replace(" ", "-"))
+                    p = f.make(out)
+                    self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                    self.assertIn("tier decision order refused", p.stderr)
+                    self.assertFalse(os.path.exists(out))
+        finally:
+            f.tier_record, f.tier_approval, f.build_start = keep
+        # the same files in the right order: the set is made, with the digest of the fixture's own set
+        out = os.path.join(self.work, "again")
+        p = f.make(out)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, f.digest), p.stderr)
+
     def test_tier_r_set_is_v4_pending_and_shows_levels_and_environment(self):
         p = self.verify(evidence=True)
         self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
         self.assertNotIn("FAIL", p.stderr)
         self.assertIn("RESULT: PENDING_OWNER_APPROVAL (set valid", p.stdout)
         self.assertNotIn("WITH_EXCEPTIONS", p.stdout)
-        for line in (f"ACCEPTANCE scope=representative verdict=GO compat_profile=2 {H(self.f.profiles_raw)}",
+        for line in (# the shipped profile: version 5 (v1.22.0 Phase 2-D-R1; version 4 was DNF NAME.ARCH, version 3 was the OD-P2B-2 kit revision)
+                     f"ACCEPTANCE scope=representative verdict=GO compat_profile=5 {H(self.f.profiles_raw)}",
                      "TARGET alma9 level=compat profile=compat-alma verdict=PASS_PROFILE execution=emulated driver=lima-qemu",
                      "TARGET rocky9 level=full profile=- verdict=PASS execution=emulated driver=lima-qemu",
                      "G run 01 (last): one row per label that ran, PASS or (compat level) PASS_PROFILE",

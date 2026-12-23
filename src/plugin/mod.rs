@@ -22,6 +22,8 @@ pub mod apache;
 pub mod apache_runtime;
 #[cfg(all(test, unix))]
 mod apache_tests;
+#[cfg(unix)]
+pub mod api;
 pub mod bundle;
 pub(crate) mod config_run;
 pub mod describe;
@@ -607,6 +609,28 @@ pub(crate) fn load_tiers(
     dev: bool,
     after_open: &mut dyn FnMut(&str),
 ) -> Result<PluginSet> {
+    load_all(
+        root,
+        enabled,
+        first_party,
+        v2_registry,
+        dev,
+        after_open,
+        false,
+    )
+}
+
+/// [`load_tiers`]; with `verify_only` (list and verify, never a recipe) an
+/// API plugin whose files are valid is no error. It is never in the result.
+pub(crate) fn load_all(
+    root: &PluginRoot,
+    enabled: &[PluginRef],
+    first_party: &[FirstPartyCatalog],
+    v2_registry: &v2::V2Registry,
+    dev: bool,
+    after_open: &mut dyn FnMut(&str),
+    verify_only: bool,
+) -> Result<PluginSet> {
     if enabled.is_empty() {
         return Ok(PluginSet::default());
     }
@@ -625,7 +649,7 @@ pub(crate) fn load_tiers(
     #[cfg(unix)]
     let stores = tier::Stores::open(&root.dir, dev, &mut seam)?;
     #[cfg(not(unix))]
-    let _ = dev;
+    let _ = (dev, verify_only);
     // A root with only a third-party or development store has no trust.toml;
     // every other root reads it exactly as before (also its absence error).
     #[cfg(unix)]
@@ -655,8 +679,12 @@ pub(crate) fn load_tiers(
     for r in enabled {
         #[cfg(unix)]
         if let Some(kind) = tier::choose(r, &trust, &stores, first_party)? {
-            tier::load_one(&root.dir, &stores, kind, r, &mut set, &mut seam)?;
-            continue;
+            match tier::load_one(&root.dir, &stores, kind, r, &mut set, &mut seam)? {
+                tier::Loaded::Api if !verify_only => {
+                    return Err(api::not_executable(&r.id, &r.version))
+                }
+                tier::Loaded::Api | tier::Loaded::Programs => continue,
+            }
         }
         let trusted = trust
             .plugins
@@ -680,6 +708,13 @@ pub(crate) fn load_tiers(
         if loaded.sha256 != trusted.sha256 {
             return Err(refuse(format!(
                 "{}: does not match the sha256 pinned in the trust file",
+                shown
+            )));
+        }
+        #[cfg(unix)]
+        if api::is_api_plugin(&loaded.bytes) {
+            return Err(refuse(format!(
+                "{}: an external API plugin (format 2, transport https) is never used through trust.toml; it is installed as a package with `sinter plugin install`, and this Sinter cannot run it",
                 shown
             )));
         }

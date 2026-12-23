@@ -1,0 +1,28 @@
+# Package manifest. package.sh of ../../plugin-starter fills in the sha256
+# values of the packaged copy.
+format = 1
+
+[package]
+id = "example_api"
+version = "0.1.0"
+publisher = "example-publisher"
+license = "MIT"
+summary = { en = "Minimal external API plugin: one setting of a fictional service" }
+
+[compat]
+sinter = ">=1.22.0, <2.0.0"
+plugin_format = 2
+# An API plugin has no target host.
+os = []
+
+[permissions]
+observe = ["account_get", "mode_get"]
+mutate = ["mode_set"]
+
+[[file]]
+path = "catalogs/example_api-0.1.0.catalog.toml"
+sha256 = ""
+
+[[file]]
+path = "plugins/example_api-0.1.0.plugin.toml"
+sha256 = ""

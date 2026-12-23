@@ -34,7 +34,7 @@ Common to every `merge`:
 
 | Parameter | Required | Type | Default | Description |
 |-----------|----------|------|---------|-------------|
-| `path` | yes | string (absolute path) | — | The file. Same rules as `file.path`. DNF configuration is refused (see [Paths that are refused](#paths-that-are-refused)). |
+| `path` | yes | string (absolute path) | — | The file. Same rules as `file.path`. In DNF, RPM and APT trust configuration a change that switches package trust off needs an allowance (see [Package configuration](#package-configuration-v1220)). |
 | `merge` | yes | string | — | `line`, `block` or `key_value`. |
 | `state` | no | string | `present` | `present` or `absent` — of the managed part, not of the file. |
 | `create` | no | boolean | `false` | Whether a file that does not exist may be created (`state: present` only). |
@@ -231,21 +231,25 @@ timeout_seconds = 30
   hand on a copy of the file.
 - An error that was in the file before also refuses the change: the whole file
   is checked.
-- Not possible directly in a directory listed in `allow_writable_parents`, and
-  refused through the tunnel, exactly as for `file`.
+- Not possible directly in a directory others can write to (with the
+  allowance `writable-parent`), and refused through the tunnel, exactly as for
+  `file`.
 
-### Paths that are refused
+### Package configuration (*v1.22.0+*)
 
-`file_merge` does not edit DNF configuration. A `path` that is
-`/etc/yum.conf`, or is inside `/etc/yum.repos.d/`, `/etc/distro.repos.d/`,
-`/etc/dnf/` (for example `dnf.conf`, `modules.d/`, `vars/`), `/etc/yum/`,
-`/etc/rpm/` (RPM macros) or `/etc/pki/rpm-gpg/` (signing keys), is a validation error
-when the recipe is loaded. One added line there could switch off package
-signature checking (`gpgcheck=0`). Manage repositories with
-[`dnf_repository`](/en/reference/resources/dnf_repository/) and module
-streams with [`dnf_module`](/en/reference/resources/dnf_module/), which keep
-package signature checking, or write a whole file with
-[`file`](/en/reference/resources/file/).
+From v1.22.0 `file_merge` edits DNF, YUM, RPM and APT configuration like any
+other file (earlier versions refused every path below `/etc/dnf`, `/etc/yum*`,
+`/etc/yum.repos.d`, `/etc/distro.repos.d`, `/etc/rpm` and `/etc/pki/rpm-gpg`
+when the recipe was loaded). A change that would switch package signature or
+transport checks off (for example a `gpgcheck=0` line in a `.repo` file, or
+`[trusted=yes]` on an APT source) is refused in plan and apply by the content
+rule [`package-trust`](/en/reference/recipe-format/#package-trust-v1220)
+unless the resource declares `accept_risk: [package-trust]` and the run passes
+`--accept-risk package-trust`. Weak settings already in the file that the
+change does not touch do not block it. For repositories and module streams,
+[`dnf_repository`](/en/reference/resources/dnf_repository/) and
+[`dnf_module`](/en/reference/resources/dnf_module/) remain the recommended
+types: they understand the section and the module state, not only lines.
 
 ### When the file does not exist
 
@@ -256,9 +260,9 @@ package signature checking, or write a whole file with
 | `absent` | either | Nothing to do: compliant and unchanged. The file is not created. |
 
 The parent directory must exist, exactly as for `file`, and passes the same
-trust boundary (a directory listed in
-[`allow_writable_parents`](/en/reference/recipe-format/#allow_writable_parents)
-is accepted for the whole-file publication `file_merge` makes; audit of a path
+trust boundary (a directory others can write to is, with the allowance
+[`writable-parent`](/en/reference/recipe-format/#writable-parent),
+accepted for the whole-file publication `file_merge` makes; audit of a path
 whose direct parent others can write reads it without following links). In
 such a directory the existing file may be one another account renamed there,
 and `file_merge` keeps its content, so: plan shows only the sizes (never the

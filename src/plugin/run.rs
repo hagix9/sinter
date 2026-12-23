@@ -225,12 +225,23 @@ impl Engine {
         if let Some(set) = self.model.plugins.clone() {
             let missing = unallowed_mutations(&set, res);
             if !missing.is_empty() {
-                return Err(SinterError::schema(format!(
-                    "{}: resource type {} could need mutate operations the trust file does not allow: {}",
-                    res.id,
-                    res.type_,
-                    missing.join(", ")
-                )));
+                return Err(SinterError::schema(
+                    match store_permit(&set, &res.type_, &missing) {
+                        None => format!(
+                            "{}: resource type {} could need mutate operations the trust file does not allow: {}",
+                            res.id,
+                            res.type_,
+                            missing.join(", ")
+                        ),
+                        Some(command) => format!(
+                            "{}: resource type {} could need mutate operations that are not allowed: {} (allow them with {})",
+                            res.id,
+                            res.type_,
+                            missing.join(", "),
+                            command
+                        ),
+                    },
+                ));
             }
         }
         let mut obs = self.plugin_observe_resource(res, item)?;
@@ -1593,6 +1604,34 @@ pub(crate) fn unallowed_mutations(set: &PluginSet, res: &FrozenResource) -> Vec<
     out.into_iter().collect()
 }
 
+/// The command that allows `ops` of a third-party or development plugin: the
+/// permission is in its store, not in trust.toml.
+fn permit_command(plugin: &VerifiedPlugin, catalog: &VerifiedCatalog, ops: &str) -> String {
+    let dev = catalog.registry() == "unsigned-dev";
+    format!(
+        "`sinter plugin permit {}@{} --allow-mutate {}{}`",
+        plugin.id(),
+        plugin.version(),
+        ops,
+        if dev { " --dev" } else { "" }
+    )
+}
+
+/// [`permit_command`] for the plugin that provides `type_`; `None` for a
+/// first-party plugin (allowed under `allowed_mutate` in trust.toml).
+fn store_permit(set: &PluginSet, type_: &str, missing: &[String]) -> Option<String> {
+    let (plugin, _) = set.resource_type(type_)?;
+    let catalog = set.catalog(plugin.catalog()?)?;
+    catalog.origin()?;
+    // Without the notes about a state that has no operation.
+    let ops: Vec<&str> = missing
+        .iter()
+        .map(String::as_str)
+        .filter(|o| catalog.op(o).is_some())
+        .collect();
+    Some(permit_command(plugin, catalog, &ops.join(",")))
+}
+
 /// Refuse, before any target is contacted, a model that plan or apply could
 /// not finish because a plugin resource could need a mutate operation the
 /// trust file does not allow (C1, DESIGN §38.4, §38.11). Every resource is
@@ -1609,6 +1648,15 @@ pub fn require_allowed_mutations(model: &crate::model::Model) -> Result<()> {
         }
         let missing = unallowed_mutations(set, res);
         if !missing.is_empty() {
+            if let Some(command) = store_permit(set, &res.type_, &missing) {
+                return Err(SinterError::schema(format!(
+                    "{}: resource type {} could need mutate operations that are not allowed: {}; plan and apply refuse it before contacting any target (allow them with {}, or use audit, which runs observe operations only)",
+                    res.id,
+                    res.type_,
+                    missing.join(", "),
+                    command
+                )));
+            }
             return Err(SinterError::schema(format!(
                 "{}: resource type {} could need mutate operations the trust file does not allow: {}; plan and apply refuse it before contacting any target (allow them under allowed_mutate, or use audit, which runs observe operations only)",
                 res.id,
@@ -1637,6 +1685,15 @@ pub fn require_allowed_mutations(model: &crate::model::Model) -> Result<()> {
             }
             match super::resolve_handler(set, plugin, op) {
                 Some((_, _, o)) if o.is_enabled() => {}
+                Some((p, c, _)) if c.origin().is_some() => {
+                    return Err(SinterError::schema(format!(
+                        "handler {}: operation {} of plugin {} is not allowed; plan and apply refuse it before contacting any target (allow it with {})",
+                        h.id,
+                        op,
+                        plugin,
+                        permit_command(p, c, op)
+                    )))
+                }
                 Some(_) => {
                     return Err(SinterError::schema(format!(
                         "handler {}: operation {} of plugin {} is not allowed by the trust file; plan and apply refuse it before contacting any target (allow it under allowed_mutate)",

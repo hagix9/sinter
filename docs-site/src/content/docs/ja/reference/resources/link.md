@@ -56,6 +56,9 @@ description: シンボリックリンクを管理する。
 
 すべての対応ターゲットに適用されます。リンク作成は
 [`file`](/ja/reference/resources/file/#信頼境界) と同じ親パスの信頼境界を使います。
+他のアカウントが書き込めるディレクトリの直下のリンクは、リソースが許可
+[`writable-parent`](/ja/reference/recipe-format/#writable-parent) を宣言していても
+拒否します（`link` に宣言はできますが、その許可はファイル全体だけが対象です）。
 
 ## 関連
 

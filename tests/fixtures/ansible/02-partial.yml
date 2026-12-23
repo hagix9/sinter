@@ -1,0 +1,67 @@
+# Synthetic playbook written for the Sinter converter tests. Every task here
+# converts, but some effect of the Ansible task is not reproduced (partial).
+- name: Partial conversions
+  hosts: db_servers
+  become: yes
+  tasks:
+    - name: Refresh the package lists and install
+      apt:
+        name: postgresql
+        state: present
+        update_cache: yes
+        cache_valid_time: 3600
+    - name: Swappiness
+      ansible.posix.sysctl:
+        name: vm.swappiness
+        value: "10"
+    - name: Forwarding, file only
+      sysctl:
+        name: net.ipv4.ip_forward
+        value: 1
+        reload: no
+    - name: Configuration with a backup copy
+      copy:
+        dest: /etc/db-tuning.conf
+        content: "shared_buffers = 128MB\n"
+        mode: "0644"
+        backup: yes
+    - name: Operator with exact groups
+      user:
+        name: operator1
+        groups: wheel,adm
+        create_home: no
+    - name: Account with home creation and a comment
+      user:
+        name: report
+        comment: Report generator
+    - name: Account with a password hash
+      user:
+        name: dbadmin
+        password: "$6$synthetic$notarealhash"
+        create_home: false
+    - name: Removed account with home
+      user:
+        name: tempuser
+        state: absent
+        remove: yes
+    - name: Registered result
+      ansible.builtin.service:
+        name: postgresql
+        state: started
+      register: pg_started
+    - name: Notify a handler that is not converted
+      copy:
+        dest: /etc/db-extra.conf
+        content: "x = 1\n"
+        mode: "0644"
+      notify: run migration
+    - name: INI backup
+      ini_file:
+        path: /etc/db.ini
+        section: server
+        option: port
+        value: "5432"
+        backup: true
+  handlers:
+    - name: run migration
+      ansible.builtin.command: /usr/local/bin/migrate

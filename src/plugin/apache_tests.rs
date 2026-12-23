@@ -3796,3 +3796,59 @@ fn r0_od6_a_later_plan_or_audit_after_an_unconfirmed_start_reports_no_success() 
         assert_ne!(x.status, AuditResourceStatus::Compliant, "{:?}", x);
     }
 }
+
+/// v1.22.0 P2D-F04: a configuration-file type of a plugin needs
+/// `/usr/bin/getfattr` too. After a `package` resource that installs `attr`,
+/// plan defers it and apply checks and publishes it in the same run.
+#[test]
+fn p2d_f04_a_plugin_file_after_the_attr_package_is_deferred_then_applied() {
+    let s = Setup::new();
+    let m = |attr: &str| {
+        s.model(&site(DOCS).replace("resources:\n", &format!("resources:\n{attr}")))
+            .unwrap()
+    };
+    let attr = "  - id: tools\n    type: package\n    with: { name: attr, state: present }\n";
+    let missing = || {
+        let mut t = host();
+        t.executables.remove("/usr/bin/getfattr");
+        t
+    };
+    // Without the package resource: refused in plan, as before.
+    let r = Engine::new(m(""), opts(Mode::Plan, missing()))
+        .unwrap()
+        .run();
+    let said = match &r {
+        Ok(r) => docs(r).reason.clone().unwrap_or_default(),
+        Err(e) => e.message.clone(),
+    };
+    assert!(
+        said.contains("the target has no /usr/bin/getfattr"),
+        "{said}"
+    );
+    let r = Engine::new(m(attr), opts(Mode::Plan, missing()))
+        .unwrap()
+        .run()
+        .unwrap();
+    let d = docs(&r);
+    assert!(d.unknown && !d.is_failure(), "{d:?}");
+    assert!(
+        d.reason.as_deref().unwrap().starts_with(
+            "parent path check deferred to apply: the target has no /usr/bin/getfattr now, and package resource tools is to install"
+        ),
+        "{:?}",
+        d.reason
+    );
+    let mut ready = running(host(), true).with_observations("httpd", vec![exited(0, "")]);
+    ready.executables.remove("/usr/bin/getfattr");
+    let r = Engine::new(m(attr), opts(Mode::Apply, ready))
+        .unwrap()
+        .run()
+        .unwrap();
+    assert_eq!(
+        r.status,
+        crate::engine::AggregateStatus::Success,
+        "{:?}",
+        r.resources
+    );
+    assert_eq!(docs(&r).change, Change::Changed);
+}

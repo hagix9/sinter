@@ -13,6 +13,7 @@
 #   8. the raw log exists and is non-empty
 #   9. the raw log belongs to THIS run (acceptance start >= run start)
 # Any anomaly, unparsable input, contradiction, id/clock mismatch => non-PASS.
+# A run stopped on a missing target prerequisite (exit 94) => PRECONDITION_MISSING.
 #
 # NOT APPLICABLE (v1.15.0, DESIGN §47.3): a `== check <id> NOT_APPLICABLE
 # <reason>` line is accepted only when the applicability table lists (id,
@@ -81,6 +82,33 @@ PROOFS = {
         r"^== observe v117-kernel-core(?: .*)?$",
         r"^== observe v117-kernel-core family=(redhat|debian|unknown) versions=(\d+)$",
         lambda m: m.group(1) == "redhat" and int(m.group(2)) < 2),
+    # v1.22.0 (v1-acceptance-plan.md §4.4): no installable zlib.i686 beside the host's zlib
+    "MULTILIB_NOT_INSTALLABLE": (
+        r"^== observe v122-dnf-multiarch(?: .*)?$",
+        r"^== observe v122-dnf-multiarch family=(redhat|debian|unknown) probe=(\S+) installed=(yes|no) transaction=(additions|other|none|error|not-run) source=(cache|refresh|none)$",
+        lambda m: m.group(1) == "redhat" and m.group(2) == "zlib.i686" and m.group(3) == "no" and m.group(4) in ("none", "other")),
+    # v1.22.0 2-D-R1 (v1-acceptance-plan.md §4.5): groups S, B and C
+    "NOT_RHEL_FAMILY": (
+        r"^== observe v116-os(?: .*)?$",
+        r"^== observe v116-os family=(debian|redhat|unknown) major=(\d+|unknown) dnf=(absent|file|link:\S+)$",
+        lambda m: m.group(1) == "debian" and m.group(3) == "absent"),
+    "SELINUX_NOT_INSTALLED": (
+        r"^== observe v122-selinux(?: .*)?$",
+        r"^== observe v122-selinux getenforce=(present|absent) mode=(\S+)$",
+        lambda m: m.group(1) == "absent" and m.group(2) == "none"),
+    "SELINUX_PRESENT": (
+        r"^== observe v122-selinux(?: .*)?$",
+        r"^== observe v122-selinux getenforce=(present|absent) mode=(\S+)$",
+        lambda m: m.group(1) == "present" and m.group(2) in ("Enforcing", "Permissive", "Disabled")),
+    "NOT_EL10_CRYPTO_CASE": (
+        r"^== observe v122-crypto(?: .*)?$",
+        r"^== observe v122-crypto tool=(present|absent) nosha1=(present|absent) legacy=(present|absent)$",
+        lambda m: (m.group(1) == "present" and m.group(2) == "present") or m.groups() == ("absent", "absent", "absent")),
+    # v1.22.0 (v1-acceptance-plan.md §4.1, §4.3): checks of APT's own options on an EL host
+    "NOT_APT_HOST": (
+        r"^== observe v116-os(?: .*)?$",
+        r"^== observe v116-os family=(debian|redhat|unknown) major=(\d+|unknown) dnf=(absent|file|link:\S+)$",
+        lambda m: m.group(1) == "redhat" and m.group(3) != "absent"),
 }
 
 
@@ -159,6 +187,14 @@ def main():
     text = read(raw_path)
     if not text or not text.strip():
         print("NO_RAW_LOG"); return VERDICTS_NONPASS_EXIT
+
+    # ENVIRONMENT PRECONDITION (v1.22.0, V0 finding H-8): acceptance-target.sh
+    # stopped before any check because a documented target prerequisite is
+    # missing (exit 94, `== acceptance precondition MISSING ...`). Either sign
+    # alone gives the same non-pass verdict; it is an environment failure, never
+    # a product FAIL and never a pass.
+    if acc_rc == "94" or re.search(r"^== acceptance precondition MISSING", text, re.M):
+        print("PRECONDITION_MISSING"); return VERDICTS_NONPASS_EXIT
 
     ids_text = read(ids_path)
     if not ids_text:

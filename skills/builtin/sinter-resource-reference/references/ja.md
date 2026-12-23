@@ -64,7 +64,7 @@ MCP: `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host` /
 | `ini_file` | v1.19.0 | INI 形式のファイル 1 つの名前付きセクションの宣言したキー | `path`、`settings`（`section`、`key`、`value` / `state: absent`）、`create`、`create_sections` | 全 | 不可 |
 | `dnf_repository` | v1.16.0 | `/etc/yum.repos.d` の `[id]` セクション 1 つ | `name`、`file`、`enabled`、`baseurl`、`gpgcheck`、`gpgkey`、`state`。`excludepkgs`、`includepkgs`、`priority`、`cost`、`proxy` などのオプション（v1.19.0 以降） | DNF 4: RHEL 系 9 / 10 | 可（v1.17.0 以降、読み取りのみ） |
 | `dnf_module` | v1.16.0 | DNF 4 モジュールストリームの状態 | `name`、`stream`、`state`（`enabled`、`disabled`、`reset`） | DNF 4: RHEL 系 9 | 可（v1.17.0 以降、読み取りのみ） |
-| `crypto_policy` | v1.16.0 | システム全体の暗号ポリシー | `policy`、`allow_weaker` | RHEL 系 9 / 10 | 不可 |
+| `crypto_policy` | v1.16.0 | システム全体の暗号ポリシー | `policy` | RHEL 系 9 / 10 | 不可 |
 | `sysctl` | v1.16.0 | カーネルパラメータ 1 つ（実行時値とファイル） | `name`、`value`、`state`、`runtime`、`persist` | 全 | 可（v1.17.0 以降、読み取りのみ） |
 | `hostname` | v1.16.0 | 静的ホスト名 | `name` | 全 | 不可 |
 | `timezone` | v1.16.0 | システムのタイムゾーン | `name` | 全 | 可（v1.17.0 以降、読み取りのみ） |
@@ -80,9 +80,15 @@ MCP: `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host` /
 レシピがこれらのタイプを使うときに伝えるべき安全上の動作:
 
 - `nm_connection` の変更は接続リスククラス C です（`sinter-safe-apply` 参照）。
-- `dnf_repository` は `gpgcheck=0` を書かず、`gpgcheck=1` が明示されていない
-  リポジトリの有効化を拒否します。
-- `crypto_policy` は `allow_weaker` の宣言がない限り暗黙の弱体化を拒否します。
+- `dnf_repository` が `gpgcheck=0` を書くことと、`gpgcheck=1` が明示されていない
+  リポジトリを有効にすることは、許可 `package-trust`（v1.22.0+: リソースの
+  `accept_risk: [package-trust]` と実行の `--accept-risk package-trust`）がある
+  ときだけです。それ以外は拒否します。
+- DNF・RPM・APT の信頼の設定を書くもの（`file`、`template`、`file_merge`、
+  `ini_file`）も、plan と apply で同じ内容の規則 `package-trust` が検査します
+  （v1.22.0+）。そこでの通常の編集には何も要りません。
+- `crypto_policy` は、許可 `crypto-policy-weaker`（v1.22.0+。以前は `allow_weaker`）
+  が効いていない限り暗黙の弱体化を拒否します。
 - `locale` はインストールされていないロケールを拒否し、`kernel_module` は
   モジュールをアンロードせず、`timezone` は時計や NTP に触れず、`tuned` は TuneD
   のインストールやサービス起動を行いません。

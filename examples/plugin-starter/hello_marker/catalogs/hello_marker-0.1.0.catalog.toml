@@ -1,0 +1,21 @@
+# What the plugin may run on the target host: one operation that looks
+# (observe) and one that changes (mutate).
+format = 1
+id = "hello_marker"
+version = "0.1.0"
+
+[[op]]
+id = "marker_present"
+class = "observe"
+program = "/usr/bin/stat"
+argv = ["--", "/var/tmp/sinter-hello-marker"]
+timeout_secs = 10
+exit = { "0" = "present", "1" = "absent" }
+
+[[op]]
+id = "create_marker"
+class = "mutate"
+program = "/usr/bin/touch"
+argv = ["--", "/var/tmp/sinter-hello-marker"]
+timeout_secs = 10
+exit = { "0" = "ok" }

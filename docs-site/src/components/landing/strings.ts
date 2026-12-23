@@ -20,6 +20,9 @@ export interface LandingStrings {
   tutorialTitle: string;
   tutorialNote: string;
   tutorialCta: string;
+  pluginTitle: string;
+  pluginNote: string;
+  pluginCta: string;
   flowTitle: string;
   flowNote: string;
   flowRecipeSub: string;
@@ -96,6 +99,10 @@ export const strings: Record<'en' | 'ja', LandingStrings> = {
     tutorialNote:
       'Follow a practical tutorial covering RPM preparation, deployment, and virtual machine verification on Rocky Linux 10.2 — a verification and demo setup, based on a real-host run.',
     tutorialCta: 'View tutorial',
+    pluginTitle: 'Write your own plugin',
+    pluginNote:
+      'Add a resource type of your own without changing Sinter: copy the starter, check it without a server, sign it and share it.',
+    pluginCta: 'Your first plugin',
     flowTitle: 'How Sinter works',
     flowNote:
       'Sinter loads the recipe, observes the target over SSH, and reports or converges. Nothing runs on the target permanently.',
@@ -189,6 +196,10 @@ export const strings: Record<'en' | 'ja', LandingStrings> = {
     tutorialNote:
       'Sinter を使って、Rocky Linux 10.2 上に OpenStack を構築します。RPM の準備から仮想マシンの起動まで、実機検証に基づく手順を紹介します（検証・デモ用の構成）。',
     tutorialCta: 'チュートリアルを見る',
+    pluginTitle: '自分のプラグインを書く',
+    pluginNote:
+      'Sinter を変更せずに、自分のリソースの型を追加できます。出発点を写し、サーバーなしで確かめ、署名して配布します。',
+    pluginCta: 'はじめてのプラグイン',
     flowTitle: 'Sinter の仕組み',
     flowNote:
       'Sinter はレシピを読み込み、SSH 経由でターゲットを観測し、報告または収束します。ターゲットに常駐するものはありません。',

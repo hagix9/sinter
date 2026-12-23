@@ -1,0 +1,19 @@
+# Synthetic playbook written for the Sinter converter tests: a play keyword
+# that can change every task makes the whole play unconverted.
+- name: Proxy environment
+  hosts: all
+  environment:
+    http_proxy: http://proxy.example.invalid:3128
+  tasks:
+    - name: Would be converted without the play environment
+      apt:
+        name: curl
+        state: present
+  handlers:
+    - name: restart x
+      service:
+        name: x
+        state: restarted
+- name: Never reached in the conversion
+  hosts: all
+  tasks: []

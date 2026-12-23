@@ -122,11 +122,40 @@ fn expand_home(p: PathBuf) -> PathBuf {
     }
 }
 
+/// Largest inventory file read with `--inventory` (INV-SIZE-CAP): the bound
+/// of a recipe file ([`crate::document::MAX_RECIPE_BYTES`], the same as one
+/// controller file). An auto-detected inventory has its own, smaller bound
+/// ([`crate::inventory_detect::MAX_DETECTED_BYTES`]). The number of hosts and
+/// groups grows at most linearly with the size: the YAML front end refuses
+/// anchors and aliases and bounds nesting, the TOML one bounds nesting.
+pub const MAX_INVENTORY_BYTES: u64 = crate::document::MAX_RECIPE_BYTES;
+
 /// Load and validate an inventory. Every problem is a validation error
-/// (exit 2) raised before any connection is attempted.
+/// (exit 2) raised before any connection is attempted. At most
+/// [`MAX_INVENTORY_BYTES`] are read; a larger file is refused (never
+/// truncated).
 pub fn load_inventory(path: &Path) -> Result<Inventory> {
-    let text = std::fs::read_to_string(path).map_err(|e| {
+    use std::io::Read;
+    let cannot = |e: std::io::Error| {
         SinterError::schema(format!("cannot read inventory {}: {e}", path.display()))
+    };
+    let file = std::fs::File::open(path).map_err(cannot)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_INVENTORY_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(cannot)?;
+    if bytes.len() as u64 > MAX_INVENTORY_BYTES {
+        return Err(SinterError::schema(format!(
+            "inventory {} is larger than {} bytes; it is not read",
+            path.display(),
+            MAX_INVENTORY_BYTES
+        )));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| {
+        SinterError::schema(format!(
+            "cannot read inventory {}: stream did not contain valid UTF-8",
+            path.display()
+        ))
     })?;
     parse_inventory(&text, path)
 }
@@ -1513,5 +1542,66 @@ mod tests {
         r.apply_allowed(&BTreeSet::new());
         assert_eq!(r.selected().count(), 0);
         assert_eq!(r.targeted().collect::<Vec<_>>(), vec!["web01", "web02"]);
+    }
+}
+
+#[cfg(test)]
+mod g_size_cap_tests {
+    use super::*;
+
+    /// The cap of an inventory named with `--inventory` (INV-SIZE-CAP): the
+    /// bound of a recipe file (16 MiB).
+    const LIMIT: usize = 16 * 1024 * 1024;
+
+    /// INV-SIZE-CAP: an inventory file larger than the cap is refused
+    /// (never truncated) before it is parsed; one at the cap is read.
+    #[test]
+    fn g2_inventory_larger_than_the_cap_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        for name in ["inv.yaml", "inv.toml"] {
+            let p = d.path().join(name);
+            let head: &[u8] = if name.ends_with(".yaml") {
+                b"hosts:\n  web01: {}\n# "
+            } else {
+                b"[hosts.web01]\n# "
+            };
+            let mut body = head.to_vec();
+            body.resize(LIMIT + 1, b'x');
+            std::fs::write(&p, &body).unwrap();
+            let e = load_inventory(&p).unwrap_err();
+            assert_eq!(e.kind.exit_code(), 2, "{}", e.message);
+            assert!(e.message.contains("larger than"), "{}: {}", name, e.message);
+            body.truncate(LIMIT - 1);
+            body.push(b'\n');
+            std::fs::write(&p, &body).unwrap();
+            let inv = load_inventory(&p).unwrap();
+            assert!(inv.hosts.contains_key("web01"));
+        }
+    }
+
+    /// The cap is the recipe bound (16 MiB).
+    #[test]
+    fn g2_inventory_cap_is_the_recipe_bound() {
+        assert_eq!(MAX_INVENTORY_BYTES, LIMIT as u64);
+        assert_eq!(MAX_INVENTORY_BYTES, crate::document::MAX_RECIPE_BYTES);
+    }
+
+    /// An endless input (a character device) ends at the cap instead of
+    /// exhausting memory; text that is not UTF-8 stays a validation error.
+    #[cfg(unix)]
+    #[test]
+    fn g2_endless_or_non_utf8_inventory_is_refused() {
+        let e = load_inventory(Path::new("/dev/zero")).unwrap_err();
+        assert_eq!(e.kind.exit_code(), 2, "{}", e.message);
+        assert!(e.message.contains("larger than"), "{}", e.message);
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("inv.yaml");
+        std::fs::write(&p, [0xff, 0xfe, 0x00]).unwrap();
+        let e = load_inventory(&p).unwrap_err();
+        assert_eq!(e.kind.exit_code(), 2, "{}", e.message);
+        assert!(e.message.contains("UTF-8"), "{}", e.message);
+        let e = load_inventory(&d.path().join("missing.yaml")).unwrap_err();
+        assert_eq!(e.kind.exit_code(), 2, "{}", e.message);
+        assert!(e.message.contains("cannot read inventory"), "{}", e.message);
     }
 }

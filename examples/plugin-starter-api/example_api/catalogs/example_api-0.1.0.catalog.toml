@@ -1,0 +1,63 @@
+# The operations: which requests this plugin declares, and how an answer is
+# read. The service is fictional.
+format = 2
+transport = "https"
+id = "example_api"
+version = "0.1.0"
+
+[api]
+auth = "bearer"
+
+# Values an administrator supplies outside every recipe.
+[api.bind]
+account_id = { class = "hex", max_len = 32 }
+
+[[api.host]]
+id = "main"
+name = "api.example.com"
+
+# Whom the credential acts as: /result/id of this answer must be account_id.
+[[api.identity]]
+op = "account_get"
+pointer = "/result/id"
+equals = "{bind.account_id}"
+
+[[op]]
+id = "account_get"
+class = "observe"
+host = "main"
+method = "GET"
+path = ["v1", "accounts", "{bind.account_id}"]
+timeout_secs = 10
+status = { "200" = "present" }
+success = { json_equals = { pointer = "/success", value = true } }
+read = { effect = "none", reference = "https://docs.example.com/api#account-get" }
+
+[[op]]
+id = "mode_get"
+class = "observe"
+host = "main"
+method = "GET"
+path = ["v1", "accounts", "{bind.account_id}", "projects", "{project}", "mode"]
+timeout_secs = 10
+slots = { project = { class = "ident", max_len = 64 } }
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+extract = { pointer = "/result/mode", as = "enum", value_map = { "off" = "off", "strict" = "strict" } }
+read = { effect = "none", reference = "https://docs.example.com/api#mode-get" }
+
+[[op]]
+id = "mode_set"
+class = "mutate"
+host = "main"
+method = "PUT"
+path = ["v1", "accounts", "{bind.account_id}", "projects", "{project}", "mode"]
+headers = { content-type = "application/json" }
+body = { json = { mode = "{mode}" } }
+timeout_secs = 10
+slots = { project = { class = "ident", max_len = 64 }, mode = { class = "enum", values = ["off", "strict"] } }
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+error_code = { json = "/errors/0/code" }
+# Answers that prove that nothing was changed.
+rejected = ["400:invalid_mode", "404"]

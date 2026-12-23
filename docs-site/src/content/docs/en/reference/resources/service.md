@@ -3,8 +3,8 @@ title: service
 description: Manage a systemd service's run state and enablement.
 ---
 
-**Purpose:** ensure a systemd unit is `running`/`stopped` and/or
-`enabled`/`disabled`.
+**Purpose:** ensure a systemd unit is `running`/`stopped`,
+`enabled`/`disabled` and/or masked/unmasked.
 
 ## Synopsis
 
@@ -24,8 +24,52 @@ description: Manage a systemd service's run state and enablement.
 | `name` | yes | string | — | systemd unit name. |
 | `state` | no | string | — | `running` or `stopped`. |
 | `enabled` | no | boolean | — | `true`/`false`. |
+| `masked` | no | boolean | — (unmanaged) | `true` masks the unit (`systemctl mask`), `false` unmasks it (`systemctl unmask`). Must be the literal `true` or `false`; not set leaves the mask unmanaged. |
 
-At least one of `state` or `enabled` is required.
+At least one of `state`, `enabled` or `masked` is required.
+
+`masked: true` cannot be combined with `state: running` or `enabled: true`
+(a load error, also when the value comes from a variable that is known at
+load). Masking an SSH unit (`ssh`/`sshd`, `.service` or `.socket`, including
+templates) is refused at load, so a recipe cannot cut off its own
+connection; `masked: false` on it is allowed. The unit name must be a plain
+unit file name (letters, digits and `:_.@-`, not starting with `.` or `-`).
+
+## Masking
+
+- Only the persistent mask is managed: the symbolic link
+  `/etc/systemd/system/<unit>` → `/dev/null` that `systemctl mask` creates.
+  A unit name without a suffix means `<name>.service`. The service resource
+  owns that path: a `file`, `template` or `link` resource on the same path is
+  a load error ("conflicting ownership").
+- **Order for `masked: true`:** `stop` (when `state: stopped` needs it), then
+  `disable` (when `enabled: false` needs it), then `mask`, last. `masked: true`
+  alone does not stop a running unit: masking only prevents later starts;
+  declare `state: stopped` to stop it too.
+- **Order for `masked: false`:** `unmask` first, then a fresh observation
+  (with manager synchronization), then the usual enable/start decisions on
+  that fresh state. A unit that is still masked after `unmask`, or that turns
+  out to be `static` while `enabled` is declared, fails as verification failed
+  (the unmask stays a change).
+- **A real file is never replaced.** If `/etc/systemd/system/<unit>` exists
+  and is not a link to `/dev/null` (a local unit file, a directory, an alias
+  link), `systemctl mask` cannot replace it; Sinter never deletes it.
+  `plan` stops with a plan error and `apply` fails the resource without
+  changing anything.
+- **A mask elsewhere is not lifted.** If the unit is masked but the link in
+  `/etc/systemd/system` is absent (a vendor mask in `/usr/lib/systemd/system`,
+  an empty unit file), `masked: false` is refused the same way, because
+  `systemctl unmask` would not lift it.
+- **Runtime masks are refused.** A unit masked only at runtime
+  (`UnitFileState=masked-runtime`, a link in `/run/systemd`) is refused for
+  either value; remove it with `systemctl unmask --runtime` or drop `masked`.
+- `systemctl mask`/`unmask` keep their own implicit manager reload, like
+  `enable`/`disable`.
+- Without `masked` nothing changes: the mask link is not inspected and the
+  plan text, approval digests and audit dimensions are the same as before.
+- **Operate tunnel / MCP:** a service that declares `masked` (either value)
+  is classed `high` and is still held to the target's `services` allow-list
+  (exact unit names); no refusal is relaxed.
 
 ## Expected behavior
 
@@ -152,6 +196,13 @@ unobservable `NeedDaemonReload`/`UnitPath` is an observation error (aggregate
 `indeterminate`), never `no_drift`. `link` resources get no manager facet in
 audit.
 
+When `masked` is declared, the plan diff shows ` masked=<true|false>` after
+the active and enabled values, and `masked: false` on a masked unit adds the
+note "the unit is unmasked first; …". `audit` reports a `masked`
+dimension only when `masked` is declared: drift when the observed
+`UnitFileState` (`masked` or not) differs from the declared value, and always
+for a runtime-only mask (`masked-runtime`).
+
 ## Idempotency
 
 Fully idempotent — a unit already in the desired state is not restarted or
@@ -166,8 +217,10 @@ re-enabled, and a manager that is already synchronized is not reloaded.
   applied again ("service unit … was not found"). Once the unit is retired,
   drop its `service` resource and keep the `file` resource with
   `state: absent`.
-- `masked` unit requested `running` → failure; `static` unit with `enabled`
-  → failure.
+- `masked` unit requested `running` → failure (unless `masked: false` is
+  declared, which unmasks it first); `static` unit with `enabled` → failure.
+- `systemctl mask` or `unmask` exits non-zero → failure; a stop or disable
+  that ran before it stays a change (nothing is rolled back).
 - Observation failures are reported as failure/indeterminate, never as
   change.
 - `daemon-reload` exits non-zero → failure (`apply_failed`): the dependent

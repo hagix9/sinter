@@ -39,6 +39,10 @@
 #                         by the controller from static.rust-lang.org; the VM
 #                         checks the binary against it and the published file)
 #   SINTER_LG_COMPARE_ELF optional local ELF compared (informational) by the build record
+#   SINTER_LG_TIER_RECORD / SINTER_LG_TIER_APPROVAL  (build, required; v1.22.0, V117-L21) the step-2
+#                         TIER_ASSESSMENT.json and the Owner's approval of it: release/tier_order.py pre-build
+#                         must accept them before anything else of the build runs (RELEASE.md step 2); it
+#                         writes <run>/BUILD-START.json, which the approval set needs (make_approval_set.py)
 #   Sizes:    SINTER_LG_GATE_CPUS (4) SINTER_LG_GATE_MEM_GIB (6) SINTER_LG_GATE_DISK_GIB (60)
 #             SINTER_LG_BUILD_CPUS (4) SINTER_LG_BUILD_MEM_GIB (4) SINTER_LG_BUILD_DISK_GIB (30)
 #   SINTER_LG_GATE_SWAP_GIB (0)  a swap file of that size on the gate VM before the preparation
@@ -442,6 +446,14 @@ gate | build)
     echo "TOOLS_HEAD=$(git -C "$HERE" rev-parse HEAD 2> /dev/null)"
     echo "TOOLS_DIRTY=$(git -C "$HERE" status --porcelain -- . ../acceptance-harness 2> /dev/null | grep -c . || true)"
   } > "$RUN/state.env"
+  if [ "$KIND" = build ]; then   # RELEASE.md step 2 before steps 5-6: the Owner-approved tier record, or no build
+    [ -n "${SINTER_LG_TIER_RECORD:-}" ] && [ -n "${SINTER_LG_TIER_APPROVAL:-}" ] ||
+      die "MISSING REQUIRED CONFIGURATION: SINTER_LG_TIER_RECORD and SINTER_LG_TIER_APPROVAL (the tier decision comes before the build)" 2
+    python3 -I "$HERE/../tier_order.py" pre-build --tier-record "$SINTER_LG_TIER_RECORD" --tier-approval "$SINTER_LG_TIER_APPROVAL" \
+      --rc-commit "$COMMIT" --out "$RUN/BUILD-START.json" > "$RUN/tier-order.txt" 2>&1 ||
+      die "REFUSED: the tier decision does not come before this build ($RUN/tier-order.txt)" 2
+    state_set TIER_RECORD_SHA256 "$(sed -n 's/^TIER_RECORD_SHA256=//p' "$RUN/tier-order.txt")"
+  fi
   ;;
 resume | down)
   RUN=${2:-}
@@ -453,6 +465,7 @@ resume | down)
   KIND=$(state_get KIND); COMMIT=$(state_get COMMIT); VERSION=$(state_get VERSION); LABEL=$(state_get LABEL); REPO=$(state_get REPO)
   IMG=$(state_get IMG); ISHA=$(state_get ISHA); RUSTUP_SHA=$(state_get RUSTUP_SHA); FACTOR=$(state_get FACTOR)
   TREE=$(state_get TREE); SUMS=$(state_get SUMS); PSHA=$(state_get PSHA); NONCE=$(state_get NONCE)
+  [ "$KIND" != build ] || [ "$MODE" = down ] || [ -s "$RUN/BUILD-START.json" ] || die "REFUSED: the build run has no BUILD-START.json (tier decision)" 2
   rm -f "$RUN/DETACHED"
   ;;
 *) die "usage: run-local-gate.sh gate <out> <commit> [--label L] | build <out> <commit> <version> [--label L] | resume <run-dir> | down <run-dir>" ;;

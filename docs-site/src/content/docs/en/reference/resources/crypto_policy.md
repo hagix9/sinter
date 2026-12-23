@@ -30,25 +30,33 @@ policy = "DEFAULT:NO-SHA1"
 | Parameter | Required | Type | Default | Description |
 |-----------|----------|------|---------|-------------|
 | `policy` | yes | string | — | `BASE[:SUBPOLICY...]`. Each part is `[A-Z0-9][A-Z0-9_-]{0,31}`; at most 8 subpolicies; no subpolicy twice. Examples: `DEFAULT`, `FUTURE`, `DEFAULT:NO-SHA1`. |
-| `allow_weaker` | no | boolean | `false` | Must be written as a literal `true` to accept a change Sinter would otherwise refuse as possibly weakening cryptography (see below). |
 
 - `policy` may use variables but not facts, registers or sensitive values;
   it is resolved and checked when the recipe is loaded.
-- `allow_weaker` cannot come from a variable: the flag has to be visible in
-  the recipe text.
+- A change Sinter would otherwise refuse as possibly weakening cryptography
+  (see below) needs the administrator allowance `crypto-policy-weaker`
+  (from v1.22.0): the resource declares `accept_risk: [crypto-policy-weaker]`
+  (beside `with`, a literal list, never from a variable) **and** the run passes
+  `--accept-risk crypto-policy-weaker` to `sinter plan` and `sinter apply`.
+  With one half only, the change is refused as without it, and the message
+  says which half is missing. See
+  [accept_risk](/en/reference/recipe-format/#accept_risk-v1220).
+- `allow_weaker: true` (before v1.22.0) is now a validation error that names
+  the new form; see
+  [Migrating to `accept_risk`](/en/reference/recipe-format/#migrating-to-accept_risk-v1220).
 - One `crypto_policy` per recipe; a second one is a validation error.
 
 ## Rules against silently weakening cryptography
 
 Checked when the recipe is loaded:
 
-- Base `FIPS` is refused, with or without `allow_weaker`. Switching FIPS mode
+- Base `FIPS` is refused, with or without the allowance. Switching FIPS mode
   needs `fips-mode-setup` and a reboot; Sinter does not do that.
-- Base `LEGACY` is refused unless `allow_weaker: true`.
+- Base `LEGACY` is refused unless the allowance `crypto-policy-weaker` is in effect.
 - Subpolicies `NO-SHA1` and `NO-CAMELLIA` are accepted. Any other
   subpolicy (for example `SHA1`, `AD-SUPPORT`, `AD-SUPPORT-LEGACY`,
   `NO-ENFORCE-EMS`, `OSPP`, or a module your site defined) is refused unless
-  `allow_weaker: true`, because Sinter cannot tell whether it weakens the
+  the allowance `crypto-policy-weaker` is in effect, because Sinter cannot tell whether it weakens the
   policy. `OSPP` is a vendor module that restricts the policy, but Sinter
   has not verified that it only removes algorithms, so it is treated like
   any other module.
@@ -57,14 +65,14 @@ Checked in plan and apply, against the policy the host reports, when it
 differs from the declared one:
 
 - Lowering the base in the order `LEGACY` < `DEFAULT` < `FUTURE` is refused
-  unless `allow_weaker: true`.
+  unless the allowance `crypto-policy-weaker` is in effect.
 - A base outside that order (a custom policy, `EMPTY`) is not ordered:
-  changing from or to it is refused unless `allow_weaker: true`.
+  changing from or to it is refused unless the allowance `crypto-policy-weaker` is in effect.
 - Removing a hardening subpolicy (`NO-SHA1`, `NO-CAMELLIA`) that is
-  applied on the host is refused unless `allow_weaker: true`: that weakens
-  the policy. Removing `OSPP` is refused unless `allow_weaker: true` as
+  applied on the host is refused unless the allowance `crypto-policy-weaker` is in effect: that weakens
+  the policy. Removing `OSPP` is refused unless the allowance `crypto-policy-weaker` is in effect as
   well, because it may be a restriction that is lost. Removing any other
-  applied subpolicy needs no flag (for example `DEFAULT:SHA1` to `DEFAULT`):
+  applied subpolicy needs no allowance (for example `DEFAULT:SHA1` to `DEFAULT`):
   the declared policy passed the rules above on its own, so the result is a
   base Sinter knows.
 - **Local definitions of names Sinter ranks.** The rules above judge
@@ -74,7 +82,7 @@ differs from the declared one:
   `/etc/crypto-policies/policies/<BASE>.pol` exists, or a declared
   `NO-SHA1` / `NO-CAMELLIA` has
   `/etc/crypto-policies/policies/modules/<NAME>.pmod`, the change is refused
-  unless `allow_weaker: true`: Sinter cannot rank a definition it does not
+  unless the allowance `crypto-policy-weaker` is in effect: Sinter cannot rank a definition it does not
   know. Anything at that path counts (a file, a symlink), and so does a
   `file` resource earlier in the same plan that writes it.
 - A host whose current policy is `FIPS` is never changed.
@@ -235,10 +243,14 @@ version: 1
 resources:
   - id: crypto
     type: crypto_policy
+    accept_risk: [crypto-policy-weaker]
     with:
       policy: LEGACY
-      allow_weaker: true
 ```
+
+Run it with `sinter plan site.yaml --accept-risk crypto-policy-weaker`, then
+`sinter apply site.yaml --accept-risk crypto-policy-weaker`; the plan lists
+the allowance.
 
 ```toml
 version = 1
@@ -246,8 +258,8 @@ version = 1
 [[resources]]
 id = "crypto"
 type = "crypto_policy"
+accept_risk = ["crypto-policy-weaker"]
 
 [resources.with]
 policy = "LEGACY"
-allow_weaker = true
 ```

@@ -68,7 +68,8 @@ recipe with exit 2 before anything runs.
 - When Sinter runs as root (for example through `sudo`), only root-owned plugin
   files are accepted, whatever `HOME` points to.
 - On Linux, a POSIX ACL entry that grants write to someone else is refused
-  through the ACL mask. On macOS, ACLs are not detected.
+  through the ACL mask. On macOS, an ACL entry that allows a change is refused too
+  (from v1.19.0; see [Files and permissions](/en/guides/third-party-plugins/#b7-files-and-permissions)).
 - Plugins are refused on non-Unix controllers.
 
 ## Install a plugin
@@ -242,10 +243,16 @@ management connection. Rich rules are not supported.
 *Available from v1.19.0.*
 
 A third-party plugin is a package (a directory, `.tar` or `.tar.gz`) with a
-manifest `sinter-plugin.toml`, its own catalog and plugin (format 1 only), and
+manifest `sinter-plugin.toml`, its own catalog and plugin (format 1; from v1.22.0 also
+[format 2 for external HTTPS APIs](/en/guides/api-plugins/), which is checked but cannot run), and
 an SSH signature of the manifest (`sinter-plugin.toml.sig`, namespace
 `sinter-plugin@v1`). Sinter never downloads it: `github:` sources and URLs are
 refused; download the file yourself and pass it.
+
+Start with [Your First Plugin](/en/guides/plugin-quickstart/) to write one. How to
+write, sign and distribute a plugin, and how to install and run one, is
+in the [third-party plugin guide](/en/guides/third-party-plugins/); every key
+of the files is in [Plugin file formats](/en/reference/plugin-format/).
 
 > A valid signature shows who published these files. It does not show that they
 > are safe, or that an observe operation cannot change the host.
@@ -309,7 +316,8 @@ definition. When any of them changes, the approval does not apply.
 - `publisher revoke` marks a key revoked in one write. Every plugin it signed
   is refused from the next run that loads plugins; a run that has already
   loaded it finishes with it. The records are kept, so `list` and `verify`
-  show them as `revoked-key`. `publisher rotate` adds the next key;
+  show them as `revoked-key`. A revoked key can never be registered again in that
+  plugin root. `publisher rotate` adds the next key;
   `--retire-old` retires the current one (packages it signed keep loading; it
   signs no new install). No approval moves to a new key.
 - `remove` deletes the package's records and files. A tombstone keeps the same

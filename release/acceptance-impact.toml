@@ -42,6 +42,8 @@ full_scope = [
   "src/executor.rs", "src/obsbatch.rs",
   # the vendored, patched libssh2-sys (v1.18.0 A-D1; SSH core, a sensitive crate): every file selects the full scope
   "vendor/libssh2-sys/**", "src/platform.rs", "src/facts.rs", "src/osbase.rs", "src/manager.rs",
+  # v1.22.0 Phase 2-D: package side effects (package-manager core) and target dependency notices (file-safety core)
+  "src/package_effects.rs", "src/package_effects_tests.rs", "src/target_deps.rs",
   "src/package_removal/mod.rs", "src/package_removal/inventory.rs", "src/targetfs.rs", "src/fsstage.rs", "src/fsstage.sh",
   "src/fsbackup.rs", "src/fsbackup.sh", "src/fsvtree.rs", "src/fsvtree.sh", "src/securefile.rs", "src/paths.rs",
   # read-only probes of the target: fixed argv over the SSH / observation core (v1.18.0 F3, PG1a)
@@ -90,11 +92,21 @@ package = ["package-initial-state", "package-normalise-ok", "package-install-pla
   "package-independent-verify", "package-native-parser", "package-install-idempotent", "package-remove-apply",
   "package-absent-independent-verify", "package-absent-idempotent", "package-progress-plain",
   "package-progress-off-by-default", "package-progress-json-silent", "package-progress-restore",
-  "v117-package-timeout", "v117-kernel-core-multiversion"]
+  "v117-package-timeout", "v117-kernel-core-multiversion",
+  "v122-dnf-arch-qualified", "v122-dnf-arch-qualified-remove", "v122-dnf-arch-qualified-unavailable",
+  "v122-weak-deps-cli-refused", "v122-weak-deps-approval-bound", "v122-weak-deps-dnf",
+  "v122-recommends-apt", "v122-package-trust-ordinary", "v122-package-trust-refused",
+  "v122-package-trust-allowed", "v122-package-trust-rpm-macro", "v122-package-trust-unsigned-install",
+  "v122-package-trust-apt", "v122-pkg-lock-wait", "v122-pkg-side-effect-apt-plan",
+  "v122-pkg-side-effect-apt-apply", "v122-pkg-side-effect-mismatch", "v122-pkg-side-effect-dnf-apply",
+  "v122-target-dep-affected-refused", "v122-target-dep-unaffected-run", "v122-target-dep-notice",
+  "v122-target-dep-local-ssh", "v122-target-dep-audit-notice", "v122-target-dep-bootstrap",
+  "v122-target-dep-require-flag"]
 file = ["file-create-ok", "file-update-ok", "file-idempotent", "pre-mutation-failure", "v116-directory-parents",
-  "v116-writable-publish", "v116-writable-refusals", "v116-writable-planted", "v116-writable-staging-cleanup",
+  "v122-writable-publish", "v122-writable-half-refused", "v122-writable-old-form-refused", "v116-writable-refusals",
+  "v116-writable-planted", "v116-writable-staging-cleanup",
   "v116-file-merge", "v116-skip-resource-backup"]
-service = ["service-enable-start", "service-idempotent"]
+service = ["service-enable-start", "service-idempotent", "v122-service-masked", "v122-service-masked-refusals"]
 command = ["command-plan", "command-guard-first-run", "command-guard-honored"]
 audit = ["audit-strict-not-auditable", "audit-default-policy-unchanged", "audit-no-drift", "v116-audit-fresh-drift"]
 secrets = ["secret-redaction", "secret-delivered", "v116-secrets-keygen"]
@@ -108,12 +120,12 @@ vars = ["recipe-vars-per-recipe", "recipe-vars-shown-no-foreign-warning", "recip
 bundle = ["v116-bundle-nested", "v116-bundle-carry"]
 timer = ["timer-create", "timer-running", "timer-idempotent", "timer-calendar-invalid", "service-timer-name", "timer-absent"]
 approval = ["risk-static-refusal", "risk-approved-apply"]
-nm = ["nm-profile-crud"]
+nm = ["nm-profile-crud", "v122-nm-mtu-zone", "v122-nm-checkpoint-rollback"]
 discover = ["discover-readonly", "discover-roundtrip"]
-dnf-repo = ["v116-dnf-repository", "v116-dnf-repository-gpgcheck-refused"]
+dnf-repo = ["v116-dnf-repository", "v122-dnf-repository-package-trust-refused", "v122-dnf-repository-package-trust-allowed"]
 dnf-module = ["v116-dnf-module"]
-crypto = ["v116-crypto-policy"]
-sysctl = ["v116-sysctl"]
+crypto = ["v122-crypto-policy", "v122-crypto-policy-old-form-refused", "v122-crypto-policy-el10-weaker"]
+sysctl = ["v116-sysctl", "v122-sysctl-slash-name"]
 hostname = ["v116-hostname"]
 timezone = ["v116-timezone"]
 locale = ["v116-locale"]
@@ -124,6 +136,9 @@ firewalld = ["fw03-zone", "fw03-interface", "fw03-source", "fw03-reload", "risk-
 residue = ["no-residue", "v116-no-residue"]
 mcp = ["v117-mcp-legacy", "v117-mcp-modern", "v117-mcp-skills-builtin"]
 obsbatch = ["v117-obsbatch-plan", "v117-obsbatch-audit"]
+accounts = ["v122-account-dot-names", "v122-user-comment", "v122-user-lock-aging", "v122-user-fence-refused"]
+selinux-bool = ["v122-selinux-boolean", "v122-selinux-boolean-unsupported"]
+convert = ["v122-ansible-equivalence"]
 
 # ---- areas: groups and target labels (§6.2) --------------------------------
 [areas.docs]
@@ -151,7 +166,7 @@ groups = ["integrity"]
 targets = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10", "alma9", "alma10", "rhel9", "rhel10"]
 
 [areas.core]
-groups = ["integrity", "file", "service", "command", "audit", "secrets", "vars", "bundle", "residue"]
+groups = ["integrity", "file", "service", "command", "audit", "secrets", "vars", "bundle", "accounts", "convert", "residue"]
 targets = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10"]
 note = "common engine paths: representatives (COMMON checks, §2.1)"
 
@@ -180,7 +195,7 @@ groups = ["integrity", "service", "timer", "tuned", "residue"]
 targets = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10"]
 
 [areas.system-config]
-groups = ["integrity", "crypto", "sysctl", "hostname", "timezone", "locale", "kmod", "residue"]
+groups = ["integrity", "crypto", "sysctl", "hostname", "timezone", "locale", "kmod", "accounts", "selinux-bool", "residue"]
 targets = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10", "alma9", "alma10", "rhel9", "rhel10"]
 
 [areas.network]
@@ -212,6 +227,8 @@ globs = ["tests/**", "release/tests/**", "release/evidence/**", ".github/**", "r
   "release/acceptance-harness/collect-evidence.py", "release/acceptance-harness/finalize-verdict.sh",
   "release/acceptance-harness/approve.py", "release/acceptance-harness/sanitize.py",
   "release/acceptance-harness/derive-expected-checks.sh", "release/acceptance-harness/remote-cleanup.sh",
+  "release/acceptance-harness/el8-ssh-group.sh", "release/acceptance-harness/el8-ssh-verdict.py",
+  "release/acceptance-harness/el8-ssh-expected-ids.txt",   # the EL8 SSH-target group: never part of the matrix selection
   "release/acceptance-harness/harness.env.example", "release/expected-skips.txt", "release/version-points.toml",
   # release/local-gate, step-4 gate only (the gate runs on every release; these scripts do not build the binary)
   "release/local-gate/gate-record.py", "release/local-gate/vm/gate-checkout.sh", "release/local-gate/vm/gate-host-prepare.sh",
@@ -255,6 +272,19 @@ areas = ["platform"]
 globs = ["src/backup.rs", "src/filemerge.rs", "src/filemerge_engine.rs", "src/inifile.rs"]
 areas = ["file-safety"]
 
+# v1.22.0 (safe-system-config-edit): the administrator allowance (declaration, run flag, approval
+# binding, MCP and tunnel refusal) and the content rule package-trust (DNF/RPM/APT trust configuration
+# written by file, template, file_merge, ini_file and dnf_repository). The allowance also selects the
+# groups whose v122-* checks exercise it (OD-P2B-2 kit revision): dnf-repo (pkg-dnf) and crypto
+# (system-config); writable-parent is in the file group of core.
+[[path]]
+globs = ["src/allowance.rs"]
+areas = ["core", "mcp", "tunnel", "pkg-dnf", "system-config"]
+
+[[path]]
+globs = ["src/pkgtrust.rs"]
+areas = ["file-safety", "pkg-dnf", "pkg-apt"]
+
 # v1.19.0 batch 1: ini_file resource (edits files on targets like file_merge).
 [[path]]
 globs = ["src/ini_file.rs", "src/ini_file_engine.rs", "src/model/ini_file.rs"]
@@ -282,6 +312,11 @@ globs = ["src/cryptopol.rs", "src/cryptopol_engine.rs", "src/sysctl.rs", "src/sy
   "src/hostname_engine.rs", "src/timezone.rs", "src/timezone_engine.rs", "src/locale.rs", "src/locale_engine.rs",
   "src/kmod.rs", "src/kmod_engine.rs"]
 areas = ["system-config"]
+
+# v1.22.0 (Track R2): selinux_boolean (core type; refused through MCP and the tunnel).
+[[path]]
+globs = ["src/selinux_boolean.rs", "src/selinux_boolean_engine.rs"]
+areas = ["system-config", "mcp", "tunnel"]
 
 [[path]]
 globs = ["src/nm.rs", "src/nm_engine.rs"]
@@ -372,3 +407,9 @@ areas = ["deps"]
 # basic-toml); a build dependency like Cargo.lock, so the same area
 globs = ["vendor/**"]
 areas = ["deps"]
+
+[[path]]
+# `sinter convert ansible` (v1.22.0): local conversion only, never touches a target;
+# it is part of the shipped binary and writes recipes through the common loader
+globs = ["src/convert/**"]
+areas = ["core"]

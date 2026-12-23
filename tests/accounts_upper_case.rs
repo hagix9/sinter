@@ -1,6 +1,6 @@
 //! v1.19.0: ASCII upper case in `user` and `group` names.
 //!
-//! Sinter accepts `[A-Za-z_][A-Za-z0-9_-]*` (1..32 bytes), keeps the name
+//! Sinter accepts `[A-Za-z_][A-Za-z0-9_.-]*` (1..32 bytes; `.` since v1.22.0), keeps the name
 //! exactly as written (never lowercases or case-folds it) and treats names
 //! that differ only in case as different accounts. Everything else about
 //! the name rule is unchanged. These tests run the production engine against
@@ -260,11 +260,17 @@ fn package_creates_accounts_accepts_upper_case_names() {
         "  - id: p\n    type: package\n    with:\n      name: example\n      state: present\n      creates_accounts: { users: [OpsAdmin], groups: [OpsTeam] }\n",
     );
     sinter::model::load_model(&r).expect("upper-case creates_accounts loads");
-    let m = load_err(
-        "uc-creates-bad",
+    // v1.22.0 (GS-33): a dot inside the name is accepted, never first.
+    let r = recipe(
+        "uc-creates-dot",
         "  - id: p\n    type: package\n    with:\n      name: example\n      state: present\n      creates_accounts: { users: [\"Ops.Admin\"] }\n",
     );
-    assert!(m.contains("[A-Za-z_][A-Za-z0-9_-]*"), "{m}");
+    sinter::model::load_model(&r).expect("a dotted creates_accounts name loads");
+    let m = load_err(
+        "uc-creates-bad",
+        "  - id: p\n    type: package\n    with:\n      name: example\n      state: present\n      creates_accounts: { users: [\".OpsAdmin\"] }\n",
+    );
+    assert!(m.contains("[A-Za-z_][A-Za-z0-9_.-]*"), "{m}");
 }
 
 #[test]
@@ -276,7 +282,8 @@ fn dangerous_names_are_still_refused_before_anything_runs() {
         "\"-G\"",
         "\"OpsAdmin:0\"",
         "\"Ops Admin\"",
-        "\"Ops.Admin\"",
+        "\".OpsAdmin\"",
+        "\"..\"",
         "\"OpsAdmin$\"",
         "\"9Ops\"",
         "\"\\u00c9ric\"",

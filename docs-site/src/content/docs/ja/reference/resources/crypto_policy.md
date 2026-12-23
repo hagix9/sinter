@@ -28,26 +28,26 @@ policy = "DEFAULT:NO-SHA1"
 | パラメータ | 必須 | 型 | デフォルト | 説明 |
 |-----------|------|-----|-----------|------|
 | `policy` | はい | string | — | `BASE[:SUBPOLICY...]`。各部分は `[A-Z0-9][A-Z0-9_-]{0,31}`。サブポリシーは 8 個まで。同じサブポリシーを 2 回書くことはできない。例: `DEFAULT`、`FUTURE`、`DEFAULT:NO-SHA1`。 |
-| `allow_weaker` | いいえ | boolean | `false` | 暗号を弱めるおそれがあるとして Sinter が拒否する変更を受け入れるには、リテラルの `true` を書く（下記）。 |
 
 - `policy` には変数を使えますが、fact、register、sensitive な値は使えません。レシピを読み込むときに解決して検査します。
-- `allow_weaker` は変数から与えることができません。このフラグは、レシピの文面で見えていなければなりません。
+- 暗号を弱めるおそれがあるとして Sinter が通常は拒否する変更（下記）には、管理者許可 `crypto-policy-weaker` が必要です（v1.22.0 から）。リソースが `accept_risk: [crypto-policy-weaker]`（`with` と並べて書くリテラルの一覧。変数からは与えられません）を宣言し、**かつ** 実行が `sinter plan` と `sinter apply` に `--accept-risk crypto-policy-weaker` を渡します。片方だけなら許可がないときと同じに拒否し、どちらが足りないかをメッセージが示します。[accept_risk](/ja/reference/recipe-format/#accept_riskv1220-から) を参照してください。
+- `allow_weaker: true`（v1.22.0 より前）は、新しい形を示す検証のエラーになりました。[`accept_risk` への移行](/ja/reference/recipe-format/#accept_risk-への移行v1220)を参照してください。
 - `crypto_policy` は 1 つのレシピに 1 つだけです。2 つ目は検証のエラーです。
 
 ## 暗号を黙って弱めないための規則
 
 レシピを読み込むときに検査すること:
 
-- ベースが `FIPS` のものは、`allow_weaker` があっても無くても拒否します。FIPS モードの切り替えには `fips-mode-setup` と再起動が必要で、Sinter はそれを行いません。
-- ベースが `LEGACY` のものは、`allow_weaker: true` が無ければ拒否します。
-- サブポリシー `NO-SHA1` と `NO-CAMELLIA` は受け付けます。それ以外のサブポリシー（`SHA1`、`AD-SUPPORT`、`AD-SUPPORT-LEGACY`、`NO-ENFORCE-EMS`、`OSPP`、サイトで定義したモジュールなど）は、`allow_weaker: true` が無ければ拒否します。それがポリシーを弱めるかどうかを、Sinter は判断できないためです。`OSPP` はポリシーを制限するベンダーのモジュールですが、アルゴリズムを取り除くだけであることを Sinter は確認していません。そのため、他のモジュールと同じ扱いです。
+- ベースが `FIPS` のものは、許可があっても無くても拒否します。FIPS モードの切り替えには `fips-mode-setup` と再起動が必要で、Sinter はそれを行いません。
+- ベースが `LEGACY` のものは、許可 `crypto-policy-weaker` が効いていなければ拒否します。
+- サブポリシー `NO-SHA1` と `NO-CAMELLIA` は受け付けます。それ以外のサブポリシー（`SHA1`、`AD-SUPPORT`、`AD-SUPPORT-LEGACY`、`NO-ENFORCE-EMS`、`OSPP`、サイトで定義したモジュールなど）は、許可 `crypto-policy-weaker` が効いていなければ拒否します。それがポリシーを弱めるかどうかを、Sinter は判断できないためです。`OSPP` はポリシーを制限するベンダーのモジュールですが、アルゴリズムを取り除くだけであることを Sinter は確認していません。そのため、他のモジュールと同じ扱いです。
 
 plan と apply で、ホストが報告するポリシーが宣言と違うときに検査すること:
 
-- `LEGACY` < `DEFAULT` < `FUTURE` の順でベースを下げる変更は、`allow_weaker: true` が無ければ拒否します。
-- この順序に無いベース（独自のポリシー、`EMPTY`）は、強弱を比べられません。そこから、またはそこへの変更は、`allow_weaker: true` が無ければ拒否します。
-- ホストに適用されている強化用のサブポリシー（`NO-SHA1`、`NO-CAMELLIA`）を外す変更は、`allow_weaker: true` が無ければ拒否します。ポリシーを弱めるためです。`OSPP` を外す変更も、`allow_weaker: true` が無ければ拒否します。失われる制限かもしれないためです。それ以外の適用済みサブポリシーを外す変更（たとえば `DEFAULT:SHA1` から `DEFAULT`）には、フラグは要りません。宣言したポリシー自体が上の規則を満たしているので、結果は Sinter が知っているベースになります。
-- **Sinter が強弱を判断する名前の、ローカルな定義。** 上の規則は `LEGACY`、`DEFAULT`、`FUTURE`、`NO-SHA1`、`NO-CAMELLIA` を名前で判断します。これが正しいのは、ベンダーの定義についてだけです。現在のポリシーまたは宣言したポリシーのベースがこの 3 つのどれかで、`/etc/crypto-policies/policies/<BASE>.pol` がある場合、または宣言した `NO-SHA1` / `NO-CAMELLIA` に `/etc/crypto-policies/policies/modules/<NAME>.pmod` がある場合、その変更は `allow_weaker: true` が無ければ拒否します。知らない定義の強弱を、Sinter は判断できないためです。そのパスにあるものは何でも対象です（ファイルでもシンボリックリンクでも）。同じ plan の中で前の `file` リソースがそのパスを書く場合も同じです。
+- `LEGACY` < `DEFAULT` < `FUTURE` の順でベースを下げる変更は、許可 `crypto-policy-weaker` が効いていなければ拒否します。
+- この順序に無いベース（独自のポリシー、`EMPTY`）は、強弱を比べられません。そこから、またはそこへの変更は、許可 `crypto-policy-weaker` が効いていなければ拒否します。
+- ホストに適用されている強化用のサブポリシー（`NO-SHA1`、`NO-CAMELLIA`）を外す変更は、許可 `crypto-policy-weaker` が効いていなければ拒否します。ポリシーを弱めるためです。`OSPP` を外す変更も、許可 `crypto-policy-weaker` が効いていなければ拒否します。失われる制限かもしれないためです。それ以外の適用済みサブポリシーを外す変更（たとえば `DEFAULT:SHA1` から `DEFAULT`）には、許可は要りません。宣言したポリシー自体が上の規則を満たしているので、結果は Sinter が知っているベースになります。
+- **Sinter が強弱を判断する名前の、ローカルな定義。** 上の規則は `LEGACY`、`DEFAULT`、`FUTURE`、`NO-SHA1`、`NO-CAMELLIA` を名前で判断します。これが正しいのは、ベンダーの定義についてだけです。現在のポリシーまたは宣言したポリシーのベースがこの 3 つのどれかで、`/etc/crypto-policies/policies/<BASE>.pol` がある場合、または宣言した `NO-SHA1` / `NO-CAMELLIA` に `/etc/crypto-policies/policies/modules/<NAME>.pmod` がある場合、その変更は 許可 `crypto-policy-weaker` が効いていなければ拒否します。知らない定義の強弱を、Sinter は判断できないためです。そのパスにあるものは何でも対象です（ファイルでもシンボリックリンクでも）。同じ plan の中で前の `file` リソースがそのパスを書く場合も同じです。
 - 現在のポリシーが `FIPS` のホストは、決して変更しません。
 
 ## 期待される動作
@@ -164,10 +164,14 @@ version: 1
 resources:
   - id: crypto
     type: crypto_policy
+    accept_risk: [crypto-policy-weaker]
     with:
       policy: LEGACY
-      allow_weaker: true
 ```
+
+`sinter plan site.yaml --accept-risk crypto-policy-weaker`、続いて
+`sinter apply site.yaml --accept-risk crypto-policy-weaker` で実行します。plan は
+その許可を一覧に示します。
 
 ```toml
 version = 1
@@ -175,8 +179,8 @@ version = 1
 [[resources]]
 id = "crypto"
 type = "crypto_policy"
+accept_risk = ["crypto-policy-weaker"]
 
 [resources.with]
 policy = "LEGACY"
-allow_weaker = true
 ```

@@ -193,7 +193,7 @@ mod imp {
                     let mode = md.mode();
                     if mode & 0o022 != 0 && mode & 0o1000 == 0 {
                         return Err(refuse(format!(
-                            "{}: an ancestor of the plugin root is writable by group or others (mode {:o})",
+                            "{}: an ancestor of the plugin root is writable by group or others (mode {:o}). The plugin root (or HOME) must be below directories that only you or root can change, so not on a shared or external volume with open permissions",
                             shown,
                             mode & 0o7777
                         )));
@@ -1266,7 +1266,7 @@ mod imp {
                 let mode = md.mode();
                 if mode & 0o022 != 0 && mode & 0o1000 == 0 {
                     return Err(refuse(format!(
-                        "{}: an ancestor of the plugin root is writable by group or others (mode {:o})",
+                        "{}: an ancestor of the plugin root is writable by group or others (mode {:o}). The plugin root (or HOME) must be below directories that only you or root can change, so not on a shared or external volume with open permissions",
                         shown,
                         mode & 0o7777
                     )));

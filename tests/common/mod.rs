@@ -207,6 +207,28 @@ pub fn try_run_recipe_fake(
     engine.run()
 }
 
+/// [`try_run_recipe_fake`] with `--accept-risk` for `rules` (v1.22.0, DESIGN
+/// §1.6): the allowance takes effect only for resources that declare it.
+pub fn try_run_recipe_fake_accepting(
+    recipe: &Path,
+    mode: Mode,
+    sudo: bool,
+    fake: sinter::executor::FakeTarget,
+    rules: &[sinter::allowance::RiskRule],
+) -> Result<sinter::engine::RunReport, sinter::error::SinterError> {
+    let model = load_model(recipe)?;
+    let opts = RunOptions {
+        mode,
+        sudo,
+        target: TargetSpec { ssh: None },
+        verbose: false,
+        fault: None,
+        fake_target: Some(fake),
+    };
+    let engine = Engine::new(model, opts)?.with_accept_risk(rules.iter().copied().collect());
+    engine.run()
+}
+
 /// A fake-target run with a resource-layer fault injection.
 pub fn run_recipe_fake_fault(
     recipe: &Path,

@@ -84,22 +84,23 @@ vi ~/sinter-os.env
 sudo dnf -y install git tar tmux attr openssl
 git clone https://github.com/hagix9/sinter.git ~/sinter
 cd ~/sinter
-git checkout --detach b058d663ad329b85e52f3d86bb0d096d7b63585c
+git checkout --detach e31be93ca1ed9e0293367205e0aacf0413850122
 git log -1 --format='%H %s'
 ```
 
 ```text title="成功時の出力（最後の行）"
-b058d663ad329b85e52f3d86bb0d096d7b63585c examples(openstack): gen-secrets never writes empty or partial secrets
+e31be93ca1ed9e0293367205e0aacf0413850122 examples(openstack): compute.yaml and README name --accept-risk package-trust for every recipe that includes repos.yaml
 ```
 
-受入では `git clone` の代わりに、受入対象のレシピ（`0558b7b`）を含むソースを tar で転送しました。その製品のソース（`src/` など）は `b058d66` と同じです。`tmux` は、長時間のコマンドを SSH の切断から守るために使います（受入では別の方法を使いました）。`attr`（`getfattr`）は、ビルダー自身に `builder.yaml` を適用するための Sinter の要件です。`openssl` は手順 4 の秘密の生成に使います（どちらも受入のイメージには入っていました）。
+この commit は Sinter v1.22.0 の開発中のソースです。レシピは許可 `accept_risk: [package-trust]` を宣言し（手順 4）、Sinter は `--accept-risk` オプションを持ちます。
+受入では `git clone` の代わりに、受入対象のレシピ（`0558b7b`）を含むソースを tar で転送しました。その製品のソース（`src/` など）は、より古い `3643945` でした（[1. 完成イメージと構成](/ja/tutorials/openstack-aio/overview/)の版の表を参照）。`tmux` は、長時間のコマンドを SSH の切断から守るために使います（受入では別の方法を使いました）。`attr`（`getfattr`）は、ビルダー自身に `builder.yaml` を適用するための Sinter の要件です。`openssl` は手順 4 の秘密の生成に使います（どちらも受入のイメージには入っていました）。
 
 ## 2-5. Sinter をインストールする
 
 <Tabs>
-<TabItem label="ソースからビルド（受入と同じ）">
+<TabItem label="ソースからビルド（受入と同じ方法）">
 
-<Badge text="受入で実行" variant="success" /> Rust 1.98.1 で `b058d66` のソースからビルドします。受入でも、同じ製品のソースを同じ手順でビルドしました（約 1 分 20 秒）。
+<Badge text="受入で実行" variant="success" /> Rust 1.98.1 で、取り出したソースからビルドします。受入では、当時の製品のソース（`3643945`）を同じ手順でビルドしました（約 1 分 20 秒）。この commit を Rocky Linux 10.2 のビルダーでビルドしたことはありません。
 
 ```sh title="ビルダー"
 sudo dnf -y install gcc openssl-devel
@@ -110,24 +111,33 @@ cd ~/sinter
 cargo build --locked --release
 sudo install -m 0755 target/release/sinter /usr/local/bin/sinter
 sinter --version
+sinter plan --help | grep -q -- --accept-risk && echo accept-risk-ok
 ```
 
-```text title="成功時の出力（最後の行）"
-sinter 1.5.1
+```text title="成功時の出力（最後の 2 行）"
+sinter 1.21.1
+accept-risk-ok
 ```
+
+開発中のソースなので、バージョン番号はまだ `1.21.1` と表示されます（番号は v1.22.0 のリリース時に変わります）。
+大事なのは `accept-risk-ok` です。手順 4 で使う `--accept-risk` オプションを、この Sinter が知っていることを表します。
 
 </TabItem>
 <TabItem label="リリース版のバイナリ（未検証）">
 
-<Badge text="未検証" variant="danger" /> 公式のインストーラで v1.5.1 のバイナリを入れる方法です。
-レシピの要件（v1.5.0 以降）は満たしますが、**このレシピを v1.5.1 のリリース版バイナリで実機に適用したことはありません**。
-インストーラの詳細は[インストール](/ja/getting-started/installation/)を参照してください。
+<Badge text="未検証" variant="danger" /> 公式のインストーラでリリース版のバイナリを入れる方法です。
+このレシピを実行できるのは **v1.22.0 以降**のリリースだけです。それより前のリリースは `accept_risk` と `--accept-risk` を知りません。
+**このレシピをリリース版のバイナリで実機に適用したことはありません。**
+インストーラと版の選び方は[インストール](/ja/getting-started/installation/)を参照してください。
 
 ```sh title="ビルダー"
 curl -fsSL https://sinter.fulltrust.co.jp/install.sh | sh
 sudo install -m 0755 "$HOME/.local/bin/sinter" /usr/local/bin/sinter
 sinter --version
+sinter plan --help | grep -q -- --accept-risk && echo accept-risk-ok
 ```
+
+`accept-risk-ok` が表示されないときは、入ったリリースがこのレシピには古すぎます。ソースからビルドする方法を使ってください。
 
 </TabItem>
 </Tabs>

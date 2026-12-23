@@ -51,15 +51,18 @@ const MAX_ID: i64 = 4_294_967_294;
 // validation
 // ---------------------------------------------------------------------------
 
-/// A portable local account/group name: `[A-Za-z_][A-Za-z0-9_-]*`, at most
+/// A portable local account/group name: `[A-Za-z_][A-Za-z0-9_.-]*`, at most
 /// 32 bytes. ASCII upper case is accepted and kept as written: Sinter never
 /// lowercases or case-folds a name, and `OpsAdmin` and `opsadmin` are two
 /// different accounts. Whether the target's account tools accept upper case
 /// is the target OS's policy, reported as it refuses (Sinter never adds
-/// `--badname`). Otherwise stricter than shadow-utils on purpose: a name can
-/// never be numeric, begin with `-` (an option), or contain `.` `$` `:` `,`
-/// whitespace, a non-ASCII or a control character that would corrupt a
-/// passwd/group record or an argv list.
+/// `--badname`). Since v1.22.0 (safe-system-config-edit §2, GS-33) a `.`
+/// is accepted inside a name (`first.last`): never first, so a name is
+/// never `.`, `..` or a hidden-looking `.x`. Otherwise stricter than
+/// shadow-utils on purpose: a name can never be numeric, begin with `-` (an
+/// option) or `.`, or contain `$` `:` `,` `/` whitespace, a non-ASCII or a
+/// control character that would corrupt a passwd/group record, a path or an
+/// argv list.
 pub(crate) fn valid_account_name(s: &str) -> bool {
     let b = s.as_bytes();
     if b.is_empty() || b.len() > 32 {
@@ -69,7 +72,7 @@ pub(crate) fn valid_account_name(s: &str) -> bool {
         return false;
     }
     b.iter()
-        .all(|c| c.is_ascii_alphabetic() || c.is_ascii_digit() || *c == b'_' || *c == b'-')
+        .all(|c| c.is_ascii_alphabetic() || c.is_ascii_digit() || matches!(*c, b'_' | b'-' | b'.'))
 }
 
 /// An absolute path usable as a passwd home or shell field: a valid Sinter
@@ -80,6 +83,24 @@ pub(crate) fn valid_account_path(s: &str) -> bool {
         return false;
     }
     !s.chars().any(|c| c == ':' || c == ',' || c.is_control())
+}
+
+/// Largest `comment` (GECOS) in bytes (v1.22.0 P2A-04).
+pub(crate) const MAX_COMMENT: usize = 255;
+
+/// The rule of [`valid_comment`] in words, for messages.
+const COMMENT_RULE: &str =
+    "printable ASCII only (no ':', no newline or other control character), at most 255 bytes";
+
+/// v1.22.0 P2A-04: a `comment` (the GECOS field 5 of a passwd record, set
+/// with `useradd -c` / `usermod -c`): at most [`MAX_COMMENT`] bytes of
+/// printable ASCII (`0x20`-`0x7e`) without `:`, so it can neither end the
+/// field nor the record. `,` is allowed (it separates the GECOS
+/// sub-fields); the empty string empties the field. Non-ASCII text is not
+/// accepted: how shadow-utils treats it differs between versions and was not
+/// measured.
+pub(crate) fn valid_comment(s: &str) -> bool {
+    s.len() <= MAX_COMMENT && s.bytes().all(|b| (0x20..=0x7e).contains(&b) && b != b':')
 }
 
 /// Validate the literal, statically-known parts of an account `with` map.
@@ -161,6 +182,27 @@ pub(crate) fn validate_account_literals(
             }
         }
         validate_password_fence_literals(with, ctx)?;
+        match with.get("comment") {
+            None | Some(Value::Null) => {}
+            Some(v @ Value::Str(_)) => {
+                if let Some(c) = literal(v) {
+                    if !valid_comment(&c) {
+                        return Err(SinterError::schema(format!(
+                            "{}: comment must be {}, got {}",
+                            ctx,
+                            COMMENT_RULE,
+                            shown(&c)
+                        )));
+                    }
+                }
+            }
+            Some(_) => {
+                return Err(SinterError::schema(format!(
+                    "{}: comment must be a string",
+                    ctx
+                )))
+            }
+        }
         if let Some(v) = with.get("group") {
             if !matches!(v, Value::Null) {
                 match v {
@@ -329,6 +371,16 @@ pub(crate) const AGING_FIELDS: [&str; 6] = [
     "expire_date",
 ];
 
+/// v1.22.0 P2A-04: the aging fields `password_aging` may name without
+/// `password_hash` (a non-empty subset; the others stay unmanaged).
+pub(crate) const HASHLESS_AGING_FIELDS: [&str; 5] = [
+    "min_days",
+    "max_days",
+    "warn_days",
+    "inactive_days",
+    "expire_date",
+];
+
 /// The plan dimension names of [`AGING_FIELDS`].
 const AGING_DIMS: [&str; 6] = [
     "password_aging.last_change",
@@ -396,6 +448,18 @@ fn literal_lock(with: &BTreeMap<String, crate::value::Value>) -> Option<bool> {
     }
 }
 
+/// Which of [`AGING_FIELDS`] the literal `password_aging` names (all six in
+/// the restore form; a subset without `password_hash`).
+fn literal_aging_managed(with: &BTreeMap<String, crate::value::Value>) -> [bool; 6] {
+    let mut m = [false; 6];
+    if let Some(crate::value::Value::Map(map)) = with.get("password_aging") {
+        for (i, k) in AGING_FIELDS.iter().enumerate() {
+            m[i] = map.contains_key(*k);
+        }
+    }
+    m
+}
+
 /// The literal `password_aging` (validated at load).
 fn literal_aging(with: &BTreeMap<String, crate::value::Value>) -> Option<Aging> {
     use crate::value::Value;
@@ -412,20 +476,32 @@ fn literal_aging(with: &BTreeMap<String, crate::value::Value>) -> Option<Aging> 
     Some(Aging(a))
 }
 
-/// `password_locked` and `password_aging` (design §7.3): optional, both need
-/// `password_hash`, and only literals are accepted (the value that runs is
-/// the value written). `password_aging` is a map of exactly the six fields
-/// of [`AGING_FIELDS`], each an integer 0..=2^31-1, or `-1`/`null` for an
-/// empty field.
+/// `password_locked` and `password_aging` (design §7.3): optional, and only
+/// literals are accepted (the value that runs is the value written).
+///
+/// With `password_hash` (the migration restore form) `password_aging` is a
+/// map of exactly the six fields of [`AGING_FIELDS`], each an integer
+/// 0..=2^31-1, or `-1`/`null` for an empty field, applied under the expiry
+/// fence.
+///
+/// Without `password_hash` (v1.22.0 P2A-04) both manage an account whose
+/// password Sinter does not set: `password_aging` names a non-empty subset
+/// of [`HASHLESS_AGING_FIELDS`] (only the named fields are managed;
+/// `last_change` records when a password was set and belongs to the restore
+/// form), and they are applied without the fence ([`Engine::run_lock_aging`]).
+/// Neither is accepted with `state: absent`.
 fn validate_password_fence_literals(
     with: &BTreeMap<String, crate::value::Value>,
     ctx: &str,
 ) -> std::result::Result<(), SinterError> {
     use crate::value::Value;
+    let hashless = !with.contains_key("password_hash");
     for key in ["password_locked", "password_aging"] {
-        if with.contains_key(key) && !with.contains_key("password_hash") {
+        if with.contains_key(key)
+            && matches!(with.get("state"), Some(Value::Str(s)) if s == "absent")
+        {
             return Err(SinterError::schema(format!(
-                "{}: {} requires password_hash",
+                "{}: {} cannot be combined with state: absent",
                 ctx, key
             )));
         }
@@ -446,7 +522,21 @@ fn validate_password_fence_literals(
                 AGING_FIELDS.join(", ")
             )));
         };
-        if m.len() != AGING_FIELDS.len() || !AGING_FIELDS.iter().all(|k| m.contains_key(*k)) {
+        if hashless {
+            if m.is_empty()
+                || !m
+                    .keys()
+                    .all(|k| HASHLESS_AGING_FIELDS.contains(&k.as_str()))
+            {
+                return Err(SinterError::schema(format!(
+                    "{}: password_aging without password_hash must name one or more of {} \
+                     (last_change only with password_hash)",
+                    ctx,
+                    HASHLESS_AGING_FIELDS.join(", ")
+                )));
+            }
+        } else if m.len() != AGING_FIELDS.len() || !AGING_FIELDS.iter().all(|k| m.contains_key(*k))
+        {
             return Err(SinterError::schema(format!(
                 "{}: password_aging must name exactly {}",
                 ctx,
@@ -497,6 +587,10 @@ pub(crate) const FENCE_MEASURED_OS: &[(&str, &str, &str)] = &[
     ("rocky", "8", "x86_64"),
     // v1.21.1 R1, 2026-12-21, AlmaLinux 8.10 (Hyper-V)
     ("almalinux", "8", "x86_64"),
+    // v1.22.0, 2026-12-24, RHEL 9.9 (Hyper-V; $y$ hashes stay refused on EL 9)
+    ("rhel", "9", "x86_64"),
+    // v1.22.0, 2026-12-24, RHEL 10.3 (Hyper-V)
+    ("rhel", "10", "x86_64"),
 ];
 
 /// The fixed refusal of the expiry fence for the connection account, the
@@ -554,6 +648,8 @@ pub(crate) struct UserDesired {
     pub groups_absent: Vec<String>,
     pub shell: Option<String>,
     pub home: Option<String>,
+    /// v1.22.0 P2A-04: the GECOS field (`comment`), when declared.
+    pub comment: Option<String>,
     pub create_home: bool,
     pub system: bool,
 }
@@ -612,6 +708,27 @@ fn desired_path(
         Some((p, _)) => Err(SinterError::apply(format!(
             "{}: {} {:?} is not a valid absolute path (no ':' ',' or control characters)",
             id, key, p
+        ))),
+    }
+}
+
+/// v1.22.0 P2A-04: the evaluated `comment` (GECOS), held to
+/// [`valid_comment`] like a literal is at load.
+fn desired_comment(
+    vals: &BTreeMap<String, EvalVal>,
+    id: &str,
+    sensitive: bool,
+) -> Result<Option<String>> {
+    match ev_str(vals, "comment")? {
+        None => Ok(None),
+        Some((c, _)) if valid_comment(&c) => Ok(Some(c)),
+        Some(_) if sensitive => Err(SinterError::apply(format!(
+            "{}: comment is not a valid GECOS comment (value redacted)",
+            id
+        ))),
+        Some((c, _)) => Err(SinterError::apply(format!(
+            "{}: comment {:?} is not a valid GECOS comment ({})",
+            id, c, COMMENT_RULE
         ))),
     }
 }
@@ -714,6 +831,7 @@ pub(crate) fn user_desired(
         groups_absent,
         shell: desired_path(vals, &res.id, "shell", sensitive)?,
         home: desired_path(vals, &res.id, "home", sensitive)?,
+        comment: desired_comment(vals, &res.id, sensitive)?,
         create_home: ev_bool(vals, "create_home")?.unwrap_or(false),
         system: ev_bool(vals, "system")?.unwrap_or(false),
     })
@@ -722,19 +840,33 @@ pub(crate) fn user_desired(
 /// The declared password hash of a user (secret material).
 #[derive(Clone)]
 pub(crate) struct PasswordSpec {
-    pub hash: Zeroizing<String>,
+    /// The declared hash; `None` for a user that declares
+    /// `password_locked`/`password_aging` without `password_hash` (v1.22.0
+    /// P2A-04: the password itself is not managed).
+    pub hash: Option<Zeroizing<String>>,
     /// `password_locked` (design §7.3); `None` when not declared.
     pub locked: Option<bool>,
     /// `password_aging` (design §7.3); `None` when not declared.
     pub aging: Option<Aging>,
+    /// Which fields of `aging` are managed (all six with a hash; the named
+    /// subset without one).
+    pub aging_managed: [bool; 6],
 }
 
 impl PasswordSpec {
     /// Whether changes to this password go through the expiry fence: only
-    /// when `password_locked` or `password_aging` is declared (a recipe with
-    /// `password_hash` alone keeps the existing behaviour).
+    /// when a hash is declared together with `password_locked` or
+    /// `password_aging` (a recipe with `password_hash` alone keeps the
+    /// existing behaviour; without a hash nothing is set that the fence
+    /// would have to cover).
     pub(crate) fn fenced(&self) -> bool {
-        self.locked.is_some() || self.aging.is_some()
+        self.hash.is_some() && (self.locked.is_some() || self.aging.is_some())
+    }
+
+    /// v1.22.0 P2A-04: the lock and/or aging of an account whose password
+    /// Sinter does not manage.
+    pub(crate) fn hashless(&self) -> bool {
+        self.hash.is_none()
     }
 }
 
@@ -762,6 +894,8 @@ pub(crate) struct UserRec {
     pub gid: u32,
     pub home: String,
     pub shell: String,
+    /// Field 5 (GECOS, the comment), byte for byte (v1.22.0 P2A-04).
+    pub gecos: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -809,6 +943,7 @@ fn parse_user_line(line: &str) -> Option<UserRec> {
         gid: parse_id(f[3])?,
         home: f[5].to_string(),
         shell: f[6].to_string(),
+        gecos: f[4].to_string(),
     })
 }
 
@@ -1160,6 +1295,12 @@ pub(crate) fn compare_user(d: &UserDesired, o: &UserObservation) -> Result<Compa
                     c.dims.push(dim("home", u.home.clone(), home.clone()));
                 }
             }
+            if let Some(comment) = &d.comment {
+                if *comment != u.gecos {
+                    c.dims
+                        .push(dim("comment", u.gecos.clone(), comment.clone()));
+                }
+            }
             let missing = missing_memberships(d, o, &u.name);
             let nonexistent: Vec<&String> = o
                 .supplementary
@@ -1380,6 +1521,9 @@ fn describe_user(d: &UserDesired) -> String {
     if let Some(v) = &d.home {
         s.push_str(&format!(" home={}", v));
     }
+    if let Some(v) = &d.comment {
+        s.push_str(&format!(" comment={:?}", v));
+    }
     s
 }
 
@@ -1438,6 +1582,10 @@ pub(crate) fn useradd_args(d: &UserDesired) -> Vec<String> {
         a.push("-d".to_string());
         a.push(h.clone());
     }
+    if let Some(c) = &d.comment {
+        a.push("-c".to_string());
+        a.push(c.clone());
+    }
     // Explicit either way: the distro default (login.defs CREATE_HOME)
     // differs between Debian and Red Hat families.
     a.push(if d.create_home { "-m" } else { "-M" }.to_string());
@@ -1464,6 +1612,12 @@ pub(crate) fn usermod_args(d: &UserDesired, o: &UserObservation, current: &UserR
         if *h != current.home {
             a.push("-d".to_string());
             a.push(h.clone());
+        }
+    }
+    if let Some(c) = &d.comment {
+        if *c != current.gecos {
+            a.push("-c".to_string());
+            a.push(c.clone());
         }
     }
     let missing = missing_memberships(d, o, &current.name);
@@ -2031,7 +2185,35 @@ impl Engine {
     ) -> Result<(UserDesired, Option<PasswordSpec>)> {
         let d = user_desired(res, vals, sensitive)?;
         if res.secret.is_none() {
-            return Ok((d, None));
+            // v1.22.0 P2A-04: lock and aging without a hash. The shadow
+            // database is read and changed, so root is needed as for a hash.
+            if !(res.with.contains_key("password_locked")
+                || res.with.contains_key("password_aging"))
+            {
+                return Ok((d, None));
+            }
+            if !d.present {
+                return Err(self.account_err(format!(
+                    "{}: password_locked/password_aging cannot be combined with state: absent",
+                    res.id
+                )));
+            }
+            if !self.fs.runs_as_root() {
+                return Err(self.account_err(format!(
+                    "{}: password_locked/password_aging need root: connect as root or use \
+                     --sudo (the password database is readable and writable only by root)",
+                    res.id
+                )));
+            }
+            return Ok((
+                d,
+                Some(PasswordSpec {
+                    hash: None,
+                    locked: literal_lock(&res.with),
+                    aging: literal_aging(&res.with),
+                    aging_managed: literal_aging_managed(&res.with),
+                }),
+            ));
         }
         if !d.present {
             return Err(self.account_err(format!(
@@ -2064,9 +2246,10 @@ impl Engine {
         Ok((
             d,
             Some(PasswordSpec {
-                hash,
+                hash: Some(hash),
                 locked: literal_lock(&res.with),
                 aging: literal_aging(&res.with),
+                aging_managed: [true; 6],
             }),
         ))
     }
@@ -2137,18 +2320,28 @@ impl Engine {
             return Ok(());
         };
         let (field, aging) = self.observe_password(&d.name, sensitive)?;
-        let relation = crate::passwd_hash::relate(&field, &pw.hash);
-        let locked_now = crate::passwd_hash::stored_lock(&field) == Some(true);
+        let relation = pw
+            .hash
+            .as_ref()
+            .map(|h| crate::passwd_hash::relate(&field, h));
+        // Without a hash (v1.22.0 P2A-04) the lock is the `!` that
+        // `usermod -L` puts in front of the field, whatever follows it (`!`,
+        // `!!` and `!*` of an account without a password are locked too, so
+        // a lock converges); with a hash it is the lock of that hash.
+        let locked_now = match &relation {
+            Some(_) => crate::passwd_hash::stored_lock(&field) == Some(true),
+            None => field.starts_with('!'),
+        };
         drop(field);
         c.observed_locked = locked_now;
         c.observed_aging = aging;
         match &relation {
-            crate::passwd_hash::Relation::Same => {}
-            crate::passwd_hash::Relation::Differs => {
+            None | Some(crate::passwd_hash::Relation::Same) => {}
+            Some(crate::passwd_hash::Relation::Differs) => {
                 c.dims
                     .push(dim("password_hash", "(redacted)", "(redacted)"));
             }
-            crate::passwd_hash::Relation::DiffersLocked => {
+            Some(crate::passwd_hash::Relation::DiffersLocked) => {
                 c.dims
                     .push(dim("password_hash", "(redacted)", "(redacted)"));
                 // Design §7.3: with `password_locked: true` the hash is set
@@ -2159,9 +2352,10 @@ impl Engine {
                 }
             }
         }
+        let hash_same = matches!(relation, None | Some(crate::passwd_hash::Relation::Same));
         match pw.locked {
             Some(true) if !locked_now => c.dims.push(dim("password_locked", "false", "true")),
-            Some(false) if locked_now && relation == crate::passwd_hash::Relation::Same => {
+            Some(false) if locked_now && hash_same => {
                 // R2 RL-4: no change, no fence; audit reports the drift on
                 // every run, so it is never shown as in sync.
                 c.audit_dims.push(dim("password_locked", "true", "false"));
@@ -2178,7 +2372,7 @@ impl Engine {
                 )));
             };
             for (i, name) in AGING_DIMS.iter().enumerate() {
-                if cur.0[i] != want.0[i] {
+                if pw.aging_managed[i] && cur.0[i] != want.0[i] {
                     c.dims.push(dim(
                         name,
                         show_aging_value(cur.0[i]),
@@ -2282,28 +2476,61 @@ impl Engine {
             }
             _ => false,
         };
-        if fence {
+        // v1.22.0 P2A-04: lock and aging without a hash. No password is
+        // set, so there is no window the fence would close; the accounts the
+        // fence never touches and its measured-platform and tool
+        // preconditions still apply, unchanged.
+        let lock_aging = match &pw {
+            Some(p) if p.hashless() && d.present => {
+                created || c.dims.iter().any(|x| is_password_dim(x.dimension))
+            }
+            _ => false,
+        };
+        if fence || lock_aging {
             let target_uid = match &obs.user {
                 Lookup::Local(u) => Some(u.uid),
                 _ => d.uid,
             };
             if let Some(why) = self.fence_account_refusal(&d.name, target_uid, sensitive) {
-                return Err(self.account_err(format!(
-                    "{}: refusing to change the password of user {} ({}): {}",
-                    res.id,
-                    shown(&d.name, sensitive),
-                    why,
-                    FENCE_ACCOUNT_REFUSAL
-                )));
+                return Err(self.account_err(if lock_aging {
+                    format!(
+                        "{}: refusing to change the password lock or aging of user {} ({}): the \
+                         lock and aging cannot be changed for the account used to connect or for \
+                         uid 0 (it could lock the run out); nothing was changed. Connect with \
+                         another administrative account, or use usermod -L and chage at the \
+                         console",
+                        res.id,
+                        shown(&d.name, sensitive),
+                        why
+                    )
+                } else {
+                    format!(
+                        "{}: refusing to change the password of user {} ({}): {}",
+                        res.id,
+                        shown(&d.name, sensitive),
+                        why,
+                        FENCE_ACCOUNT_REFUSAL
+                    )
+                }));
             }
             if let Some(why) = self.fence_precondition_refusal(pw.as_ref(), sensitive)? {
-                return Err(self.account_err(format!(
-                    "{}: refusing to change the password of user {}: {} (the hash is not applied \
-                     either: a restore that dropped the expiry or the lock would widen login)",
-                    res.id,
-                    shown(&d.name, sensitive),
-                    why
-                )));
+                return Err(self.account_err(if lock_aging {
+                    format!(
+                        "{}: refusing to change the password lock or aging of user {}: {}",
+                        res.id,
+                        shown(&d.name, sensitive),
+                        why
+                    )
+                } else {
+                    format!(
+                        "{}: refusing to change the password of user {}: {} (the hash is not \
+                         applied either: a restore that dropped the expiry or the lock would \
+                         widen login)",
+                        res.id,
+                        shown(&d.name, sensitive),
+                        why
+                    )
+                }));
             }
         }
         let primary_gid_before = match &obs.user {
@@ -2424,6 +2651,19 @@ impl Engine {
                         .to_string(),
                 );
             }
+            if lock_aging {
+                for x in c.dims.iter().filter(|x| {
+                    x.dimension == "password_locked" || x.dimension.starts_with("password_aging.")
+                }) {
+                    r.notes
+                        .push(format!("{}: {} -> {}", x.dimension, x.observed, x.desired));
+                }
+                r.notes.push(
+                    "the password is not managed: the lock and the declared aging fields are \
+                     set with usermod -L and chage (no expiry fence: no password is set)"
+                        .to_string(),
+                );
+            }
             return Ok(r);
         }
 
@@ -2482,7 +2722,7 @@ impl Engine {
             .iter()
             .any(|x| !is_password_dim(x.dimension) && x.dimension != "groups_absent");
         let set_password = d.present
-            && pw.is_some()
+            && pw.as_ref().is_some_and(|p| p.hash.is_some())
             && (created || c.dims.iter().any(|x| x.dimension == "password_hash"));
         if base_dims {
             let (program, args) = match (&obs.user, d.present) {
@@ -2521,8 +2761,21 @@ impl Engine {
                 }
                 return Ok(*r);
             }
-        } else if let (true, Some(pw)) = (set_password, &pw) {
-            let input = crate::passwd_hash::chpasswd_input(&d.name, &pw.hash);
+        } else if let (true, Some(pw)) = (lock_aging, &pw) {
+            if let Err(r) =
+                self.run_lock_aging(res, &d, pw, c.observed_locked, &c.dims, created, base_dims)
+            {
+                let mut r = r;
+                if !removed.is_empty() {
+                    r.notes.push(gpasswd_note(&removed, sensitive, true));
+                    self.note_removal_observation(
+                        &mut r, &d.name, &removals, &commands, sensitive, true,
+                    );
+                }
+                return Ok(*r);
+            }
+        } else if let (true, Some(Some(hash))) = (set_password, pw.as_ref().map(|p| &p.hash)) {
+            let input = crate::passwd_hash::chpasswd_input(&d.name, hash);
             if let Err(mut r) =
                 self.account_exec(res, true, CHPASSWD, vec!["-e".to_string()], Some(input))
             {
@@ -2596,7 +2849,7 @@ impl Engine {
                 );
                 // M-03 R2: when the removals were the only commands, a
                 // change is claimed only where a removal is observed.
-                if !observed && !base_dims && !fence && !set_password {
+                if !observed && !base_dims && !fence && !lock_aging && !set_password {
                     r.change = Change::Possible;
                 }
             }
@@ -2788,8 +3041,8 @@ impl Engine {
             return Err(fail(r, 1, "chage -E 1", true));
         }
         // 2. hash
-        if set_hash {
-            let input = crate::passwd_hash::chpasswd_input(&name, &pw.hash);
+        if let (true, Some(hash)) = (set_hash, &pw.hash) {
+            let input = crate::passwd_hash::chpasswd_input(&name, hash);
             if let Err(r) =
                 self.account_exec(res, true, CHPASSWD, vec!["-e".to_string()], Some(input))
             {
@@ -2827,6 +3080,91 @@ impl Engine {
         let e = chage_value(final_expire);
         if let Err(r) = self.account_exec(res, true, CHAGE, arg(&["-E", &e, "--", &name]), None) {
             return Err(fail(r, 5, "chage -E", false));
+        }
+        Ok(())
+    }
+
+    /// v1.22.0 P2A-04: the lock and aging of a user whose password Sinter
+    /// does not manage (no `password_hash`), after `useradd`/`usermod`:
+    ///
+    /// 1. `usermod -L -- NAME` — when `password_locked: true` and the
+    ///    account is not locked (always after a `useradd`: idempotent);
+    /// 2. `chage [-m MIN] [-M MAX] [-W WARN] [-I INACTIVE] -- NAME` — the
+    ///    declared fields among these, when one of them drifts (or after a
+    ///    `useradd`); the form of fence step 4 without `-d`;
+    /// 3. `chage -E EXPIRE -- NAME` — when `expire_date` is declared and
+    ///    drifts (or after a `useradd`); the form of fence step 5.
+    ///
+    /// The lock narrows login and runs first; nothing here ever unlocks.
+    /// There is no expiry fence: no password is set, and every state between
+    /// the steps is the observed one, the locked one or the declared one. A
+    /// failure stops at that step; what ran before stays changed and a re-run
+    /// converges (each step is decided from a fresh observation).
+    #[allow(clippy::too_many_arguments)]
+    fn run_lock_aging(
+        &mut self,
+        res: &FrozenResource,
+        d: &UserDesired,
+        pw: &PasswordSpec,
+        locked_before: bool,
+        dims: &[Dim],
+        created: bool,
+        base_done: bool,
+    ) -> std::result::Result<(), Box<ResourceResult>> {
+        let name = d.name.clone();
+        let drifts = |dimension: &str| created || dims.iter().any(|x| x.dimension == dimension);
+        let mut done = base_done;
+        let fail = |mut r: Box<ResourceResult>, done: bool, step: &str| {
+            if done {
+                r.change = Change::Changed;
+            }
+            let why = r.reason.take().unwrap_or_default();
+            r.reason = Some(format!(
+                "{} failed{}: {}; run apply again to finish (nothing is rolled back)",
+                step,
+                if done {
+                    " after earlier steps changed the account"
+                } else {
+                    ""
+                },
+                why
+            ));
+            r
+        };
+        if pw.locked == Some(true) && (created || !locked_before) {
+            let args = vec!["-L".to_string(), "--".to_string(), name.clone()];
+            if let Err(r) = self.account_exec(res, true, USERMOD, args, None) {
+                return Err(fail(r, done, "usermod -L"));
+            }
+            done = true;
+        }
+        if let Some(a) = pw.aging {
+            // Fields 4-7 (min, max, warn, inactive): indices 1..=4.
+            const FLAGS: [(usize, &str); 4] = [(1, "-m"), (2, "-M"), (3, "-W"), (4, "-I")];
+            let mut args = Vec::new();
+            let mut changes = false;
+            for (i, flag) in FLAGS {
+                if pw.aging_managed[i] {
+                    args.push(flag.to_string());
+                    args.push(chage_value(a.0[i]));
+                    changes |= drifts(AGING_DIMS[i]);
+                }
+            }
+            if changes {
+                args.push("--".to_string());
+                args.push(name.clone());
+                if let Err(r) = self.account_exec(res, true, CHAGE, args, None) {
+                    return Err(fail(r, done, "chage -m/-M/-W/-I"));
+                }
+                done = true;
+            }
+            if pw.aging_managed[5] && drifts(AGING_DIMS[5]) {
+                let e = chage_value(a.0[5]);
+                let args = vec!["-E".to_string(), e, "--".to_string(), name.clone()];
+                if let Err(r) = self.account_exec(res, true, CHAGE, args, None) {
+                    return Err(fail(r, done, "chage -E"));
+                }
+            }
         }
         Ok(())
     }
@@ -3148,9 +3486,10 @@ mod tests {
     #[test]
     fn a_password_spec_never_prints_its_hash() {
         let spec = PasswordSpec {
-            hash: Zeroizing::new("$6$salt$CANARY-HASH-BODY".to_string()),
+            hash: Some(Zeroizing::new("$6$salt$CANARY-HASH-BODY".to_string())),
             locked: None,
             aging: None,
+            aging_managed: [true; 6],
         };
         for text in [
             format!("{:?}", spec),
@@ -3180,6 +3519,13 @@ mod tests {
             "A".repeat(32).as_str(),
             "Root",
             "Wheel",
+            // A dot inside a name (v1.22.0, GS-33).
+            "first.last",
+            "a.b",
+            "App.x",
+            "a..b",
+            "a.",
+            "_svc.web",
         ] {
             assert!(valid_account_name(ok), "{}", ok);
         }
@@ -3192,8 +3538,12 @@ mod tests {
             "App,x",
             "App x",
             "App\n",
-            "App.x",
             "App$",
+            ".",
+            "..",
+            ".a",
+            ".hidden",
+            "a/b",
             "A".repeat(33).as_str(),
             "\u{c9}",
             "\u{ff21}",
@@ -3208,7 +3558,6 @@ mod tests {
             "a,b",
             "a b",
             "a\nb",
-            "a.b",
             "a$",
             "root!",
             "a".repeat(33).as_str(),
@@ -3261,6 +3610,7 @@ mod tests {
             groups_absent: vec![],
             shell: None,
             home: None,
+            comment: None,
             create_home: false,
             system: false,
         }
@@ -3328,6 +3678,7 @@ mod tests {
             gid: 2100,
             home: "/home/OpsAdmin".into(),
             shell: "/bin/sh".into(),
+            gecos: String::new(),
         };
         let mut d = ud("OpsAdmin");
         d.groups = vec!["OpsTeam".into()];
@@ -3432,6 +3783,7 @@ mod tests {
             gid: 990,
             home: "/var/lib/app".into(),
             shell: "/bin/sh".into(),
+            gecos: String::new(),
         };
         let o = UserObservation {
             user: Lookup::Local(u.clone()),
@@ -3461,6 +3813,7 @@ mod tests {
             gid: 990,
             home: "/h".into(),
             shell: "/s".into(),
+            gecos: String::new(),
         };
         let o = UserObservation {
             user: Lookup::Local(u),
@@ -3523,6 +3876,7 @@ mod tests {
             gid: 990,
             home: "/h".into(),
             shell: "/s".into(),
+            gecos: String::new(),
         };
         let o = UserObservation {
             user: Lookup::Local(u.clone()),
@@ -3547,6 +3901,7 @@ mod tests {
             gid: 990,
             home: "/h".into(),
             shell: "/s".into(),
+            gecos: String::new(),
         };
         let mut d = ud("app");
         d.groups_absent = vec!["legacy".into(), "ghost".into()];
@@ -3626,6 +3981,7 @@ mod tests {
             gid: 990,
             home: "/h".into(),
             shell: "/bin/sh".into(),
+            gecos: String::new(),
         };
         let g = |gid: u32, members: &[&str]| {
             Lookup::Local(GroupRec {

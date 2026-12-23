@@ -1,0 +1,135 @@
+# Synthetic playbook written for the Sinter converter tests. Every task here was
+# unconverted in the MVP; the golden files say which ones convert since Phase 2-B.
+- name: Unconverted modules and arguments
+  hosts: all
+  tasks:
+    - name: Shell pipeline
+      ansible.builtin.shell: cat /etc/hosts | wc -l
+    - name: Command
+      command: /usr/bin/true
+    - name: Template
+      template:
+        src: app.conf.j2
+        dest: /etc/app.conf
+    - name: Line in file
+      lineinfile:
+        path: /etc/hosts
+        regexp: '^127\.0\.0\.1'
+        line: 127.0.0.1 localhost
+    - name: Remove a path of unknown kind
+      file:
+        path: /tmp/old
+        state: absent
+    - name: Touch a file
+      file:
+        path: /tmp/stamp
+        state: touch
+    - name: File without state
+      file:
+        path: /etc/app.conf
+        mode: "0644"
+    - name: Copy from the controller
+      copy:
+        src: files/app.conf
+        dest: /etc/app.conf
+    - name: Create only if missing
+      copy:
+        dest: /etc/once.conf
+        content: "a\n"
+        force: no
+    - name: Validated copy
+      copy:
+        dest: /etc/sudoers.d/app
+        content: "app ALL=(ALL) NOPASSWD: /usr/bin/true\n"
+        validate: /usr/sbin/visudo -cf %s
+    - name: Copy into a directory
+      copy:
+        dest: /etc/app/
+        content: "x\n"
+    - name: Restart in a task
+      service:
+        name: nginx
+        state: restarted
+    - name: Latest package
+      package:
+        name: openssl
+        state: latest
+    - name: Version pinned package
+      dnf:
+        name: nginx-1.20.1
+        state: present
+    - name: Group of packages
+      dnf:
+        name: "@Development Tools"
+        state: present
+    - name: Package without state
+      package:
+        name: git
+    - name: Free-form arguments
+      apt: name=git state=present
+    - name: Decimal mode
+      file:
+        path: /srv/data
+        state: directory
+        mode: 644
+    - name: Symbolic mode
+      copy:
+        dest: /etc/sym.conf
+        content: "x\n"
+        mode: u=rw,g=r,o=r
+    - name: Recursive ownership
+      file:
+        path: /srv/www
+        state: directory
+        owner: www-data
+        recurse: yes
+    - name: Link with a mode
+      file:
+        path: /usr/local/bin/tool
+        src: /opt/tool/bin/tool
+        state: link
+        mode: "0755"
+    - name: Remove a sysctl key
+      sysctl:
+        name: kernel.panic
+        state: absent
+    - name: Sysctl in another file
+      sysctl:
+        name: kernel.panic
+        value: 10
+        sysctl_file: /etc/sysctl.d/99-custom.conf
+    - name: Remove an INI section
+      ini_file:
+        path: /etc/app.ini
+        section: obsolete
+        state: absent
+    - name: Unknown argument
+      service:
+        name: nginx
+        state: started
+        masked: no
+    - name: Jinja2 in an argument
+      apt:
+        name: "{{ web_package }}"
+        state: present
+    - name: Numeric owner
+      file:
+        path: /srv/numeric
+        state: directory
+        owner: 1000
+    - name: Service with nothing to declare
+      systemd:
+        name: nginx
+        daemon_reload: yes
+    - name: Group with a non-numeric gid
+      group:
+        name: badgid
+        gid: abc
+    - name: Unsupported user argument
+      user:
+        name: sshuser
+        generate_ssh_key: yes
+    - name: User name Sinter refuses
+      user:
+        name: "bad:name"
+        create_home: false

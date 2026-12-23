@@ -6,3 +6,4 @@
 test_acceptance_v1120_checks.V1120Checks.test_the_plugin_section_against_a_real_binary runs only when SINTER_ACCEPTANCE_REAL_BIN names a built sinter (unset in verify-local and CI)
 test_acceptance_v1160.RealBinaryLoadsEveryRecipe.test_validate runs only when SINTER_ACCEPTANCE_REAL_BIN names a built sinter (unset in verify-local and CI)
 test_acceptance_v117.V117Checks.test_real_binary_mcp_and_timeout runs only when SINTER_ACCEPTANCE_REAL_BIN names a built sinter (unset in verify-local and CI)
+test_acceptance_v122_groups.RealBinary.test_recipes_load_and_the_playbooks_convert runs only when SINTER_ACCEPTANCE_REAL_BIN names a built sinter (unset in verify-local and CI)

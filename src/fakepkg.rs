@@ -122,6 +122,45 @@ pub struct FakePkgDb {
     pub audit_noise: Vec<String>,
     /// Forced answers by command key, served first.
     pub overrides: BTreeMap<String, VecDeque<Output>>,
+    /// v1.22.0 Phase 2-D: what a successful install also does, as the
+    /// package manager's dependency resolution would: these packages are
+    /// installed too ...
+    pub install_adds: Vec<String>,
+    /// ... these are removed (an APT `Conflicts`, a DNF obsoletes) ...
+    pub install_removes: Vec<String>,
+    /// ... and these get a new version `(name, version)`.
+    pub install_changes: Vec<(String, String)>,
+}
+
+/// One installed rpm instance of a name (see [`FakePkgDb::rpm_instances`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RpmInstance {
+    pub epoch: Option<u32>,
+    pub version: String,
+    pub release: String,
+    pub arch: String,
+    /// Index into `FakePkg::duplicates`; `None` for the package itself.
+    dup: Option<usize>,
+}
+
+impl RpmInstance {
+    fn nevra(&self, name: &str) -> String {
+        format!("{}-{}-{}.{}", name, self.version, self.release, self.arch)
+    }
+}
+
+/// The architectures the fake dnf recognizes in a `NAME.ARCH` operand.
+/// The fake models dnf here and keeps its own list on purpose (it does not
+/// reuse Sinter's parser, so a test can catch the two disagreeing).
+pub const FAKE_DNF_ARCHES: &[&str] = &[
+    "noarch", "i386", "i586", "i686", "x86_64", "aarch64", "ppc64le", "s390x", "armv7hl",
+];
+
+/// `NAME.ARCH` split as dnf does: only when the text after the last `.` is
+/// a known architecture and the name before it is not empty.
+pub fn fake_dnf_split(operand: &str) -> Option<(&str, &str)> {
+    let (n, a) = operand.rsplit_once('.')?;
+    (!n.is_empty() && FAKE_DNF_ARCHES.contains(&a)).then_some((n, a))
 }
 
 fn out(code: i32, stdout: impl Into<String>, stderr: impl Into<String>) -> Output {
@@ -185,15 +224,181 @@ impl FakePkgDb {
         format!("{}-{}-{}.{}", name, v, r, a)
     }
 
-    /// Resolve an `rpm` operand: an installed name or an installed NEVRA.
-    fn rpm_resolve(&self, installed: &BTreeSet<String>, operand: &str) -> Option<String> {
-        if installed.contains(operand) {
-            return Some(operand.to_string());
+    /// Every installed rpm instance of an installed name: the package itself
+    /// (`meta` or the defaults) and each entry of `duplicates` (another
+    /// version and/or another architecture of the same name, release
+    /// `1.el9`, no epoch).
+    pub fn rpm_instances(&self, name: &str) -> Vec<RpmInstance> {
+        let m = self.meta.get(name).cloned().unwrap_or_default();
+        let (_, version, release, arch) = self.rpm_fields(name);
+        let mut v = vec![RpmInstance {
+            epoch: m.epoch,
+            version,
+            release,
+            arch,
+            dup: None,
+        }];
+        for (i, (dup_arch, dup_version)) in m.duplicates.iter().enumerate() {
+            v.push(RpmInstance {
+                epoch: None,
+                version: dup_version.clone(),
+                release: "1.el9".to_string(),
+                arch: dup_arch.clone(),
+                dup: Some(i),
+            });
         }
-        installed
-            .iter()
-            .find(|n| self.rpm_nevra(n) == operand)
-            .cloned()
+        v
+    }
+
+    /// The installed instances an `rpm` operand names, as rpm resolves a
+    /// label: the whole operand as a package name first (every instance);
+    /// then `NAME.ARCH` (the instances of that architecture, rpm's own
+    /// fallback that splits the label at its last `.`); then the NEVRA of
+    /// one instance. `None`: nothing installed matches.
+    pub fn rpm_match(
+        &self,
+        installed: &BTreeSet<String>,
+        operand: &str,
+    ) -> Option<(String, Vec<RpmInstance>)> {
+        if installed.contains(operand) {
+            return Some((operand.to_string(), self.rpm_instances(operand)));
+        }
+        if let Some((n, a)) = operand.rsplit_once('.') {
+            if installed.contains(n) {
+                let found: Vec<RpmInstance> = self
+                    .rpm_instances(n)
+                    .into_iter()
+                    .filter(|i| i.arch == a)
+                    .collect();
+                if !found.is_empty() {
+                    return Some((n.to_string(), found));
+                }
+            }
+        }
+        for n in installed {
+            if let Some(i) = self
+                .rpm_instances(n)
+                .into_iter()
+                .find(|i| i.nevra(n) == operand)
+            {
+                return Some((n.clone(), vec![i]));
+            }
+        }
+        None
+    }
+
+    /// Resolve an `rpm` operand that must name exactly one instance (the
+    /// removal tools): an installed name, `NAME.ARCH` or an installed NEVRA.
+    /// For a bare name the package itself (the first instance) is meant.
+    fn rpm_resolve(
+        &self,
+        installed: &BTreeSet<String>,
+        operand: &str,
+    ) -> Option<(String, RpmInstance)> {
+        let (name, found) = self.rpm_match(installed, operand)?;
+        let first = found.into_iter().next()?;
+        Some((name, first))
+    }
+
+    /// Remove one installed instance of `name`. The last instance removes
+    /// the name (and `extra_removed`, a defective tool); a further instance
+    /// only leaves the set of instances. When the package itself goes while
+    /// duplicates stay, the first duplicate becomes the package.
+    fn rpm_drop_instance(
+        &mut self,
+        installed: &mut BTreeSet<String>,
+        name: &str,
+        inst: &RpmInstance,
+    ) {
+        if self.rpm_instances(name).len() <= 1 {
+            self.drop_installed(installed, name);
+            return;
+        }
+        let m = self.meta.entry(name.to_string()).or_default();
+        match inst.dup {
+            Some(i) if i < m.duplicates.len() => {
+                m.duplicates.remove(i);
+            }
+            _ => {
+                let (arch, version) = m.duplicates.remove(0);
+                m.arch = Some(arch);
+                m.version = Some(version);
+                m.release = Some("1.el9".to_string());
+                m.epoch = None;
+            }
+        }
+        for extra in &self.extra_removed {
+            installed.remove(extra);
+        }
+    }
+
+    /// The answer of the installed-package observation query
+    /// (`rpm -q --queryformat <platform::RPM_OBSERVATION_QUERYFORMAT> --
+    /// OPERAND`): one terminated record per instance the operand names
+    /// (exit 0), otherwise rpm's absent marker on stdout (exit 1). The
+    /// marker repeats the operand as given, `NAME.ARCH` included.
+    pub fn rpm_observation(&self, installed: &BTreeSet<String>, operand: &str) -> Output {
+        match self.rpm_match(installed, operand) {
+            Some((name, found)) => {
+                let text: String = found
+                    .iter()
+                    .map(|i| {
+                        format!(
+                            "{}|{}|{}|{}|{}\n",
+                            name,
+                            i.epoch
+                                .map(|e| e.to_string())
+                                .unwrap_or_else(|| "(none)".to_string()),
+                            i.version,
+                            i.release,
+                            i.arch
+                        )
+                    })
+                    .collect();
+                out(0, text, "")
+            }
+            None => out(1, format!("package {} is not installed\n", operand), ""),
+        }
+    }
+
+    /// `dnf install OPERAND` (the mutation): a bare name installs the
+    /// package; `NAME.ARCH` (dnf's arch-qualified form, an architecture
+    /// from [`FAKE_DNF_ARCHES`]) installs that architecture beside any
+    /// other architecture of the name already installed.
+    pub fn dnf_install_operand(&mut self, installed: &mut BTreeSet<String>, operand: &str) {
+        let Some((name, arch)) = fake_dnf_split(operand) else {
+            installed.insert(operand.to_string());
+            return;
+        };
+        if !installed.contains(name) {
+            installed.insert(name.to_string());
+            self.meta.entry(name.to_string()).or_default().arch = Some(arch.to_string());
+            return;
+        }
+        if self.rpm_instances(name).iter().any(|i| i.arch == arch) {
+            return;
+        }
+        let (_, version, _, _) = self.rpm_fields(name);
+        self.meta
+            .entry(name.to_string())
+            .or_default()
+            .duplicates
+            .push((arch.to_string(), version));
+    }
+
+    /// `dnf remove OPERAND` (the DNF5 mutation): a bare name removes every
+    /// instance; `NAME.ARCH` only the instances of that architecture.
+    pub fn dnf_remove_operand(&mut self, installed: &mut BTreeSet<String>, operand: &str) {
+        if fake_dnf_split(operand).is_none() || installed.contains(operand) {
+            installed.remove(operand);
+            return;
+        }
+        while let Some((name, found)) = self.rpm_match(installed, operand) {
+            let Some(first) = found.into_iter().next() else {
+                break;
+            };
+            self.rpm_drop_instance(installed, &name, &first);
+        }
     }
 
     fn forced(&mut self, key: &str) -> Option<Output> {
@@ -221,6 +426,12 @@ impl FakePkgDb {
             {
                 "dpkg-identity"
             }
+            ("dpkg-query", ["-W", fmt]) if fmt.starts_with("-f=${binary:Package}") => {
+                "dpkg-versioned-inventory"
+            }
+            ("apt-get", rest) if rest.contains(&"-s") && rest.contains(&"install") => {
+                "apt-install-sim"
+            }
             ("dpkg-query", ["-W", fmt]) if fmt.starts_with("-f=${Status}\\t${Package}") => {
                 "dpkg-inventory"
             }
@@ -242,6 +453,9 @@ impl FakePkgDb {
             ("rpm", ["-q", "--queryformat", fmt, "--", _]) if fmt.starts_with("%{NAME}\\t") => {
                 "rpm-identity"
             }
+            ("rpm", ["-qa", "--queryformat", fmt]) if fmt.contains("%{EPOCHNUM}:%{VERSION}") => {
+                "rpm-versioned-inventory"
+            }
             ("rpm", ["-qa", "--queryformat", _]) => "rpm-inventory",
             ("rpm", ["-Va", ..]) => "rpm-verify",
             ("rpm", ["-e", "--test", "--", _]) => "rpm-test",
@@ -262,6 +476,9 @@ impl FakePkgDb {
         Some(match key {
             "dpkg-identity" => self.dpkg_identity(installed, last),
             "dpkg-inventory" => self.dpkg_inventory(installed),
+            "dpkg-versioned-inventory" => self.dpkg_versioned_inventory(installed),
+            "rpm-versioned-inventory" => self.rpm_versioned_inventory(installed),
+            "apt-install-sim" => self.apt_install_sim(installed, last),
             "dpkg-audit" => out(
                 0,
                 self.audit_noise.join("\n") + &self.nl(&self.audit_noise),
@@ -483,6 +700,85 @@ impl FakePkgDb {
             }
         }
         out(0, text, "")
+    }
+
+    /// `dpkg-query -W -f=${binary:Package}\t${Version}\t${Architecture}\t${Status}\n`.
+    fn dpkg_versioned_inventory(&self, installed: &BTreeSet<String>) -> Output {
+        let mut text = String::from(
+            "leftover\t1.0\tamd64\tdeinstall ok config-files\nbase-files\t13ubuntu10\tamd64\tinstall ok installed\n",
+        );
+        for name in installed {
+            let (_, arch, version) = self.apt_fields(name);
+            let status = self
+                .dpkg_status
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| "install ok installed".to_string());
+            text.push_str(&format!("{}\t{}\t{}\t{}\n", name, version, arch, status));
+        }
+        out(0, text, "")
+    }
+
+    /// `apt-get -s install NAME`: the records a real simulation prints for
+    /// the modeled install side effects (`install_adds`, `install_removes`,
+    /// `install_changes`), in the APT 2 form measured on Ubuntu 24.04.
+    fn apt_install_sim(&self, installed: &BTreeSet<String>, name: &str) -> Output {
+        let mut text = String::from(
+            "NOTE: This is only a simulation!\n      apt-get needs root privileges for real execution.\n      Keep also in mind that locking is deactivated,\n      so don't depend on the relevance to the real current situation!\nReading package lists...\nBuilding dependency tree...\nReading state information...\n",
+        );
+        let removes: Vec<&String> = self
+            .install_removes
+            .iter()
+            .filter(|r| installed.contains(*r))
+            .collect();
+        let mut new: Vec<String> = self
+            .install_adds
+            .iter()
+            .filter(|a| !installed.contains(*a))
+            .cloned()
+            .collect();
+        if !installed.contains(name) {
+            new.push(name.to_string());
+        }
+        text.push_str(&format!(
+            "{} upgraded, {} newly installed, {} to remove and 0 not upgraded.\n",
+            self.install_changes.len(),
+            new.len(),
+            removes.len()
+        ));
+        for r in &removes {
+            let (_, _, v) = self.apt_fields(r);
+            text.push_str(&format!("Remv {} [{}]\n", r, v));
+        }
+        for (c, nv) in &self.install_changes {
+            let (_, arch, v) = self.apt_fields(c);
+            text.push_str(&format!(
+                "Inst {} [{}] ({} Fake:1/stable [{}])\n",
+                c, v, nv, arch
+            ));
+        }
+        for n in &new {
+            let (_, arch, v) = self.apt_fields(n);
+            text.push_str(&format!("Inst {} ({} Fake:1/stable [{}])\n", n, v, arch));
+        }
+        for n in &new {
+            let (_, arch, v) = self.apt_fields(n);
+            text.push_str(&format!("Conf {} ({} Fake:1/stable [{}])\n", n, v, arch));
+        }
+        out(0, text, "")
+    }
+
+    /// What a successful install also changes (see `install_adds`).
+    pub fn apply_install_side_effects(&mut self, installed: &mut BTreeSet<String>) {
+        for a in &self.install_adds {
+            installed.insert(a.clone());
+        }
+        for r in &self.install_removes {
+            installed.remove(r);
+        }
+        for (c, v) in &self.install_changes {
+            self.meta.entry(c.clone()).or_default().version = Some(v.clone());
+        }
     }
 
     fn apt_check(&self, installed: &BTreeSet<String>) -> Output {
@@ -741,56 +1037,56 @@ impl FakePkgDb {
 
     // ----------------------------------------------------------------- rpm
 
-    /// The answer of the installed-package observation query
-    /// (`platform::RPM_OBSERVATION_QUERYFORMAT`) for an installed name: one
-    /// terminated `NAME|EPOCH|VERSION|RELEASE|ARCH` record for the package
-    /// and one for each further installed instance in `duplicates`. EPOCH is
-    /// rpm's `(none)` unless an epoch is modeled.
-    pub fn rpm_observation_text(&self, name: &str) -> String {
-        let m = self.meta.get(name).cloned().unwrap_or_default();
-        let epoch = m
-            .epoch
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "(none)".to_string());
-        let (_, version, release, arch) = self.rpm_fields(name);
-        let mut text = format!("{}|{}|{}|{}|{}\n", name, epoch, version, release, arch);
-        for (dup_arch, dup_version) in &m.duplicates {
-            text.push_str(&format!(
-                "{}|(none)|{}|1.el9|{}\n",
-                name, dup_version, dup_arch
-            ));
-        }
-        text
-    }
-
-    fn rpm_record(&self, name: &str) -> String {
-        let (epoch, version, release, arch) = self.rpm_fields(name);
-        format!("{}\t{}\t{}\t{}\t{}\n", name, epoch, version, release, arch)
-    }
-
+    /// `rpm -q --queryformat NAME\tEPOCHNUM\tVERSION\tRELEASE\tARCH -- OPERAND`:
+    /// one record per instance the operand names (see
+    /// [`FakePkgDb::rpm_match`]).
     fn rpm_identity(&self, installed: &BTreeSet<String>, operand: &str) -> Output {
-        let Some(name) = self.rpm_resolve(installed, operand) else {
+        let Some((name, found)) = self.rpm_match(installed, operand) else {
             return out(1, format!("package {} is not installed\n", operand), "");
         };
-        let mut text = self.rpm_record(&name);
-        if operand == name {
-            if let Some(m) = self.meta.get(&name) {
-                for (dup_arch, dup_version) in &m.duplicates {
-                    text.push_str(&format!(
-                        "{}\t0\t{}\t1.el9\t{}\n",
-                        name, dup_version, dup_arch
-                    ));
-                }
+        let text: String = found
+            .iter()
+            .map(|i| {
+                format!(
+                    "{}\t{}\t{}\t{}\t{}\n",
+                    name,
+                    i.epoch.unwrap_or(0),
+                    i.version,
+                    i.release,
+                    i.arch
+                )
+            })
+            .collect();
+        out(0, text, "")
+    }
+
+    /// `rpm -qa --queryformat %{NAME}\t%{ARCH}\n`: one line per instance.
+    fn rpm_inventory(&self, installed: &BTreeSet<String>) -> Output {
+        let mut text = String::from("gpg-pubkey\t(none)\nsetup\tnoarch\n");
+        for name in installed {
+            for i in self.rpm_instances(name) {
+                text.push_str(&format!("{}\t{}\n", name, i.arch));
             }
         }
         out(0, text, "")
     }
 
-    fn rpm_inventory(&self, installed: &BTreeSet<String>) -> Output {
-        let mut text = String::from("gpg-pubkey\t(none)\nsetup\tnoarch\n");
+    /// `rpm -qa --queryformat %{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\t%{ARCH}\n`.
+    fn rpm_versioned_inventory(&self, installed: &BTreeSet<String>) -> Output {
+        let mut text = String::from(
+            "gpg-pubkey\t0:fd431d51-4ae0493b\t(none)\nsetup\t0:2.13.7-10.el9\tnoarch\n",
+        );
         for name in installed {
-            let (_, _, _, arch) = self.rpm_fields(name);
-            text.push_str(&format!("{}\t{}\n", name, arch));
+            for i in self.rpm_instances(name) {
+                text.push_str(&format!(
+                    "{}\t{}:{}-{}\t{}\n",
+                    name,
+                    i.epoch.unwrap_or(0),
+                    i.version,
+                    i.release,
+                    i.arch
+                ));
+            }
         }
         out(0, text, "")
     }
@@ -814,7 +1110,7 @@ impl FakePkgDb {
     }
 
     fn rpm_erase(&mut self, installed: &mut BTreeSet<String>, operand: &str, test: bool) -> Output {
-        let Some(name) = self.rpm_resolve(installed, operand) else {
+        let Some((name, inst)) = self.rpm_resolve(installed, operand) else {
             return out(
                 1,
                 "",
@@ -829,7 +1125,15 @@ impl FakePkgDb {
                  temporarily unavailable)\n",
             );
         }
-        let dependents = self.dependents_of(installed, &name);
+        // `requires` is modeled per name: only the removal of a name's last
+        // instance can break a dependent (another architecture or version
+        // of the name stays installed and keeps providing it).
+        let last_instance = self.rpm_instances(&name).len() <= 1;
+        let dependents = if last_instance {
+            self.dependents_of(installed, &name)
+        } else {
+            Vec::new()
+        };
         if !dependents.is_empty() {
             let mut text = String::from("error: Failed dependencies:\n");
             for d in &dependents {
@@ -851,7 +1155,7 @@ impl FakePkgDb {
             installed.insert(dependent.clone());
             self.requires.push((dependent, dependency));
         }
-        let nevra = self.rpm_nevra(&name);
+        let nevra = inst.nevra(&name);
         match self.scriptlet {
             FakeScriptlet::PreRemoveFails => out(
                 1,
@@ -862,7 +1166,7 @@ impl FakePkgDb {
                 ),
             ),
             FakeScriptlet::PostRemoveFails => {
-                self.drop_installed(installed, &name);
+                self.rpm_drop_instance(installed, &name, &inst);
                 out(
                     1,
                     "",
@@ -873,7 +1177,7 @@ impl FakePkgDb {
                 )
             }
             FakeScriptlet::PostRemoveWarns => {
-                self.drop_installed(installed, &name);
+                self.rpm_drop_instance(installed, &name, &inst);
                 out(
                     0,
                     "",
@@ -887,14 +1191,14 @@ impl FakePkgDb {
             | FakeScriptlet::FailsAfterRemovalRepeatingRefusals
             | FakeScriptlet::RefusedThenRemovedByOther
             | FakeScriptlet::GoneThenUnexplainedFailure => {
-                self.drop_installed(installed, &name);
+                self.rpm_drop_instance(installed, &name, &inst);
                 out(1, "", "error: unexpected failure after erase\n")
             }
             FakeScriptlet::RemovedByOther
             | FakeScriptlet::RemovedByOtherConfigFiles
             | FakeScriptlet::RemovedByOtherQualified
             | FakeScriptlet::RemovedByOtherQualifiedConfigFiles => {
-                self.drop_installed(installed, &name);
+                self.rpm_drop_instance(installed, &name, &inst);
                 out(
                     1,
                     "",
@@ -902,15 +1206,15 @@ impl FakePkgDb {
                 )
             }
             FakeScriptlet::Ok => {
-                self.drop_installed(installed, &name);
+                self.rpm_drop_instance(installed, &name, &inst);
                 out(0, "", "")
             }
             FakeScriptlet::NoisyScript => {
-                self.drop_installed(installed, &name);
+                self.rpm_drop_instance(installed, &name, &inst);
                 out(0, "", "scriptlet: helper isn't installed, skipping\n")
             }
             FakeScriptlet::ForgedWarning => {
-                self.drop_installed(installed, &name);
+                self.rpm_drop_instance(installed, &name, &inst);
                 out(
                     0,
                     "",

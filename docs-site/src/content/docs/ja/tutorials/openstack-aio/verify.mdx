@@ -230,12 +230,12 @@ openstack server start demo-cirros
 
 ## 5-8. 再起動後の再 apply と audit <Badge text="受入で実行" variant="success" />
 
-ビルダーに戻り、もう一度 `apply` と `audit` を実行します。
+ビルダーに戻り、もう一度 `apply` と `audit` を実行します（`apply` には手順 4 と同じく `--accept-risk package-trust` を付け、`audit` には付けません）。
 
 ```sh title="ビルダー"
 cd ~/sinter/examples/openstack
 . ~/sinter-os.env
-sinter apply all-in-one.yaml --host "$AIO_IP" --user "$USER" --identity "$SSH_KEY" --sudo 2>&1 | tee ~/os-apply3.log
+sinter apply all-in-one.yaml --host "$AIO_IP" --user "$USER" --identity "$SSH_KEY" --sudo --accept-risk package-trust 2>&1 | tee ~/os-apply3.log
 sinter audit all-in-one.yaml --host "$AIO_IP" --user "$USER" --identity "$SSH_KEY" --sudo 2>&1 | tee ~/os-audit2.log
 ```
 
@@ -254,7 +254,7 @@ status: no_drift
 
 - 仮想マシンが不要になったら削除します: `openstack server delete demo-cirros`（AIO サーバーの root で）。
 - ビルダーは使い捨てです。AIO サーバーを Sinter で管理し続けるときは、削除する前に `~/sinter/examples/openstack/secrets/` と、編集した `site.yaml` を安全な場所へ保管してください。
-  ほかの Linux ホストを Sinter の実行ホストにするときも、同じ `secrets/`、`site.yaml`、レシピの版（`b058d66`）を使います。
+  ほかの Linux ホストを Sinter の実行ホストにするときも、同じ `secrets/`、`site.yaml`、レシピの版（[1. 完成イメージと構成](/ja/tutorials/openstack-aio/overview/)の版の表にある commit）と、`--accept-risk` を知っている Sinter（手順 2-5）を使います。
 - ビルダーを削除した後は、AIO サーバーの `authorized_keys` から、このチュートリアル用の鍵（コメントが `sinter-openstack` の行）を削除します（受入では VM ごと削除したため、このコマンドは実行していません）。
 
 ```sh title="AIO サーバー"
@@ -274,7 +274,9 @@ sed -i '/ sinter-openstack$/d' ~/.ssh/authorized_keys
 | OpenStack | Keystone、API 15 件、Nova、OVN、Glance、Horizon のログイン |
 | 仮想マシン | CirrOS 0.6.3 が KVM で `ACTIVE`、ping と SSH が成功（再起動後も） |
 
-まだ検証していないこと: controller と compute を別のホストに分けた構成、SELinux Enforcing、署名付きのリポジトリ、
+これらは 2026-10-17 の受入で、当時の Sinter（`3643945`）を使って得た結果です。
+まだ検証していないこと: このチュートリアルが現在取り出す Sinter（v1.22.0 の開発中、`--accept-risk package-trust` 付き）での実行、
+controller と compute を別のホストに分けた構成、SELinux Enforcing、署名付きのリポジトリ、
 外部から届く仮想マシン（floating IP）、アップグレード、リリース版のバイナリ、外部のリポジトリが後日も同じ結果になるか。
 
 <LinkCard title="うまくいかないとき: 6. トラブルシューティング" href="/ja/tutorials/openstack-aio/troubleshooting/" />

@@ -48,6 +48,9 @@ them (findings F-1 and A-1, re-checks S-1 to S-5):
 - the `dnf_repository` type (its `baseurl`, `mirrorlist`, `metalink` and
   `gpgkey` can point the package manager at another repository and key;
   packages from it run scripts as root);
+- the `selinux_boolean` type (v1.22.0 development line: a boolean can weaken
+  SELinux confinement, and the type has not been reviewed for the approval
+  path);
 - a `path` built from variables whose value, once the variables are applied,
   is an always-refused path (such as a `.ssh` directory) or lies outside the
   path allow-list: v1.17.0 checked the path as written, with `{{ … }}`, so a
@@ -186,7 +189,16 @@ limited to an nginx configuration. Try it in a test VM first.
    tunnel whatever the policy says (its repository URLs and key are free);
    define repositories on the terminal with `sinter apply`. Do not allow a
    directory above the high-risk trees (such as `/etc` itself): whoever owns
-   a directory can replace what is below it.
+   a directory can replace what is below it. From v1.22.0 a resource that
+   declares an administrator allowance (`accept_risk:`, see
+   [accept_risk](/en/reference/recipe-format/#accept_risk-v1220)) is refused
+   through the tunnel whatever the policy says, and the tunnel has no way to
+   pass `--accept-risk`: such a change is made on the terminal with
+   `sinter plan|apply --accept-risk …`. v1.22.0 also classes high
+   `/etc/crypto-policies`, `/etc/tuned`, `/etc/distro.repos.d`,
+   `/var/lib/rpm`, `/var/lib/dpkg`, `/proc` and `/sys` (with everything below
+   them), and judges a `sysctl` name with a `/` inside a segment also as if
+   the `/` were a `.` against the refused kernel parameters.
 
 4. **Your signing key** in `/var/lib/sinter-apply/allowed_signers` (root,
    0644), one line per principal:
@@ -364,6 +376,42 @@ approval waits unclaimed until the host is free or the approval expires. If
 you change `host_lock_dir`, change the unit's `ReadWritePaths=` too. The runner needs that directory (owner
 `sinter-runner`, mode 0700; `sinter runner init` creates it) to start.
 
+:::caution[Known limitation: one machine under two names with different host keys]
+The lock belongs to the pinned host key (`host_key_sha256`), not to the machine.
+Targets with the same pinned key share one lock, whatever they are called. Sinter
+cannot see that two targets are one machine when both of these are true:
+
+- the machine is written under different names, for example once by its host name and
+  once by its IP address or another alias;
+- different host keys of that machine are pinned for them, for example the ed25519 key
+  for one and the RSA or ECDSA key for the other.
+
+These are then two locks, and the runners of two stores can change that machine at the
+same time. The runner of one store works through its approvals one after the other, so
+a single store is not affected in this way. Neither the runner nor
+`sinter serve check --all` reports the case: they refuse different keys only for the
+same host name and port.
+
+To avoid it:
+
+- write each machine with the same `host` in every `executor.toml`;
+- if you need several names, pin the same host key for all of them (use the ed25519 key
+  everywhere), with only that key in the runner's `known_hosts`.
+
+To check, list what is pinned in all stores, then compare the keys of two names that
+could be one machine. The same key printed for both means the same machine (or a copy
+of it that kept the host keys). `ssh-keyscan` does not prove who answered: use its
+output only for this comparison, not to fill `known_hosts`.
+
+```sh
+sudo sh -c 'grep -HE "^ *(\[targets\.|host *=|port *=|host_key_sha256 *=)" /var/lib/sinter-apply*/executor.toml'
+ssh-keyscan -t ed25519 web01.example.com 192.0.2.10
+```
+
+`sinter apply` on the terminal takes no host lock at all: do not run it against a host
+that a runner may be changing.
+:::
+
 ## When a run is indeterminate
 
 1. Do not request the same change again blindly.
@@ -419,7 +467,9 @@ type; this does not change after AB1) and every `depends_on` entry with
 `allow_skipped`
 (`refused_until_approved_plan_binding`, at the request tool, the approver,
 co-sign and the runner, before any contact), and a request whose plan has a
-`when` error (refused after the plan, before the request is stored). The list is
+`when` error (refused after the plan, before the request is stored). From
+v1.22.0 also every `service` handler whose unit is not in the target's
+`services` list (exact match, as for a `service` resource). The list is
 not complete; the operate policy is the reference. The
 [recipe format](/en/reference/recipe-format/#where-each-v1180-feature-can-be-used)
 compares the plain CLI, local approvals, MCP and the tunnel feature by

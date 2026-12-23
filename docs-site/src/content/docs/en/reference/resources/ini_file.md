@@ -121,19 +121,27 @@ settings = [
   credential (it contains `pass`, `secret`, `token`, `credential`, `apikey`,
   `api_key`, `private` or `auth`, or is `user` / `username`). Set
   `sensitive: true` for anything else that must not be shown.
-- Refused paths (validation errors): DNF and RPM configuration
-  (`/etc/yum.repos.d/`, `/etc/dnf/`, `/etc/yum/`, `/etc/yum.conf`,
-  `/etc/rpm/`, `/etc/pki/rpm-gpg/`; use
-  [`dnf_repository`](/en/reference/resources/dnf_repository/)) and
-  NetworkManager configuration (`/etc/NetworkManager/`,
-  `/usr/lib/NetworkManager/`; use
-  [`nm_connection`](/en/reference/resources/nm_connection/)).
+- DNF, YUM, RPM and NetworkManager configuration (refused before v1.22.0)
+  are ordinary paths: for example `install_weak_deps` in `/etc/dnf/dnf.conf`,
+  `/etc/dnf/automatic.conf`, `/etc/dnf/plugins/*.conf` or
+  `NetworkManager.conf`. A change that would switch package signature checking
+  off (`gpgcheck`, `repo_gpgcheck`, `pkg_gpgcheck`, `localpkg_gpgcheck` or
+  `sslverify` false, or removing one that was true) in a DNF file is refused
+  in plan and apply by the content rule
+  [`package-trust`](/en/reference/recipe-format/#package-trust-v1220) unless
+  the resource declares `accept_risk: [package-trust]` and the run passes
+  `--accept-risk package-trust`. The check reads the file with the same parser
+  as the edit. For repositories and connection profiles,
+  [`dnf_repository`](/en/reference/resources/dnf_repository/) and
+  [`nm_connection`](/en/reference/resources/nm_connection/) remain the
+  recommended types (they judge the repository's signature checking and the
+  connection risk).
 - One `ini_file` per path: a second `ini_file`, a `file`, `template`,
   `directory`, `link`, `systemd_timer`, `sysctl` or `file_merge` on the same
   path, or a path that `timezone`, `locale` or `kernel_module` owns, is a
   validation error in either order.
-- In a directory other accounts can write to (`allow_writable_parents`),
-  `ini_file` is refused.
+- In a directory other accounts can write to, `ini_file` is refused, also
+  with the allowance `writable-parent` (it covers whole files only).
 - Audit: compliant when every managed key has its declared state and every
   declared `owner`, `group`, `mode` matches. A missing file or section is
   drift for each `present` key (audit does not apply `create`). An

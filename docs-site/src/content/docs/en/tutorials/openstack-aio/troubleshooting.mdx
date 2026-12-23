@@ -1,6 +1,6 @@
 ---
 title: Troubleshooting
-description: Causes and checks when the OpenStack AIO tutorial fails. /dev/kvm, the RPM build, repository dependencies, SSH, sudo, secrets, services, Horizon, CirrOS, re-apply, audit.
+description: Causes and checks when the OpenStack AIO tutorial fails. /dev/kvm, the RPM build, repository dependencies, SSH, sudo, secrets, the package-trust rule, services, Horizon, CirrOS, re-apply, audit.
 sidebar:
   label: 6. Troubleshooting
 ---
@@ -118,6 +118,23 @@ Allow the SSH user passwordless sudo. See [Privilege escalation](/en/troubleshoo
 - `secrets/compute.yaml exists without secrets/controller.yaml …`: an earlier run was killed part way. Check `compute.yaml`, delete it and run again.
 - `gen-secrets: warning: secrets/.gen-secrets.… is left from an interrupted run …`: an earlier run was killed and left its temporary directory, which may hold generated values (inside `secrets/`, mode 0700, outside Git). Delete it without using it.
 - Do not use the values in `secrets.example/`. They are synthetic values for CI.
+
+## Refused by the package-trust rule
+
+**Symptom**: `sinter plan` or `sinter apply` of `all-in-one.yaml` reports an error for `repo_nfv_ovs`, `repo_rdo_deps` or `repo_gazpacho`
+whose message names the repository file and contains `(rule package-trust)` and `run with --accept-risk package-trust if you mean it`.
+
+**Cause**: the run was started without `--accept-risk package-trust`. These repository files set `gpgcheck=0` (the repositories are unsigned),
+and Sinter refuses that unless the resource declares `accept_risk: [package-trust]` **and** the run enables it.
+The recipe declares it; the option on the command line is the other half.
+
+**Fix**: read "Why --accept-risk package-trust" in [step 4-4](/en/tutorials/openstack-aio/deploy/) and, if you accept the risk,
+run the command of step 4 again as written, with `--accept-risk package-trust`. `audit` does not take the option.
+
+**Symptom**: `sinter` rejects `--accept-risk` as an unknown option.
+
+**Cause and fix**: the Sinter on the builder is older than these recipes (for example v1.5.1). Install a Sinter that prints
+`accept-risk-ok` in [step 2-5](/en/tutorials/openstack-aio/prepare/).
 
 ## OpenStack services do not start
 

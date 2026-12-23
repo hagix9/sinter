@@ -43,6 +43,9 @@ fn mutations(r: &sinter::engine::RunReport) -> Vec<&CommandRecord> {
                 (has(c, "install") || has(c, "remove"))
                     && !has(c, "--assumeno")
                     && !has(c, "--downloadonly")
+                    // v1.22.0 Phase 2-D: the read-only side-effect
+                    // simulation `apt-get -s install` is not a mutation.
+                    && !has(c, "-s")
             }
             "/usr/bin/dpkg" => has(c, "--remove") && !has(c, "--dry-run"),
             "/usr/bin/sh" => has(c, "sinter-erase"),

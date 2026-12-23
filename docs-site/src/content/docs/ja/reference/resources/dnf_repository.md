@@ -76,11 +76,11 @@ enabled = true
 - オプション（v1.19.0 から）は宣言したときだけ管理します。宣言しないレシピの動作は以前と同じです。`excludepkgs` と `includepkgs` の要素は `[A-Za-z0-9_.+*?:~^@[]-]` の 1〜256 文字（空白とカンマは不可。複数はリストで、256 個まで）で、空白かカンマで区切った要素として比べ、空白区切りの 1 行で書きます。空のリストは空の値を書きます。整数は値で（`priority=010` は `10` と同じ）、真偽値は意味で、`metadata_expire` は秒数で（`1h` は `3600` と同じ）比べます。フィールド `exclude` は拒否し（`excludepkgs` を使う）、セクションが DNF の別名 `exclude` を使っているときに `excludepkgs` を宣言すると拒否します。宣言したオプションと大文字小文字だけが違うキーがセクションにあるときも拒否します。
 - 認証情報は受け付けません。`username`、`password`、`proxy_username`、`proxy_password`、`sslclientkey`、`sslclientcert` は検証エラーで、ユーザーやパスワードを含む `proxy` の URL も同じです。`proxy` を書くことはパッケージの取得元の変更とみなします（下記）。TLS のオプション（`sslverify`、`sslcacert`）、帯域のオプション、`ip_resolve` は管理しません。
 
-## 署名検査を弱めない
+## 許可なしに署名検査を弱めない
 
-- `gpgcheck: false` と `repo_gpgcheck: false` は検証のエラーです。Sinter は `gpgcheck=0` を書きません。署名検査をしないリポジトリは、内容を自分で書いた [`file`](/ja/reference/resources/file/) リソースのままにしてください。
-- Sinter が新しく作るセクションには、`gpgcheck` を宣言していなくても必ず `gpgcheck=1` を書きます。`enabled` を宣言していなければ `enabled=1` を書きます。セクションを作るには `baseurl`、`mirrorlist`、`metalink` のいずれかが必要です。
-- リポジトリを有効にする編集（セクションが `enabled=0`、`enabled` キーなし、または解釈できない値のときの `enabled: true`）と、`baseurl`、`mirrorlist`、`metalink`、`proxy` を書く編集は、編集後のセクションに明示的な `gpgcheck=1` が無ければ、plan の段階で拒否します。同じ変更で有効にするには `gpgcheck: true` を宣言してください。ファイルの中では `1`、`true`、`yes`（大文字小文字は問わない）を有効として扱います。
+- `gpgcheck: false` と `repo_gpgcheck: false` には管理者許可 [`package-trust`](/ja/reference/recipe-format/#パッケージの信頼v1220-から) が必要です（v1.22.0 から。以前は常に拒否）。リソースに `accept_risk: [package-trust]` が無ければ、リテラルの `false` はレシピの読み込み時に検証のエラーです。宣言があれば、plan と apply には `--accept-risk package-trust` も必要で、plan はその許可を一覧に示します。変数から来る `false` は plan と apply で判断します。
+- Sinter が新しく作るセクションには、`gpgcheck` を宣言していなければ `gpgcheck=1` を書きます。`enabled` を宣言していなければ `enabled=1` を書きます。セクションを作るには `baseurl`、`mirrorlist`、`metalink` のいずれかが必要です。
+- リポジトリを有効にする編集（セクションが `enabled=0`、`enabled` キーなし、または解釈できない値のときの `enabled: true`）と、`baseurl`、`mirrorlist`、`metalink`、`proxy` を書く編集は、編集後のセクションに明示的な `gpgcheck=1` が無く、許可 `package-trust` も効いていない（宣言と有効化。実行はそれを一覧に示します）なら、plan の段階で拒否します。同じ変更で有効にするには `gpgcheck: true` を宣言してください。ファイルの中では `1`、`true`、`yes`（大文字小文字は問わない）を有効として扱います。
 - すでに有効で `gpgcheck=0`（または `gpgcheck` キーなし）のリポジトリを、リソースが有効化も取得元の変更もしない場合、それは Sinter の決めることではありません。エラーにはせず、plan、apply、audit に「このリポジトリは署名検査が有効でない」という注記を付けます。
 - Sinter が書くのは `gpgkey=` の設定だけです。鍵のダウンロード、取り込み（`rpm --import`）、信頼の設定はしません。鍵ファイルは `file` リソースで配置してください。設定した鍵は、そのリポジトリのパッケージを最初にインストールするときに DNF 自身が取り込みます。
 
@@ -99,7 +99,7 @@ enabled = true
 - ファイルのどこかのセクションに `password`、`username`、`proxy_password`、`proxy_username`、`sslclientkey` のキーや、認証情報を含む URL（`user@host`）があると、diff と audit の詳細を全体として伏せます。URL のパスやクエリ文字列の中のトークンは、認証情報としては認識しません。
 - 変更の後、Sinter はリポジトリのメタデータを**更新しません**。そのリポジトリに依存する `package` リソースは、インストールのときに自分でメタデータを取得します。
 - 同じ `name` の `dnf_repository` が 2 つある場合と、`dnf_repository` のファイルが `file`、`template`、`link`、`directory` リソースのパスでもある場合は、検証のエラーです。1 つのファイルに複数のリポジトリを宣言することはできます。
-- [`file_merge`](/ja/reference/resources/file_merge/) では、リポジトリファイルやその他の DNF の設定（`/etc/yum.repos.d/`、`/etc/dnf/`、`/etc/yum/`、`/etc/yum.conf`）を編集できません。そのようなパスは、宣言の順序に関係なく検証のエラーです。部分編集を許すと、上の署名検査の規則を迂回できてしまうためです。
+- `dnf_repository` と同じファイルに対する [`file_merge`](/ja/reference/resources/file_merge/) や [`ini_file`](/ja/reference/resources/ini_file/) は、宣言の順序に関係なく検証のエラーです。v1.22.0 から、それらはほかのリポジトリファイルや DNF の設定を編集できます。それらのファイルを書くものはすべて内容の規則 [`package-trust`](/ja/reference/recipe-format/#パッケージの信頼v1220-から) が検査するので、部分編集で許可なしに署名検査を無効にすることはできません。
 - リポジトリのファイルを変えるには root が必要です（root で接続するか `--sudo` を使う）。plan はそのことを伝えます。
 - audit: セクションがあり、宣言したすべてのキーが宣言した値であれば（`state: absent` ではセクションが無ければ）適合です。drift では、違っているフィールドをそれぞれ示します（`enabled`、`gpgcheck`、`baseurl` など。セクションが無い・あってはならない場合は `state`。ファイルが無い場合も drift）。読めない、大きすぎる、シンボリックリンクである、あいまいなファイルや、拒否された親ディレクトリ、対応していないホストは、drift ではなくエラーです。
 - MCP では使えません。

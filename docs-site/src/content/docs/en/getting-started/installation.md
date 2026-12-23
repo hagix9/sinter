@@ -89,7 +89,9 @@ The target does not need Sinter installed. It needs:
   attributes and POSIX ACLs before writing any path and refuses paths it
   cannot prove safe. Check `test -x /usr/bin/getfattr` on each target. If missing, install
   `attr` with `sudo apt install attr` (Ubuntu) or `sudo dnf install attr`
-  (RHEL family: Rocky, RHEL, AlmaLinux)
+  (RHEL family: Rocky, RHEL, AlmaLinux). Minimal and cloud images often lack
+  it; a run that needs it says so once for the target before any change (see
+  [Platforms](/en/compatibility/platforms/#the-attr-package-is-a-target-requirement))
 - passwordless `sudo -n` if you use `--sudo`
 - a user account whose public key you have authorized, reachable with your
   SSH agent or a key file

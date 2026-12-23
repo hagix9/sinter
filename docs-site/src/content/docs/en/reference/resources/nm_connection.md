@@ -54,6 +54,8 @@ exists and, optionally, whether it is active.
 | `state` | no | string | `present` | `present` or `absent`. |
 | `active` | no | boolean | — | Whether the profile is active. |
 | `checkpoint_timeout` | no | integer | `90` | Rollback timeout of the checkpoint in seconds, 30–600. |
+| `mtu` | no | integer | — | `802-3-ethernet.mtu`, 68–65535 (v1.22.0 development line). NetworkManager's automatic MTU cannot be declared. |
+| `zone` | no | string | — | `connection.zone`: a firewalld zone name (1–32 bytes of `A-Z`, `a-z`, `0-9`, `_` and `-`, starting with a letter or digit), or `""` for no zone (firewalld's default zone) (v1.22.0 development line). |
 
 - Only declared fields are compared and changed; every other setting of the
   profile stays as it is.
@@ -64,6 +66,18 @@ exists and, optionally, whether it is active.
   supported; unknown fields are a validation error.
 - Two `nm_connection` resources with the same `name` are a validation error.
 - An existing profile of another type is never changed or removed.
+- `mtu` and `zone` (v1.22.0 development line) are read from the profile only
+  when declared, so a recipe without them reads and approves exactly as
+  before. Like every other setting, a change of either on a profile of the
+  management interface affects the management connection: it needs an
+  approval and `active: true`, and runs inside a checkpoint that rolls back
+  if Sinter cannot reconnect. A too large MTU or a zone that blocks SSH is
+  exactly such a change. `zone` sets the profile's zone only; it does not
+  check that the zone exists in firewalld or manage the zone's rules, and it
+  overlaps with the `firewalld.interface` plugin resource: do not declare
+  the same interface's zone in both. Not verified on real hosts: the form in
+  which `nmcli` prints an automatic MTU (`auto` is assumed) and an empty
+  zone.
 
 ## Expected behavior
 

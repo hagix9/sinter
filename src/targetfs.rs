@@ -1,3 +1,4 @@
+use crate::allowance::AllowState;
 use crate::error::{Result, SinterError};
 use crate::executor::{Completion, ExecRequest, Executor, Output};
 use crate::paths::{ancestor_dirs, mode_to_string, parent_and_name};
@@ -783,6 +784,9 @@ pub struct TargetFs {
     /// explicitly rather than guessing a backend.
     pub pkg_backend: Option<crate::platform::PackageBackend>,
     has_getfattr: bool,
+    /// v1.22.0 P2D-F04: what a `package` resource of this run found about the
+    /// missing program, said at the end of its refusals.
+    missing_getfattr_context: Option<String>,
     has_getfacl: bool,
     allow_mutation: bool,
     fault: Option<String>,
@@ -810,9 +814,11 @@ pub struct TargetFs {
     /// [`NssNameMismatch`]). Drained per resource by the engine and audit;
     /// [`Self::clear_identity`] drops what nobody drained.
     nss_mismatches: Vec<NssNameMismatch>,
-    /// The directories the recipe lists in `allow_writable_parents` (DESIGN
-    /// §63). Only the recipe of this engine: never another recipe's.
-    writable_parents: std::collections::BTreeSet<String>,
+    /// How `accept_risk` writable-parent (DESIGN §63, v1.22.0 §1.6) stands
+    /// for the resource being handled: the exception applies only when it
+    /// is [`AllowState::Enabled`]. Reset by the dispatcher for every
+    /// resource.
+    writable_allow: AllowState,
     /// Audit only (DESIGN §63.3): a group- or other-writable *direct* parent
     /// that passes every other condition is accepted for read-only
     /// observation without following anything.
@@ -864,8 +870,8 @@ pub(crate) enum ProbeQuery<'a> {
 }
 
 /// What the resource being handled may do in a directory that other accounts
-/// can write to and that the recipe lists in `allow_writable_parents`
-/// (DESIGN §63.2).
+/// can write to when it has the allowance `writable-parent` (DESIGN §63.2,
+/// v1.22.0 §1.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WritableUse {
     /// Publishing a whole regular file through the staging script, or
@@ -903,9 +909,8 @@ enum WritableCheck {
 /// DESIGN §63.2: the refusal of an operation that the exception does not allow.
 pub(crate) fn writable_operation_refusal(entry: &str, dir: &str, operation: &str) -> SinterError {
     SinterError::apply(format!(
-        "{} is in {}, a directory other accounts can write to (allowed by \
-         allow_writable_parents only for publishing a whole file or removing one): {} is not \
-         supported there",
+        "{} is in {}, a directory other accounts can write to (accept_risk writable-parent \
+         allows only publishing a whole file or removing one there): {} is not supported there",
         entry, dir, operation
     ))
 }
@@ -913,7 +918,7 @@ pub(crate) fn writable_operation_refusal(entry: &str, dir: &str, operation: &str
 /// The note of a resource whose parent was accepted under DESIGN §63.
 pub fn writable_parent_note(dir: &str) -> String {
     format!(
-        "parent {} is writable by other accounts; allowed by allow_writable_parents",
+        "parent {} is writable by other accounts; allowed by accept_risk writable-parent",
         dir
     )
 }
@@ -1051,6 +1056,7 @@ impl TargetFs {
             home,
             pkg_backend,
             has_getfattr,
+            missing_getfattr_context: None,
             has_getfacl,
             allow_mutation,
             fault,
@@ -1060,7 +1066,7 @@ impl TargetFs {
             redact: false,
             identity_memo: IdentityMemo::default(),
             nss_mismatches: Vec::new(),
-            writable_parents: std::collections::BTreeSet::new(),
+            writable_allow: AllowState::Neither,
             audit_writable: false,
             writable_use: WritableUse::Refuse(DEFAULT_WRITABLE_OPERATION),
             writable_parent: None,
@@ -1136,9 +1142,17 @@ impl TargetFs {
         self.gate_tripped.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// The directories of the recipe's `allow_writable_parents` (DESIGN §63).
-    pub fn set_writable_parents(&mut self, dirs: &[String]) {
-        self.writable_parents = dirs.iter().cloned().collect();
+    /// How `accept_risk` writable-parent stands for the resource being
+    /// handled (DESIGN §63, v1.22.0 §1.6); the dispatcher sets it for every
+    /// resource and resets it to [`AllowState::Neither`] after it.
+    pub(crate) fn set_writable_allowance(&mut self, state: AllowState) {
+        self.writable_allow = state;
+    }
+
+    /// The exception of DESIGN §63.2 is in effect for the resource being
+    /// handled.
+    fn writable_listed(&self) -> bool {
+        self.writable_allow == AllowState::Enabled
     }
 
     /// Audit only (DESIGN §63.3): accept a group- or other-writable direct
@@ -1164,7 +1178,7 @@ impl TargetFs {
 
     /// DESIGN §63.2: an operation other than publishing a whole file or
     /// removing one, on a path whose parent the last walk accepted under
-    /// `allow_writable_parents`, is refused with this error. `None` when the
+    /// `accept_risk` writable-parent, is refused with this error. `None` when the
     /// last walk did not use the exception.
     pub(crate) fn writable_refusal(&self, path: &str, operation: &str) -> Option<SinterError> {
         let dir = self.writable_parent.as_deref()?;
@@ -1470,6 +1484,36 @@ impl TargetFs {
         }
         self.batch.forget();
         let req = self.argv_request(cmd.program(), cmd.args(), cmd.is_sensitive());
+        self.ex.run(&req)
+    }
+
+    /// The read-only APT install-simulation channel plan uses to show what an
+    /// install would also change (v1.22.0 Phase 2-D, OD-V0-1): only the exact
+    /// argv of [`crate::platform::PackageBackend::apt_install_simulation_args`]
+    /// (`apt-get [-o APT::Install-Recommends=…] -o Dir::Cache::pkgcache= -o
+    /// Dir::Cache::srcpkgcache= -s install <name>`), checked again here, so
+    /// this cannot become a way around the mutation permit. `apt-get -s`
+    /// takes no lock and changes nothing; the empty cache values keep it from
+    /// writing apt's binary caches. It runs with the observation environment.
+    pub(crate) fn observe_apt_install_simulation(
+        &mut self,
+        args: &[String],
+        sensitive: bool,
+    ) -> Result<Output> {
+        if !crate::platform::PackageBackend::is_apt_install_simulation(args) {
+            return Err(SinterError::apply(
+                "internal error: not an apt install simulation",
+            ));
+        }
+        let mut req = self.argv_request(
+            crate::platform::PackageBackend::Apt.manager_program(),
+            args,
+            sensitive,
+        );
+        req.timeout_secs = match self.observation_timeout {
+            Some(t) => t.min(120),
+            None => 120,
+        };
         self.ex.run(&req)
     }
 
@@ -1798,11 +1842,11 @@ impl TargetFs {
     }
 
     /// The memo key of the walk for `path`: its directory and, only where the
-    /// recipe lists that directory in `allow_writable_parents`, what the
-    /// resource may do there (the verdict of DESIGN §63 depends on it).
+    /// resource has the allowance writable-parent in effect, what it may do
+    /// there (the verdict of DESIGN §63 depends on it).
     fn walk_key(&self, path: &str) -> (String, &'static str) {
         let (dir, _) = parent_and_name(path);
-        let scope = if self.writable_parents.contains(&dir) {
+        let scope = if self.writable_listed() {
             match self.writable_use {
                 WritableUse::Publish => "publish",
                 WritableUse::Refuse(op) => op,
@@ -2689,9 +2733,9 @@ impl TargetFs {
 
     /// The running value of one kernel parameter (`sysctl`):
     /// `sysctl -n -- <name>` prints it and changes nothing. Read-only, fixed
-    /// argv; `name` passed the type's name grammar (no `/`, no `*`, no
-    /// leading `-`, no `=`), so it cannot be read as an option or as an
-    /// assignment. No mutation permit is needed.
+    /// argv; `name` passed the type's name grammar (no `*`, no leading `-`,
+    /// no `=`; a `/` only inside a segment), so it cannot be read as an
+    /// option or as an assignment. No mutation permit is needed.
     pub fn sysctl_read(&mut self, name: &str, sensitive: bool) -> Result<Output> {
         if !crate::sysctl::valid_name(name) {
             return Err(SinterError::apply(
@@ -2750,6 +2794,13 @@ impl TargetFs {
     /// argv without any recipe value; no mutation permit is needed.
     pub fn tuned_adm_recommend(&mut self) -> Result<Output> {
         self.run_argv(crate::tuned::TOOL, &["recommend".to_string()])
+    }
+
+    /// The running values of every SELinux boolean (`selinux_boolean`):
+    /// `getsebool -a` prints them and changes nothing. Read-only, fixed argv
+    /// without any recipe value; no mutation permit is needed.
+    pub(crate) fn getsebool_all(&mut self) -> Result<Output> {
+        self.run_argv(crate::selinux_boolean::GETSEBOOL, &["-a".to_string()])
     }
 
     /// Whether TuneD reports its selected profile as applied (`tuned`):
@@ -3049,8 +3100,8 @@ impl TargetFs {
     }
 
     /// DESIGN §63.2: whether `path` lies directly in a directory other
-    /// accounts can write to that a walk of this run accepted (listed in
-    /// `allow_writable_parents`, or for audit). Another account can put any
+    /// accounts can write to that a walk of this run accepted (with
+    /// `accept_risk` writable-parent, or for audit). Another account can put any
     /// file it can rename there — a root-only file included — so Sinter never
     /// shows the existing content of such a path (plan diff, apply result,
     /// audit detail), whatever the resource's sensitivity.
@@ -3142,23 +3193,82 @@ impl TargetFs {
     }
 
     /// The actionable reason extended-attribute inspection is unavailable on
-    /// this target, when it is. `/usr/bin/getfattr` is a hard target
-    /// requirement for managing filesystem paths: without it Sinter cannot
-    /// enumerate the access metadata that proves a path is safe to write
-    /// (DESIGN §24.4), so every filesystem resource must fail closed. Stock
-    /// Ubuntu cloud images ship no `attr` package, so the message names the
-    /// program and the package instead of leaving the refusal unexplained.
-    /// `None` means inspection is available; a refusal then means a genuine
-    /// inspection failure, not a missing tool.
+    /// this target, when it is. `/usr/bin/getfattr` is a target requirement
+    /// for managing filesystem paths: without it Sinter cannot enumerate the
+    /// access metadata that proves a path is safe to write (DESIGN §24.4), so
+    /// every resource that reads or writes a path must fail closed. Minimal
+    /// and cloud images (Ubuntu, Rocky 8 in the v1.22.0 V0 run) ship no
+    /// `attr` package, so the message names the program and the package
+    /// instead of leaving the refusal unexplained. `None` means inspection is
+    /// available; a refusal then means a genuine inspection failure, not a
+    /// missing tool.
     pub fn xattr_inspection_unavailable(&self) -> Option<String> {
         if self.has_getfattr {
             return None;
         }
-        Some(
-            "; the target has no /usr/bin/getfattr, so access metadata cannot \
-             be inspected (install the 'attr' package: apt install attr on \
-             Debian/Ubuntu, dnf install attr on RHEL family)"
-                .to_string(),
+        Some(format!(
+            "; the target has no {}, so access metadata cannot be inspected ({})",
+            crate::target_deps::GETFATTR,
+            self.attr_install_words()
+        ))
+    }
+
+    /// v1.22.0 P2C-F01: whether the target lacks `/usr/bin/getfattr` (as
+    /// detected when the run connected, or by [`Self::redetect_getfattr`]).
+    pub fn lacks_getfattr(&self) -> bool {
+        !self.has_getfattr
+    }
+
+    /// v1.22.0 P2D-F04: look for `/usr/bin/getfattr` again, with the probe
+    /// used when the run connected (read-only). Every verdict reached
+    /// without the program is dropped: the next walk observes everything
+    /// anew. `getfacl` is not looked for again: it is optional, and without
+    /// it the walk reads the ACL attributes through `getfattr` (same safety).
+    pub(crate) fn redetect_getfattr(&mut self) -> Result<bool> {
+        let found = crate::engine::command_present(&mut self.ex, crate::target_deps::GETFATTR)?;
+        self.identity_memo.clear();
+        self.clear_identity();
+        self.parents_seen.clear();
+        self.has_getfattr = found;
+        Ok(found)
+    }
+
+    /// See the field of the same name.
+    pub(crate) fn set_missing_getfattr_context(&mut self, words: String) {
+        self.missing_getfattr_context = Some(words);
+    }
+
+    /// v1.22.0 P2C-F01: "install the 'attr' package on the managed host:
+    /// <command for the detected family>; Sinter never installs it".
+    fn attr_install_words(&self) -> String {
+        let family = match self.pkg_backend {
+            Some(crate::platform::PackageBackend::Dnf) => "redhat",
+            Some(crate::platform::PackageBackend::Apt) => "debian",
+            None => "",
+        };
+        format!(
+            "install the '{}' package on the managed host: {}; Sinter never installs it",
+            crate::target_deps::ATTR_PACKAGE,
+            crate::target_deps::attr_install_hint(family)
+        )
+    }
+
+    /// v1.22.0 P2C-F01: the refusal for `what` on a target without
+    /// `/usr/bin/getfattr`. It says that the program is missing, not that the
+    /// path was found unsafe; the refusal itself is unchanged.
+    pub fn missing_getfattr_refusal(&self, what: &str) -> String {
+        format!(
+            "the target has no {}, so the access metadata (POSIX ACLs, SELinux labels, other \
+             extended attributes) of {} cannot be inspected and Sinter refuses to read or \
+             change the path; this is a missing program on the target, not an unsafe path \
+             ({}){}",
+            crate::target_deps::GETFATTR,
+            what,
+            self.attr_install_words(),
+            match &self.missing_getfattr_context {
+                Some(c) => format!("; {}", c),
+                None => String::new(),
+            }
         )
     }
 
@@ -4465,7 +4575,7 @@ impl TargetFs {
         tree: &mut Option<(String, u32)>,
         allow_tree: bool,
     ) -> Result<ParentVerdict> {
-        let listed = self.writable_parents.contains(dir);
+        let listed = self.writable_listed();
         match st.kind {
             ObjKind::Absent => {
                 return Err(SinterError::apply(format!(
@@ -4477,12 +4587,18 @@ impl TargetFs {
             }
             ObjKind::Symlink => {
                 return Err(SinterError::apply(format!(
-                    "parent path {} is a symlink; refusing to follow it (use the path the \
-                     symlink resolves to){}",
+                    "parent path {} is a symlink; refusing to follow it ({}){}",
                     dir,
+                    if crate::pkgtrust::is_trust_dir(dir) {
+                        "this is a package trust configuration directory: replace the symbolic \
+                         link with a real directory and manage the files at this path; the path \
+                         the link resolves to is outside Sinter's package trust check"
+                    } else {
+                        "use the path the symlink resolves to"
+                    },
                     if listed {
-                        ". allow_writable_parents lists it, but the exception applies only to \
-                         a real directory, never to a symbolic link"
+                        ". accept_risk writable-parent is in effect, but the exception applies \
+                         only to a real directory, never to a symbolic link"
                     } else {
                         ""
                     }
@@ -4495,8 +4611,8 @@ impl TargetFs {
                     dir,
                     other.describe(),
                     if listed {
-                        ". allow_writable_parents lists it, but the exception applies only to \
-                         a real directory"
+                        ". accept_risk writable-parent is in effect, but the exception applies \
+                         only to a real directory"
                     } else {
                         ""
                     }
@@ -4536,12 +4652,27 @@ impl TargetFs {
             if trusted_owner && st.mode & 0o1000 != 0 && tree.is_none() {
                 return Ok(ParentVerdict::Shared);
             }
-            // DESIGN §63: a listed directory (or, for audit, any) that is the
-            // direct parent, a trusted principal's, outside another account's
+            // DESIGN §63: with the allowance in effect (or, for audit, any) a
+            // directory that is the direct parent, a trusted principal's, outside another account's
             // tree, and (to change anything) used as root for publishing a
             // whole file or removing one. Its access metadata is still judged
             // by `check_parent_xattrs` exactly as for any ancestor.
             let mut unmet = None;
+            // v1.22.0 §1.6: without the allowance, say how to allow it when it
+            // would apply (the refusal names the missing half).
+            let mut hint = None;
+            if !listed
+                && !self.audit_writable
+                && matches!(
+                    self.writable_parent_unmet(path, dir, st, trusted_owner, tree.is_some()),
+                    WritableCheck::Accepted
+                )
+            {
+                hint = Some(crate::allowance::refusal_hint(
+                    crate::allowance::RiskRule::WritableParent,
+                    self.writable_allow,
+                ));
+            }
             if listed || self.audit_writable {
                 match self.writable_parent_unmet(path, dir, st, trusted_owner, tree.is_some()) {
                     WritableCheck::Accepted => return Ok(ParentVerdict::Writable),
@@ -4572,10 +4703,16 @@ impl TargetFs {
                 dir,
                 mode_to_string(st.mode),
                 why,
-                match unmet {
-                    Some(u) if listed => format!(
-                        ". allow_writable_parents lists {}, but the exception does not apply: {}",
+                match (unmet, hint) {
+                    (Some(u), _) if listed => format!(
+                        ". accept_risk writable-parent is in effect, but the exception does not \
+                         apply to {}: {}",
                         dir, u
+                    ),
+                    (_, Some(h)) => format!(
+                        ". Publishing a whole file directly in such a directory is a rule \
+                         (writable-parent) an administrator may accept: {}",
+                        h
                     ),
                     _ => String::new(),
                 }
@@ -4631,10 +4768,16 @@ impl TargetFs {
     /// Extended access metadata verdict for one ancestor (shared by both walks).
     fn check_parent_xattrs(&self, dir: &str, x: &Xattrs) -> Result<()> {
         if !x.inspected {
+            // v1.22.0 P2C-F01: a missing program is said as such; the
+            // refusal is the same.
+            if !self.has_getfattr {
+                return Err(SinterError::apply(
+                    self.missing_getfattr_refusal(&format!("parent path {}", dir)),
+                ));
+            }
             return Err(SinterError::apply(format!(
-                "cannot inspect access metadata of parent path {}; refusing unsafe path{}",
-                dir,
-                self.xattr_inspection_unavailable().unwrap_or_default()
+                "cannot inspect access metadata of parent path {}; refusing unsafe path",
+                dir
             )));
         }
         if x.unsafe_attr().is_some() {

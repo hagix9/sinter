@@ -121,6 +121,7 @@ if (resources) {
     hostname: ['src/hostname.rs', 'FIELDS'],
     tuned: ['src/tuned.rs', 'FIELDS'],
     timezone: ['src/timezone.rs', 'FIELDS'],
+    selinux_boolean: ['src/selinux_boolean.rs', 'FIELDS'],
     locale: ['src/locale.rs', 'FIELDS'],
     kernel_module: ['src/kmod.rs', 'FIELDS'],
   };

@@ -137,12 +137,15 @@ KVM 仮想マシンを使い、v1.21.0 と v1.20.0 を比べました。レシ�
 - **SELinux:** 新しいファイルやディレクトリは、手作業と同じく、親ディレクトリからカーネルが与える
   SELinux のタイプになります。`selinux_relabel` は、ポリシーの既定との違いを報告します。
 - **タイムアウトのメッセージ:** リモートのコマンドがタイムアウトに達したときのエラーは、
-  `remote command timed out …` または `SSH operation deadline exceeded` のどちらかです（v1.20.0 も同じ）。
-  どちらも制限時間内に終了コード 6（結果不明）で終わります。文言には依存しないでください。
+  `remote command timed out after <N>s after dispatch` です。v1.20.0 と v1.21.0 では、同じタイムアウトで
+  `SSH operation deadline exceeded` と出ることもありました。どの版も制限時間内に終了コード 6（結果不明）で
+  終わります。文言には依存しないでください。
 - **暗号化収集**（`discover --secrets`）と `password_locked` / `password_aging` の期限フェンスは、
   x86_64 では Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04 で使えます。v1.21.1 からは
-  SSH の接続先として Rocky Linux 8 と AlmaLinux 8 でも使えます（8.10 で実測）。未測定の
-  **RHEL 8 / 9 / 10 では拒否します**。Ubuntu 26.04 では `--sudo` を使う収集を拒否します。
+  SSH の接続先として Rocky Linux 8 と AlmaLinux 8 でも使えます（8.10 で実測）。v1.22.0 からは、
+  期限フェンスと、パスワードハッシュなしのロック・有効期限の設定を x86_64 の RHEL 9 / 10 でも
+  使えます（9.9 と 10.3 で実測）。**暗号化収集は RHEL 8 / 9 / 10 で、期限フェンスは RHEL 8 で
+  拒否します**（未測定）。Ubuntu 26.04 では `--sudo` を使う収集を拒否します。
 - **Red Hat 系のパッケージの照会:** `package-config` と `discover` のパッケージ一覧は、どの
   プラットフォームでも拒否のままです。
 - **nginx plugin 0.1.1** を x86_64 で実測したのは Rocky Linux 10 だけで、ほかの x86_64 の OS では
@@ -155,6 +158,12 @@ KVM 仮想マシンを使い、v1.21.0 と v1.20.0 を比べました。レシ�
 - **Secure MCP Tunnel 経由の ChatGPT 接続**は、正式な受入試験を完了しておらず（HOLD / NOT-RUN で
   あり、PASS ではありません。v1.21.1 ではこの版に限った例外です）、端から端までの動作は未確認です。隔離した、所有者 1 人の環境での
   プレビューとして扱ってください。
+- **Tunnel apply のホストロック:** 2 つのストアの runner が 1 台のホストを同時に変更することを
+  防ぐロックは、固定したホスト鍵に対するものです。1 台のマシンを 2 つの名前（ホスト名と
+  IP アドレスなど）で書き、**かつ**それぞれに異なるホスト鍵を固定すると、同じホストと
+  見なされず、同時に変更されることがあります。1 台には 1 つの名前を使うか、すべての名前に
+  同じ鍵を固定してください。ターミナルでの `sinter apply` はホストのロックを取りません。詳細:
+  [Tunnel apply](/ja/guides/tunnel-apply/#runner-の起動と停止)。
 - **第三者の plugin** は、信頼した公開者に依存します。有効な署名が示すのは公開者だけで、安全性では
   ありません。`observe` は OS サンドボックスではありません。NFSv4、MDM 管理、Windows の ACL は
   未検証です。
@@ -229,30 +238,115 @@ Sinter v1.1.3、v1.1.2、v1.1.1、v1.1.0、v1.0.0 も以前の同じ8台での�
 
 ### `attr` パッケージはターゲットの要件です
 
-Sinter はパスを書き込む（または信頼すべき親ディレクトリを確認する）
+Sinter はパスを書き込む・読み取る（または信頼すべき親ディレクトリを確認する）
 前に、そのパスの拡張属性と POSIX ACL を列挙し、安全だと証明できない
 セキュリティメタデータを持つパスは上書きせずに拒否します。この列挙は
 `/usr/bin/getfattr`（`attr` パッケージが提供）を使用します。
+`/usr/bin/getfacl`（`acl` パッケージ）は任意です。不在なら Sinter は
+`getfattr` で ACL を読み取ります。
 
-各ターゲットで `test -x /usr/bin/getfattr` を確認してください。
-このツールが不在のターゲットでは、`file`・`template`・`directory`・`link` の
-各リソースはすべてフェイルクローズし、不足しているプログラムとその
-インストール方法を示すエラーを返します:
+最小構成やクラウドのイメージには `attr` が入っていないことがよくあります
+（v1.22.0 の検証では Rocky Linux 8 と Ubuntu のクラウドイメージに
+ありませんでした）。各ターゲットで `test -x /usr/bin/getfattr` を確認して
+ください。Sinter は実行の接続時に確認し、自分の判断でインストールする
+ことはありません。レシピでインストールすることはできます（後述）。
+
+これを必要とするリソースタイプは `file`・`template`・`directory`・`link`・
+`file_merge`・`ini_file`・`dnf_repository`・`dnf_module`・`systemd_timer`・
+`kernel_module`・`sysctl`・`tuned`・`locale`・`timezone`・`selinux_boolean`・
+`crypto_policy` とプラグインの設定ファイル型で、ほかに `backup.paths` と
+`sinter collect` も必要とします。そのほかのタイプ（`package`・`service`・
+`user`・`group`・`command`・`hostname`・`nm_connection`・`postgresql_role`）は
+必要としません。
+
+不在で、かつその実行に必要とするリソースがある場合、`sinter plan` と
+`sinter apply` は最初のリソースに進む前に、ターゲットごとに 1 つの注記を
+標準エラーに出力し、実行レポートの先頭でも繰り返します（JSON では
+`target_notices`）。`sinter audit` も注記を出力し、該当するリソースを
+エラーとして示します。終了コードは変わりません。SSH ターゲットでは、コントローラではなく管理対象ホストに
+インストールするよう示します:
 
 ```text
-cannot inspect access metadata of parent path /; refusing unsafe path;
-the target has no /usr/bin/getfattr, so access metadata cannot be inspected
-(install the 'attr' package: apt install attr on Debian/Ubuntu,
-dnf install attr on RHEL family)
+sinter: note: SSH target 192.0.2.10 (hostname web1) has no /usr/bin/getfattr (package 'attr'):
+Sinter cannot inspect access metadata (POSIX ACLs, SELinux labels, other extended attributes)
+there, so it refuses what needs it before that changes anything: 2 resource(s): app-conf,
+app-dir. Resources that do not need it run normally. Install the package on the managed host,
+not on the controller that runs sinter: apt install attr, or put a package resource that installs
+it (name: attr, state: present) before them in the recipe. Sinter never installs it on its own
 ```
 
-ターゲルトごとに 1 回インストールしてください。この拒否は仕様であり、
+必要とする各リソースはこれまでどおり、何かを変更する前にフェイルクローズし、
+不足しているプログラムを示すエラーを返します:
+
+```text
+app-conf: the target has no /usr/bin/getfattr, so the access metadata (POSIX ACLs, SELinux
+labels, other extended attributes) of parent path / cannot be inspected and Sinter refuses to
+read or change the path; this is a missing program on the target, not an unsafe path (install
+the 'attr' package on the managed host: apt install attr; Sinter never installs it)
+```
+
+plan は最初のそのようなリソースで停止します（終了コード 4）。apply はほかの
+失敗と同じく最初のそのようなリソースで停止し、それより前のリソースは適用され、
+後のリソースは実行されません。
+
+ターゲットごとに 1 回インストールしてください。この拒否は仕様であり、
 バイパスされることはありません:
 
 ```sh
 sudo apt install attr          # Debian / Ubuntu
 sudo dnf install attr          # RHEL 系（Rocky など）
 ```
+
+### レシピで `attr` をインストールする
+
+必要とするリソースより前に、`attr` をインストールする `package` リソース
+（`state: present`。RHEL 系では `attr.x86_64` なども可）を置くと、1 回の実行で
+済みます:
+
+```yaml
+version: 1
+resources:
+  - id: tools
+    type: package
+    with: { name: attr, state: present }
+  - id: app-conf
+    type: file
+    with: { path: /etc/app.conf, content: "a = 1\n" }
+```
+
+この場合、plan は後のリソースを拒否しません。確認できていないため、成功する
+変更としてではなく `unknown` として報告します:
+
+```text
+parent path check deferred to apply: the target has no /usr/bin/getfattr now, and package
+resource tools is to install the 'attr' package earlier in this run; apply looks for
+/usr/bin/getfattr again after it, then checks the path in full (parent directories, ACLs,
+extended attributes, SELinux labels) and refuses it if the program is still missing or the path
+is not safe; nothing at the path was observed
+```
+
+apply は、そのリソースが成功したあとにプログラムをもう一度確認し、後の
+リソースに対して通常の確認をすべて行います。プログラムがまだない場合や、
+親ディレクトリ・ACL・ラベルが安全でない場合は、そのリソースを拒否します。
+インストールに失敗すると、ほかの失敗と同じく実行は停止します。
+
+- 判断は実行順（`depends_on` を含む）によります。必要とするリソースより後の
+  `package` リソースや、条件が偽とわかっているものは役に立ちません。条件を
+  実行前に判定できないときは、plan は "may install" と示します。パッケージを
+  インストールする `command` は認識せず、plan はその後のリソースを拒否します。
+- パッケージは導入済みなのにプログラムがない場合、そのリソースは何も変更せず、
+  plan は後のリソースを拒否します。ホストでパッケージを再インストールして
+  ください。
+- `backup.paths` は最初のリソースより前にコピーされるため、これを宣言する
+  レシピでは実行前にパッケージが必要です。
+- [承認済みプラン](/ja/reference/cli/#接続リスクの承認approveapprovals)には `unknown` のリソースを含められません。
+  先に専用のレシピでパッケージをインストールし、残りを plan して承認して
+  ください。
+- 無人実行では
+  [`sinter apply --require-target-tools`](/ja/reference/cli/#require-target-toolsv1220-から)
+  を使うと、プログラムがなく、レシピが間に合うように確実にインストールする
+  とは言えないとき、最初の変更の前に停止します。`--approval` を付けた実行では、
+  停止した時点で承認は使用済みです。
 
 イメージの既定値を仮定せず、必要なツールが不在の場合だけ `attr` を
 インストールしてください。

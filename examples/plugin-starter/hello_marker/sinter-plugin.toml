@@ -1,0 +1,26 @@
+# The manifest. package.sh writes the two sha256 values of the packaged copy;
+# you edit everything else.
+format = 1
+
+[package]
+id = "hello_marker"
+version = "0.1.0"
+publisher = "example-dev"
+summary = { en = "Keep one marker file present (starter plugin)", ja = "目印ファイルを 1 つ存在させる（出発点のプラグイン）" }
+license = "Apache-2.0"
+
+[compat]
+sinter = ">=1.19.0, <2.0.0"
+plugin_format = 1
+
+[[file]]
+path = "catalogs/hello_marker-0.1.0.catalog.toml"
+sha256 = "a8e9f47b59508738b3c2bc102bbe8d0ffc8ddb1cc8d4bee81faa9a542ab4974c"
+
+[[file]]
+path = "plugins/hello_marker-0.1.0.plugin.toml"
+sha256 = "a5a7a1f57960b7cd8a8236d1f7beb9620f5953d5335aa1fedd671c85ff974a52"
+
+[permissions]
+observe = ["marker_present"]
+mutate = ["create_marker"]

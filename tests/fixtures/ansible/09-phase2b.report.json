@@ -1,0 +1,1240 @@
+{
+  "complete": false,
+  "items": [
+    {
+      "ids": [
+        "file-etc-motd"
+      ],
+      "index": 1,
+      "kind": "task",
+      "line": 9,
+      "module": "copy",
+      "name": "Message of the day from files/",
+      "notes": [
+        {
+          "code": "copy_src_resolved",
+          "text": "src was looked up as Ansible looks it up for a playbook task (files/ beside the playbook, then the playbook's directory) when the recipe was converted; source names that file relative to the recipe. Sinter reads it again at plan and apply: keep the recipe and the file where they are."
+        },
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "file-etc-plain-conf"
+      ],
+      "index": 2,
+      "kind": "task",
+      "line": 16,
+      "module": "ansible.builtin.copy",
+      "name": "Plain file beside the playbook",
+      "notes": [
+        {
+          "code": "copy_src_resolved",
+          "text": "src was looked up as Ansible looks it up for a playbook task (files/ beside the playbook, then the playbook's directory) when the recipe was converted; source names that file relative to the recipe. Sinter reads it again at plan and apply: keep the recipe and the file where they are."
+        },
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "file-etc-issue-d-motd-issue"
+      ],
+      "index": 3,
+      "kind": "task",
+      "line": 21,
+      "module": "copy",
+      "name": "Explicit files/ prefix",
+      "notes": [
+        {
+          "code": "copy_src_resolved",
+          "text": "src was looked up as Ansible looks it up for a playbook task (files/ beside the playbook, then the playbook's directory) when the recipe was converted; source names that file relative to the recipe. Sinter reads it again at plan and apply: keep the recipe and the file where they are."
+        },
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "file-etc-sudoers-d-ops"
+      ],
+      "index": 4,
+      "kind": "task",
+      "line": 26,
+      "module": "copy",
+      "name": "Sudoers drop-in checked by visudo",
+      "notes": [
+        {
+          "code": "copy_src_resolved",
+          "text": "src was looked up as Ansible looks it up for a playbook task (files/ beside the playbook, then the playbook's directory) when the recipe was converted; source names that file relative to the recipe. Sinter reads it again at plan and apply: keep the recipe and the file where they are."
+        },
+        {
+          "code": "validate_converted",
+          "text": "validate was converted from Ansible's '<program> <arguments> %s' form: Sinter runs the same argv (no shell) with its staged file as the last argument and publishes only on exit 0. Sinter's default timeout of 300 seconds applies."
+        },
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 5,
+      "kind": "task",
+      "line": 34,
+      "module": "copy",
+      "name": "Missing controller file",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "copy_src_not_found",
+          "detail": "no file at files/<src> or <src> beside the playbook",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 6,
+      "kind": "task",
+      "line": 38,
+      "module": "copy",
+      "name": "Directory contents",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "copy_src_directory",
+          "detail": "src ends with /: Ansible copies the directory's contents",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 7,
+      "kind": "task",
+      "line": 42,
+      "module": "copy",
+      "name": "Whole directory",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "copy_src_directory",
+          "detail": "src names a directory: Ansible copies it recursively",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 8,
+      "kind": "task",
+      "line": 46,
+      "module": "copy",
+      "name": "Vault encrypted file",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "copy_src_vault",
+          "detail": "the file is Ansible Vault encrypted: Ansible decrypts it, Sinter would copy it as it is; use content: { secret: … }",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 9,
+      "kind": "task",
+      "line": 51,
+      "module": "copy",
+      "name": "Validator found through PATH",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        },
+        {
+          "code": "new_file_mode_default",
+          "text": "No mode was declared: the mode of a newly created file or directory is each tool's default. Declare mode to make it explicit."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "validate_program_not_absolute",
+          "detail": "Ansible looks the program up in PATH; Sinter needs an absolute path",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 10,
+      "kind": "task",
+      "line": 56,
+      "module": "copy",
+      "name": "Validator with quotes",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        },
+        {
+          "code": "new_file_mode_default",
+          "text": "No mode was declared: the mode of a newly created file or directory is each tool's default. Declare mode to make it explicit."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "validate_syntax",
+          "detail": "validate must be plain words separated by spaces (no quotes, escapes, tabs or shell characters)",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 11,
+      "kind": "task",
+      "line": 61,
+      "module": "copy",
+      "name": "Placeholder inside an argument",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        },
+        {
+          "code": "new_file_mode_default",
+          "text": "No mode was declared: the mode of a newly created file or directory is each tool's default. Declare mode to make it explicit."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "validate_placeholder",
+          "detail": "%s must be the last word of validate and appear once",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "file-var-lib-app-stamp"
+      ],
+      "index": 12,
+      "kind": "task",
+      "line": 66,
+      "module": "file",
+      "name": "Stamp file without timestamps",
+      "notes": [
+        {
+          "code": "file_regular_only",
+          "text": "Sinter's file resource acts on a regular file only and fails when the path is a directory, a symbolic link or another object; Ansible's file module would act on it."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "file-var-lib-app-touched"
+      ],
+      "index": 13,
+      "kind": "task",
+      "line": 73,
+      "module": "ansible.builtin.file",
+      "name": "Touch a file",
+      "notes": [
+        {
+          "code": "file_regular_only",
+          "text": "Sinter's file resource acts on a regular file only and fails when the path is a directory, a symbolic link or another object; Ansible's file module would act on it."
+        },
+        {
+          "code": "new_file_mode_default",
+          "text": "No mode was declared: the mode of a newly created file or directory is each tool's default. Declare mode to make it explicit."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "touch_timestamps_not_updated",
+          "detail": "access_time",
+          "effect": "partial"
+        },
+        {
+          "code": "touch_timestamps_not_updated",
+          "detail": "modification_time",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "file-etc-app-old-conf"
+      ],
+      "index": 14,
+      "kind": "task",
+      "line": 77,
+      "module": "file",
+      "name": "Remove an old file",
+      "notes": [
+        {
+          "code": "file_regular_only",
+          "text": "Sinter's file resource acts on a regular file only and fails when the path is a directory, a symbolic link or another object; Ansible's file module would act on it."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 15,
+      "kind": "task",
+      "line": 81,
+      "module": "file",
+      "name": "Metadata of an existing file",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "file_metadata_only",
+          "detail": "file",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "merge-etc-app-allow-list"
+      ],
+      "index": 16,
+      "kind": "task",
+      "line": 86,
+      "module": "lineinfile",
+      "name": "Line in a file that may be created",
+      "notes": [
+        {
+          "code": "lineinfile_line_eol",
+          "text": "When the declared line is already the last line and the file does not end with a line feed, Ansible adds the line feed; Sinter leaves the file unchanged."
+        },
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        },
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "merge-etc-app-allow-list-2"
+      ],
+      "index": 17,
+      "kind": "task",
+      "line": 92,
+      "module": "ansible.builtin.lineinfile",
+      "name": "Remove an exact line",
+      "notes": [
+        {
+          "code": "lineinfile_line_eol",
+          "text": "When the declared line is already the last line and the file does not end with a line feed, Ansible adds the line feed; Sinter leaves the file unchanged."
+        },
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "merge-etc-selinux-config"
+      ],
+      "index": 18,
+      "kind": "task",
+      "line": 97,
+      "module": "lineinfile",
+      "name": "SELinux mode",
+      "notes": [
+        {
+          "code": "lineinfile_key_value",
+          "text": "The regexp names one key: it became a file_merge key_value setting. Sinter compares the value without surrounding blanks and keeps a line whose value is already the declared one (Ansible rewrites it to the exact line). A key set twice, indented, in another letter case or with another separator makes Sinter fail instead of editing. Python's \\s also matches a form feed or vertical tab, which Sinter does not read as a blank."
+        },
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "merge-etc-ssh-sshd-config"
+      ],
+      "index": 19,
+      "kind": "task",
+      "line": 102,
+      "module": "lineinfile",
+      "name": "No root login",
+      "notes": [
+        {
+          "code": "validate_converted",
+          "text": "validate was converted from Ansible's '<program> <arguments> %s' form: Sinter runs the same argv (no shell) with its staged file as the last argument and publishes only on exit 0. Sinter's default timeout of 300 seconds applies."
+        },
+        {
+          "code": "lineinfile_key_value",
+          "text": "The regexp names one key: it became a file_merge key_value setting. Sinter compares the value without surrounding blanks and keeps a line whose value is already the declared one (Ansible rewrites it to the exact line). A key set twice, indented, in another letter case or with another separator makes Sinter fail instead of editing. Python's \\s also matches a form feed or vertical tab, which Sinter does not read as a blank."
+        },
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        },
+        {
+          "code": "handler_runs_at_end_of_apply",
+          "text": "Sinter runs notified handlers once at the end of apply; Ansible flushes them after pre_tasks, roles/tasks and post_tasks."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "merge-etc-app-app-ini"
+      ],
+      "index": 20,
+      "kind": "task",
+      "line": 109,
+      "module": "lineinfile",
+      "name": "Key with spaces around the separator",
+      "notes": [
+        {
+          "code": "lineinfile_key_value",
+          "text": "The regexp names one key: it became a file_merge key_value setting. Sinter compares the value without surrounding blanks and keeps a line whose value is already the declared one (Ansible rewrites it to the exact line). A key set twice, indented, in another letter case or with another separator makes Sinter fail instead of editing. Python's \\s also matches a form feed or vertical tab, which Sinter does not read as a blank."
+        },
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "backup_not_converted",
+          "detail": "Ansible keeps a timestamped copy beside the file when it changes; Sinter's recipe backup.paths copies into its own store before every apply, so it is not added",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [],
+      "index": 21,
+      "kind": "task",
+      "line": 115,
+      "module": "lineinfile",
+      "name": "Regexp without blanks before the separator",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "lineinfile_regexp_unsupported",
+          "detail": "only ^KEY\\s*= (or [ \\t]*, : ) and ^KEY\\s / ^KEY\\s+ name exactly the lines of one key",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 22,
+      "kind": "task",
+      "line": 120,
+      "module": "lineinfile",
+      "name": "Insert after a comment",
+      "notes": [
+        {
+          "code": "lineinfile_key_value",
+          "text": "The regexp names one key: it became a file_merge key_value setting. Sinter compares the value without surrounding blanks and keeps a line whose value is already the declared one (Ansible rewrites it to the exact line). A key set twice, indented, in another letter case or with another separator makes Sinter fail instead of editing. Python's \\s also matches a form feed or vertical tab, which Sinter does not read as a blank."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "insert_position_not_supported",
+          "detail": "insertafter: Sinter appends a new part at the end of the file",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 23,
+      "kind": "task",
+      "line": 126,
+      "module": "lineinfile",
+      "name": "Back references",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "lineinfile_backrefs",
+          "detail": "backrefs rewrites the matched line with regexp groups",
+          "effect": "unconverted"
+        },
+        {
+          "code": "lineinfile_regexp_unsupported",
+          "detail": "only ^KEY\\s*= (or [ \\t]*, : ) and ^KEY\\s / ^KEY\\s+ name exactly the lines of one key",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "merge-etc-app-legacy-conf"
+      ],
+      "index": 24,
+      "kind": "task",
+      "line": 132,
+      "module": "lineinfile",
+      "name": "Remove a key",
+      "notes": [
+        {
+          "code": "lineinfile_key_value",
+          "text": "The regexp names one key: it became a file_merge key_value setting. Sinter compares the value without surrounding blanks and keeps a line whose value is already the declared one (Ansible rewrites it to the exact line). A key set twice, indented, in another letter case or with another separator makes Sinter fail instead of editing. Python's \\s also matches a form feed or vertical tab, which Sinter does not read as a blank."
+        },
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "merge-etc-hosts"
+      ],
+      "index": 25,
+      "kind": "task",
+      "line": 137,
+      "module": "blockinfile",
+      "name": "Hosts block",
+      "notes": [
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "block_marker_differs",
+          "detail": "Sinter adds its own marked block (BEGIN/END SINTER MANAGED BLOCK lines with the resource's marker name); a block Ansible already wrote with Ansible's default marker lines (# BEGIN/END ANSIBLE MANAGED BLOCK) is left in the file, and Sinter neither manages nor removes it: the administrator must remove it, or migrate it to Sinter's marker lines, before the first apply",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "merge-etc-app-blocks-conf"
+      ],
+      "index": 26,
+      "kind": "task",
+      "line": 143,
+      "module": "ansible.builtin.blockinfile",
+      "name": "Block with Sinter's marker form",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        },
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 27,
+      "kind": "task",
+      "line": 151,
+      "module": "blockinfile",
+      "name": "Remove an Ansible block",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "block_marker_differs",
+          "detail": "Sinter removes only a block with its own marker lines; the block Ansible wrote would stay",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "merge-etc-app-global-ini"
+      ],
+      "index": 28,
+      "kind": "task",
+      "line": 155,
+      "module": "community.general.ini_file",
+      "name": "Global option without a section",
+      "notes": [
+        {
+          "code": "ini_formatting",
+          "text": "Sinter keeps the separator of the file and adds a missing key after the section's last key; Ansible's spacing and placement options are not reproduced (the value is the same)."
+        },
+        {
+          "code": "ini_sectionless",
+          "text": "The option is outside any section: it became a file_merge key_value setting. Sinter refuses a file that has a section header; a missing option is appended at the end of the file."
+        },
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        },
+        {
+          "code": "new_file_mode_default",
+          "text": "No mode was declared: the mode of a newly created file or directory is each tool's default. Declare mode to make it explicit."
+        },
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "merge-etc-app-null-ini"
+      ],
+      "index": 29,
+      "kind": "task",
+      "line": 160,
+      "module": "ini_file",
+      "name": "Global option with a null section",
+      "notes": [
+        {
+          "code": "ini_formatting",
+          "text": "Sinter keeps the separator of the file and adds a missing key after the section's last key; Ansible's spacing and placement options are not reproduced (the value is the same)."
+        },
+        {
+          "code": "ini_sectionless",
+          "text": "The option is outside any section: it became a file_merge key_value setting. Sinter refuses a file that has a section header; a missing option is appended at the end of the file."
+        },
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        },
+        {
+          "code": "new_file_mode_default",
+          "text": "No mode was declared: the mode of a newly created file or directory is each tool's default. Declare mode to make it explicit."
+        },
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "sysctl-net-ipv4-tcp-syncookies"
+      ],
+      "index": 30,
+      "kind": "task",
+      "line": 167,
+      "module": "sysctl",
+      "name": "Remove a sysctl key",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "sysctl_absent_file_differs",
+          "detail": "/etc/sysctl.conf",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "sysctl-vm-dirty-ratio"
+      ],
+      "index": 31,
+      "kind": "task",
+      "line": 171,
+      "module": "ansible.posix.sysctl",
+      "name": "Sysctl in its own file without reload",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "sysctl_persistent_file_differs",
+          "detail": "sysctl_file",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "hostname-web01-example-invalid"
+      ],
+      "index": 32,
+      "kind": "task",
+      "line": 177,
+      "module": "hostname",
+      "name": "Host name",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "hostname_static_only",
+          "detail": "Sinter sets the static host name; Ansible's systemd strategy also sets the transient name when only it differs, and the pretty name",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "timezone-asia-tokyo"
+      ],
+      "index": 33,
+      "kind": "task",
+      "line": 181,
+      "module": "community.general.timezone",
+      "name": "Time zone",
+      "notes": [],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 34,
+      "kind": "task",
+      "line": 184,
+      "module": "timezone",
+      "name": "Time zone and RTC",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_argument",
+          "detail": "hwclock",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "kmod-dummy"
+      ],
+      "index": 35,
+      "kind": "task",
+      "line": 188,
+      "module": "community.general.modprobe",
+      "name": "Load a module now",
+      "notes": [
+        {
+          "code": "kernel_module_load_only",
+          "text": "persistent was disabled (Ansible's default): the module is loaded now (runtime: true) and nothing is written for boot (persist: false)."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "kmod-br-netfilter"
+      ],
+      "index": 36,
+      "kind": "task",
+      "line": 192,
+      "module": "modprobe",
+      "name": "Load a module now and at boot",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "kernel_module_file_differs",
+          "detail": "Ansible writes /etc/modules-load.d/<name>.conf, Sinter its own /etc/modules-load.d/sinter-<name>.conf",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [],
+      "index": 37,
+      "kind": "task",
+      "line": 196,
+      "module": "modprobe",
+      "name": "Unload a module",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "kernel_module_unload",
+          "detail": "Ansible unloads the module (modprobe -r); Sinter never unloads one",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 38,
+      "kind": "task",
+      "line": 200,
+      "module": "modprobe",
+      "name": "Module with parameters",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "kernel_module_params",
+          "detail": "Sinter does not set module parameters",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "kmod-pcspkr"
+      ],
+      "index": 39,
+      "kind": "task",
+      "line": 204,
+      "module": "community.general.kernel_blacklist",
+      "name": "Blacklist a module",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "blacklist_file_differs",
+          "detail": "Ansible writes the blacklist line into its file (/etc/modprobe.d/blacklist-ansible.conf or blacklist_file), Sinter into its own /etc/modprobe.d/sinter-blacklist-<name>.conf",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "repo-example"
+      ],
+      "index": 40,
+      "kind": "task",
+      "line": 207,
+      "module": "yum_repository",
+      "name": "Example repository",
+      "notes": [
+        {
+          "code": "repo_exclude_alias",
+          "text": "Ansible writes the key exclude, Sinter writes excludepkgs; DNF reads both as the same option. Sinter refuses a section that already uses exclude."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "repo_section_not_replaced",
+          "detail": "Ansible rewrites the whole section, so keys the task does not give are removed; Sinter changes only the declared keys and keeps the others",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [],
+      "index": 41,
+      "kind": "task",
+      "line": 217,
+      "module": "ansible.builtin.yum_repository",
+      "name": "Unsigned repository",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "package_trust_allowance_required",
+          "detail": "gpgcheck set to false would switch package signature checking off. Sinter's plan refuses this change (rule package-trust) unless the administrator declares accept_risk: [package-trust] on the resource and runs plan and apply with --accept-risk package-trust; the converter never declares an allowance",
+          "effect": "unconverted"
+        },
+        {
+          "code": "repo_section_not_replaced",
+          "detail": "Ansible rewrites the whole section, so keys the task does not give are removed; Sinter changes only the declared keys and keeps the others",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "repo-retired"
+      ],
+      "index": 42,
+      "kind": "task",
+      "line": 223,
+      "module": "yum_repository",
+      "name": "Remove a repository",
+      "notes": [
+        {
+          "code": "repo_empty_file_kept",
+          "text": "When the last section of the file is removed, Sinter keeps the empty .repo file; Ansible deletes it."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 43,
+      "kind": "task",
+      "line": 228,
+      "module": "yum_repository",
+      "name": "Repository without a description",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "missing_argument",
+          "detail": "description",
+          "effect": "unconverted"
+        },
+        {
+          "code": "repo_section_not_replaced",
+          "detail": "Ansible rewrites the whole section, so keys the task does not give are removed; Sinter changes only the declared keys and keeps the others",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "dnfmod-nodejs"
+      ],
+      "index": 44,
+      "kind": "task",
+      "line": 233,
+      "module": "dnf",
+      "name": "Node.js stream",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "module_profile_not_installed",
+          "detail": "Ansible enables the stream and installs its default profile; Sinter enables the stream only: declare the packages with package resources",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [],
+      "index": 45,
+      "kind": "task",
+      "line": 237,
+      "module": "dnf",
+      "name": "Module profile",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "module_spec_unsupported",
+          "detail": "a module profile or another form than @module:stream",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "pkg-java-17-openjdk-headless"
+      ],
+      "index": 46,
+      "kind": "task",
+      "line": 241,
+      "module": "dnf",
+      "name": "Package whose name has a digit after a dash",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_name_exact",
+          "text": "Sinter's rpm observation accepts only a package whose name is exactly the declared name: a name that DNF resolves as name-version instead makes Sinter fail, never declare another package."
+        },
+        {
+          "code": "package_weak_deps_host_default",
+          "text": "install_weak_deps was not given: Ansible's dnf module then passes install_weak_deps=True and installs weak dependencies, while Sinter leaves the choice to the host's DNF configuration (dnf.conf). The result differs only on a host whose dnf.conf sets install_weak_deps=False; add install_weak_deps: true to the resource for Ansible's behaviour."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 47,
+      "kind": "task",
+      "line": 245,
+      "module": "cron",
+      "name": "Cron job in cron.d",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "cron_entry_not_exact",
+          "detail": "Ansible edits one named entry of a crontab and keeps the other lines; no Sinter resource has that meaning",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 48,
+      "kind": "task",
+      "line": 253,
+      "module": "lineinfile",
+      "name": "Same key again",
+      "notes": [
+        {
+          "code": "lineinfile_key_value",
+          "text": "The regexp names one key: it became a file_merge key_value setting. Sinter compares the value without surrounding blanks and keeps a line whose value is already the declared one (Ansible rewrites it to the exact line). A key set twice, indented, in another letter case or with another separator makes Sinter fail instead of editing. Python's \\s also matches a form feed or vertical tab, which Sinter does not read as a blank."
+        },
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "duplicate_target",
+          "detail": "declared again by a later task",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 49,
+      "kind": "task",
+      "line": 258,
+      "module": "lineinfile",
+      "name": "Same key a second time",
+      "notes": [
+        {
+          "code": "lineinfile_key_value",
+          "text": "The regexp names one key: it became a file_merge key_value setting. Sinter compares the value without surrounding blanks and keeps a line whose value is already the declared one (Ansible rewrites it to the exact line). A key set twice, indented, in another letter case or with another separator makes Sinter fail instead of editing. Python's \\s also matches a form feed or vertical tab, which Sinter does not read as a blank."
+        },
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "duplicate_target",
+          "detail": "file_merge",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "handler-restart-sshd"
+      ],
+      "index": 50,
+      "kind": "handler",
+      "line": 264,
+      "module": "service",
+      "name": "restart sshd",
+      "notes": [],
+      "play": 1,
+      "reasons": [],
+      "section": "handlers",
+      "status": "converted"
+    }
+  ],
+  "next_steps": [
+    "sinter validate 09-phase2b.recipe.yaml",
+    "sinter plan <recipe> --host <test host> (add --sudo when the play used become); review every change",
+    "convert or rewrite every partial and unconverted item by hand before relying on the recipe",
+    "sinter apply, then sinter audit"
+  ],
+  "play_notes": [
+    {
+      "code": "hosts_not_converted",
+      "play": 1,
+      "text": "hosts was not converted to targets; run with --host or add targets for an inventory."
+    },
+    {
+      "code": "run_with_sudo",
+      "play": 1,
+      "text": "The play uses become: run sinter plan, apply and audit with --sudo."
+    }
+  ],
+  "recipe": "09-phase2b.recipe.yaml",
+  "recipe_sha256": "138406f2179f03c807de104d9d59758e968b538f008e3f483f25f82ff87f565e",
+  "schema": "sinter-ansible-convert-report/1",
+  "semantic_notes": [
+    {
+      "code": "candidate_only",
+      "text": "The recipe is a candidate. It was not applied and nothing was contacted. A converted task declares the same end state as the Ansible task; it is not proof that the playbook and the recipe behave the same on every host."
+    },
+    {
+      "code": "no_jinja2",
+      "text": "Jinja2 was never evaluated and no variable was resolved; any task that uses them is unconverted."
+    },
+    {
+      "code": "fail_fast",
+      "text": "Sinter stops at the first failed resource; Ansible's ignore_errors, rescue and per-host continuation are not reproduced."
+    },
+    {
+      "code": "no_variable_precedence",
+      "text": "Ansible's variable precedence, inventories, group_vars and host_vars were not read."
+    },
+    {
+      "code": "module_resolution",
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe and kernel_blacklist); a local library/ or collection override was not detected."
+    }
+  ],
+  "source": {
+    "file": "09-phase2b.yml",
+    "sha256": "52ad8368137fbef4eafd854da343b1e0414a4a282f1e20689ab53b213dced4f9"
+  },
+  "summary": {
+    "converted": 19,
+    "items": 50,
+    "kinds": {
+      "block": 0,
+      "handler": 1,
+      "import_playbook": 0,
+      "include": 0,
+      "role": 0,
+      "task": 49
+    },
+    "partial": 10,
+    "unconverted": 21
+  },
+  "validation": "passed"
+}

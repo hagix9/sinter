@@ -46,6 +46,10 @@ pub struct ResourceDecl {
     pub notify: Vec<String>,
     pub sensitive: bool,
     pub origin: String,
+    /// `accept_risk: [<rule-id>, ...]` (v1.22.0, DESIGN §1.6): the rules
+    /// whose risk this resource accepts, checked literal ids that apply to
+    /// its type. Empty when the key is absent.
+    pub accept_risk: std::collections::BTreeSet<crate::allowance::RiskRule>,
 }
 
 /// The fields of a `depends_on` entry written as a map (v1.18.0 W1).
@@ -153,14 +157,9 @@ pub const TOP_LEVEL_FIELDS: &[&str] = &[
     "env",
     // Resource Plugins the recipe enables (DESIGN §38.7).
     "plugins",
-    // Directories other accounts can write to that this recipe may publish
-    // whole files in (DESIGN §63).
-    "allow_writable_parents",
     // Declarative read-only probes (v1.18.0 F3), from the entry recipe only.
     "probes",
 ];
-/// The most directories `allow_writable_parents` may list.
-pub const WRITABLE_PARENTS_MAX: usize = 32;
 /// Fields of one `plugins` entry.
 pub const PLUGIN_REF_FIELDS: &[&str] = &["id", "version"];
 /// Fields of the top-level `backup` map.
@@ -177,6 +176,8 @@ pub const COMMON_RESOURCE_FIELDS: &[&str] = &[
     "depends_on",
     "notify",
     "sensitive",
+    // v1.22.0 (DESIGN §1.6): the rules whose risk the resource accepts.
+    "accept_risk",
 ];
 /// Fields accepted on a handler. `type` selects the handler type; `service`
 /// and `action` belong to the `service` type, `with` to the `command` type. The

@@ -53,6 +53,10 @@ Fully idempotent — a symlink already pointing at `target` is left alone.
 
 Applies to all supported targets. Link creation uses the same parent-path trust
 boundary as [`file`](/en/reference/resources/file/#trust-boundary).
+A link directly in a directory other accounts can write to is refused, also
+when the resource declares the allowance
+[`writable-parent`](/en/reference/recipe-format/#writable-parent) (it may be
+declared on `link`, but covers whole files only).
 
 ## Related
 

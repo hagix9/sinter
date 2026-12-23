@@ -1,0 +1,15 @@
+# What a recipe can write: the type "marker" of this plugin, with { state: present }.
+format = 1
+id = "hello_marker"
+version = "0.1.0"
+catalog = { id = "hello_marker", version = "0.1.0" }
+
+[[type]]
+name = "hello_marker.marker"
+fields = { state = { kind = "enum", values = ["present"] } }
+
+[[type.facet]]
+name = "file"
+observe = "marker_present"
+want = "field:state"
+ensure = { present = "create_marker" }

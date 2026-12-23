@@ -1,5 +1,5 @@
 # Sinter × hagistack (rocky10.2): the CONTROLLER role — OpenStack 2026.1 Gazpacho control plane on Rocky Linux 10.2.
-# Run: sinter plan|apply controller.yaml --host <node> --sudo   (after tools/gen-secrets.sh and editing site.yaml)
+# Run: sinter plan|apply controller.yaml --host <node> --sudo --accept-risk package-trust   (after tools/gen-secrets.sh and editing site.yaml)
 # This node is also the OVN gateway chassis (as in hagistack's all-in-one). Not verified on hardware: see README.md.
 version: 1
 

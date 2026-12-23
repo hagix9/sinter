@@ -584,7 +584,12 @@ fn os_user_accepts_upper_case_and_the_role_name_rule_is_unchanged() {
         "  - id: role\n    type: postgresql_role\n    with:\n      name: app\n      os_user: PgOps\n",
     );
     load_model(&r).expect("upper-case os_user loads");
-    for bad in ["\"-PgOps\"", "\"Pg.Ops\"", "\"Pg Ops\"", "\"9Pg\""] {
+    // v1.22.0 (GS-33): a dot inside an account name is accepted, never first.
+    let r = f.recipe(
+        "  - id: role\n    type: postgresql_role\n    with:\n      name: app\n      os_user: Pg.Ops\n",
+    );
+    load_model(&r).expect("a dotted os_user loads");
+    for bad in ["\"-PgOps\"", "\".PgOps\"", "\"Pg Ops\"", "\"9Pg\""] {
         let r = f.recipe(&format!(
             "  - id: role\n    type: postgresql_role\n    with:\n      name: app\n      os_user: {bad}\n"
         ));

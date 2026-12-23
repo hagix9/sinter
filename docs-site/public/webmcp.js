@@ -253,6 +253,7 @@ function register() {
             'hostname',
             'tuned',
             'timezone',
+            'selinux_boolean',
             'locale',
             'kernel_module',
           ],

@@ -331,6 +331,7 @@ class Controller(Base):
         super().setUp()
         self.repo = os.path.join(self.t, "re po")
         shutil.copytree(LG, os.path.join(self.repo, "release", "local-gate"), ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copyfile(os.path.join(REL, "tier_order.py"), os.path.join(self.repo, "release", "tier_order.py"))
         self.put(os.path.join(self.repo, "release", "acceptance-harness", "run-lima-target.sh"), STUB_DRIVER, 0o755)
         self.put(os.path.join(self.repo, "release", "local-gate", "gate-record.py"), "print('RECORD-STUB')\n")
         self.put(os.path.join(self.bin, "sleep"), "#!/bin/sh\nexit 0\n", 0o755)
@@ -343,6 +344,25 @@ class Controller(Base):
                          "SINTER_LG_MIN_FREE_GIB": "0"})
         for k in ("GATE", "BUILD"):
             self.env.update({f"SINTER_LG_{k}_IMAGE": "img", f"SINTER_LG_{k}_IMAGE_SHA256": "d" * 64})
+        # v1.22.0: a build starts only after the Owner approved the step-2 tier record (release/tier_order.py)
+        self.env.update(self.tier_files(self.sha))
+
+    def tier_files(self, rc, approved_for=None):
+        import datetime
+        import hashlib
+        t = datetime.datetime.now(datetime.timezone.utc)
+        at = lambda m: (t - datetime.timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+        d = tempfile.mkdtemp(prefix="tier-", dir=self.t)
+        rec = (json.dumps({"schema": "sinter-tier-assessment/1", "tier": "F", "acceptance_scope": "full",
+                           "required_targets": ["rocky9", "ubuntu2404"], "recorded_at": at(90)}) + "\n").encode()
+        appr = json.dumps({"schema": "sinter-tier-approval/1",
+                           "tier_record_sha256": approved_for or hashlib.sha256(rec).hexdigest(), "tier": "F",
+                           "acceptance_scope": "full", "required_targets": ["rocky9", "ubuntu2404"],
+                           "approved_at": at(30), "approved_by": "Owner", "owner_statement_ref": "SYNTHETIC"}) + "\n"
+        self.put(os.path.join(d, "TIER_ASSESSMENT.json"), rec.decode())
+        self.put(os.path.join(d, "TIER-APPROVAL.json"), appr)
+        return {"SINTER_LG_TIER_RECORD": os.path.join(d, "TIER_ASSESSMENT.json"),
+                "SINTER_LG_TIER_APPROVAL": os.path.join(d, "TIER-APPROVAL.json")}
 
     def go(self, *args, umask=0o022, out="o ut", env=None):
         mode = list(args)
@@ -369,6 +389,27 @@ class Controller(Base):
 
     def guest_path(self, path):
         return os.path.join(self.env["FAKE_GUEST"], path.lstrip("/"))
+
+    def test_a_build_needs_the_approved_tier_record_first(self):
+        # v1.22.0 (V117-L21, repeated in v1.21.0): without the Owner-approved step-2 record nothing of the build runs
+        cases = {
+            "no tier configuration": {"SINTER_LG_TIER_RECORD": "", "SINTER_LG_TIER_APPROVAL": ""},
+            "approval of another record": self.tier_files(self.sha, approved_for="0" * 64),
+            "missing record": dict(self.tier_files(self.sha), SINTER_LG_TIER_RECORD=os.path.join(self.t, "none.json")),
+        }
+        for name, env in cases.items():
+            with self.subTest(name):
+                out = "refused " + name.replace(" ", "-")
+                for args in (("preflight", "build", "1.20.0"), ("build", "1.20.0")):
+                    self.assertEqual(self.go(*args, out=out, env=env), 2)
+                    self.assertEqual(self.vm(), (False, False))
+                    self.assertFalse(os.path.exists(os.path.join(self.rundir, "BUILD-START.json")))
+                    self.assertFalse(os.path.exists(os.path.join(self.rundir, "payload")))
+        # with the approved record: the run records the build start, naming the record and the commit
+        self.assertEqual(self.go("preflight", "build", "1.20.0"), 0, self.rd("controller.log")[-3000:])
+        start = json.loads(self.rd("BUILD-START.json"))
+        self.assertEqual((start["schema"], start["rc_commit"], start["tier"]), ("sinter-build-start/1", self.sha, "F"))
+        self.assertIn("TIER_RECORD_SHA256=" + start["tier_record_sha256"], self.rd("state.env"))
 
     def test_preflight_mode_survives_the_two_v1190_launches_and_makes_no_vm(self):
         # the 1st gate of v1.19.0 was started with a relative output path, the 2nd under umask 077

@@ -1,0 +1,209 @@
+# Synthetic playbook written for the Sinter converter tests (v1.22.0 Phase 2-B
+# follow-up, design §5.18): dnf/yum install_weak_deps, apt
+# install_recommends, systemd masked, user comment, seboolean and ini_file on
+# package trust configuration (rule package-trust). Never run against a host.
+- name: Phase 2-B follow-up mappings
+  hosts: all
+  become: true
+  tasks:
+    - name: Without weak dependencies
+      ansible.builtin.dnf:
+        name: httpd
+        state: present
+        install_weak_deps: false
+    - name: With weak dependencies (yum)
+      yum:
+        name: [tmux, vim-enhanced]
+        install_weak_deps: true
+    - name: Weak dependencies on removal
+      dnf:
+        name: cockpit
+        state: absent
+        install_weak_deps: false
+    - name: Weak dependencies as text
+      dnf:
+        name: mod_ssl
+        install_weak_deps: "maybe"
+    - name: Weak dependencies with a module stream
+      dnf:
+        name: "@nodejs:20"
+        state: present
+        install_weak_deps: false
+    - name: Without recommended packages
+      ansible.builtin.apt:
+        name: nginx
+        state: present
+        install_recommends: no
+    - name: Recommends on removal
+      apt:
+        name: apache2
+        state: absent
+        install_recommends: true
+    - name: Recommends on a dnf task
+      dnf:
+        name: chrony
+        install_recommends: false
+    - name: Weak dependencies on an apt task
+      apt:
+        name: curl
+        install_weak_deps: false
+    - name: Weak dependencies through the package module
+      package:
+        name: git
+        state: present
+        install_weak_deps: false
+    - name: Mask the debug shell
+      ansible.builtin.systemd:
+        name: debug-shell
+        masked: true
+    - name: Stop, disable and mask cups
+      systemd_service:
+        name: cups.service
+        state: stopped
+        enabled: false
+        masked: true
+    - name: Unmask and start postfix
+      systemd:
+        name: postfix
+        masked: false
+        state: started
+        enabled: true
+    - name: Mask and start
+      systemd:
+        name: rpcbind
+        masked: true
+        state: started
+    - name: Mask and enable
+      systemd:
+        name: avahi-daemon.socket
+        masked: true
+        enabled: true
+    - name: Mask the SSH server
+      systemd:
+        name: sshd
+        masked: true
+    - name: Mask an SSH socket template
+      systemd:
+        name: sshd@.socket
+        masked: yes
+    - name: Unmask the SSH server
+      systemd:
+        name: ssh.service
+        masked: false
+    - name: Mask a unit with a bad name
+      systemd:
+        name: "-bad unit"
+        masked: true
+    - name: Masked through the service module
+      service:
+        name: kdump
+        masked: true
+    - name: Mask as text
+      systemd:
+        name: kdump
+        masked: "sometimes"
+    - name: Account with a comment
+      user:
+        name: deploy
+        comment: Deploy user,Ops,,
+        shell: /bin/bash
+        create_home: false
+    - name: Account with an empty comment
+      user:
+        name: builder
+        comment: ""
+        create_home: false
+    - name: Comment with a colon
+      user:
+        name: auditor
+        comment: "Audit: read only"
+        create_home: false
+    - name: Comment with non-ASCII text
+      user:
+        name: jose
+        comment: "José García"
+        create_home: false
+    - name: Comment that is too long
+      user:
+        name: verbose
+        comment: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        create_home: false
+    - name: Numeric comment
+      user:
+        name: numbered
+        comment: 42
+        create_home: false
+    - name: Let httpd connect out
+      ansible.posix.seboolean:
+        name: httpd_can_network_connect
+        state: true
+        persistent: true
+    - name: Runtime only boolean
+      seboolean:
+        name: httpd_use_nfs
+        state: false
+    - name: Boolean given as yes
+      seboolean:
+        name: ftpd_full_access
+        state: yes
+        persistent: no
+    - name: Boolean without a state
+      seboolean:
+        name: httpd_enable_homedirs
+        persistent: true
+    - name: Boolean with a bad name
+      seboolean:
+        name: "httpd-bad name"
+        state: true
+    - name: Boolean ignoring the SELinux state
+      seboolean:
+        name: samba_enable_home_dirs
+        state: true
+        ignore_selinux_state: true
+    - name: Keep the DNF cache
+      community.general.ini_file:
+        path: /etc/dnf/dnf.conf
+        section: main
+        option: keepcache
+        value: "1"
+    - name: Signature checking on
+      ini_file:
+        path: /etc/yum.repos.d/signed.repo
+        section: main
+        option: gpgcheck
+        value: "True"
+    - name: Signature checking off
+      community.general.ini_file:
+        path: /etc/dnf/dnf.conf
+        section: main
+        option: gpgcheck
+        value: "0"
+    - name: TLS verification off for a repository
+      ini_file:
+        path: /etc/yum.repos.d/internal.repo
+        section: internal
+        option: sslverify
+        value: "False"
+    - name: Remove repository signature checking
+      ini_file:
+        path: /etc/yum.conf
+        section: main
+        option: repo_gpgcheck
+        state: absent
+    - name: Signature checking in a line
+      lineinfile:
+        path: /etc/dnf/libdnf5.conf.d/20-local.conf
+        regexp: '^localpkg_gpgcheck\s*='
+        line: localpkg_gpgcheck=no
+    - name: APT configuration through ini_file
+      ini_file:
+        path: /etc/apt/apt.conf.d/99local
+        section: settings
+        option: Acquire::AllowInsecureRepositories
+        value: "true"
+    - name: An unrelated INI file
+      ini_file:
+        path: /etc/app/settings.ini
+        section: main
+        option: gpgcheck
+        value: "0"

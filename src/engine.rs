@@ -100,6 +100,17 @@ pub struct RunReport {
     pub status: AggregateStatus,
     /// Full audit log of raw command invocations (instrumentation).
     pub commands: Vec<crate::executor::CommandRecord>,
+    /// v1.22.0 P2A-01, P2A-07: per package resource id, what its
+    /// install-resolution options did. Only resources that have one.
+    pub install_options: BTreeMap<String, crate::result::PackageInstallOptions>,
+    /// v1.22.0 Phase 2-D (OD-V0-1): per package install, keyed by resource id
+    /// and loop index, what it also changes (plan: what plan established;
+    /// apply: the preview and the actual changes). Only package resources
+    /// that install; never part of an applied or inputs digest.
+    pub package_effects:
+        BTreeMap<(String, Option<usize>), crate::package_effects::PackageSideEffects>,
+    /// v1.22.0 P2A-01: `--install-weak-deps` of this run (`None`: not given).
+    pub install_weak_deps_cli: Option<bool>,
     /// Pre-apply backup outcome; `None` when the recipe declares no backup.
     pub backup: Option<crate::backup::BackupReport>,
     /// systemd manager maintenance operations (`daemon-reload`): neither
@@ -114,6 +125,17 @@ pub struct RunReport {
     /// Plan only: what this plan (and the earlier recipes it was seeded
     /// with) may change on the host, for the next recipe of a bundle.
     pub plan_carry: Option<PlanCarry>,
+    /// v1.22.0 (DESIGN §1.6): every administrator allowance this run used,
+    /// per resource and rule, with the reason the rule would otherwise have
+    /// refused. Empty when none was used (the documents keep their shape).
+    pub allowances: Vec<crate::allowance::AllowanceUse>,
+    /// v1.22.0: half-present allowances (declared but not enabled, enabled
+    /// but not declared). Empty when there are none.
+    pub allowance_notes: Vec<String>,
+    /// v1.22.0 P2C-F01: a program some resources of this run need is
+    /// missing on the target (decided when the run connected, before any
+    /// resource ran). Empty when nothing is missing or nothing needs it.
+    pub target_notices: Vec<crate::target_deps::TargetNotice>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,6 +178,10 @@ pub(crate) struct PlannedEffects {
     /// change on this host: the manager's answer about a unit is not
     /// meaningful for plan until apply has synchronized it.
     pub(crate) prior_manager_input: Option<String>,
+    /// v1.22.0 P2D-F04: on a target without `/usr/bin/getfattr`, the first
+    /// earlier `package` resource after which apply looks for it again and
+    /// may find it ([`Engine::plan_attr_install`]).
+    pub(crate) attr_install: Option<crate::target_deps::AttrInstaller>,
 }
 
 /// Whether a resource's `state` is literally `present` (or unset, which is
@@ -302,6 +328,7 @@ impl PlanCarry {
             && e.groups.is_empty()
             && e.prior_package_install.is_none()
             && e.prior_manager_input.is_none()
+            && e.attr_install.is_none()
     }
 }
 
@@ -407,6 +434,40 @@ pub struct Engine {
     /// this run that may have changed it before its state was kept in
     /// `service_before`; safe-start condition 1 is then not known.
     pub(crate) service_before_unsure: BTreeMap<String, String>,
+    /// v1.22.0 P2A-01: `--install-weak-deps` of `plan` / `apply` (`None`:
+    /// not given). Only the CLI sets it ([`Engine::with_install_weak_deps`]);
+    /// MCP and the tunnel have no such argument.
+    pub(crate) install_weak_deps_cli: Option<bool>,
+    /// v1.22.0 P2A-01, P2A-07: per package resource id, what its
+    /// install-resolution options did (only resources that have one).
+    pub(crate) install_options: BTreeMap<String, crate::result::PackageInstallOptions>,
+    /// v1.22.0 Phase 2-D: see [`RunReport::package_effects`].
+    pub(crate) package_effects:
+        BTreeMap<(String, Option<usize>), crate::package_effects::PackageSideEffects>,
+    /// v1.22.0 Phase 2-D: whether a plan may run the read-only APT install
+    /// simulation. Only the terminal CLI turns it on
+    /// ([`Engine::with_plan_package_simulation`]); MCP, the tunnel and the
+    /// operate runner keep their observation-only command set (no package
+    /// manager is run from a remote or AI path) and report the preview as not
+    /// determined.
+    pub(crate) plan_package_simulation: bool,
+    /// The side effects of the package resource being run (moved into
+    /// `package_effects` when it ends).
+    pub(crate) pending_package_effects: Option<crate::package_effects::PackageSideEffects>,
+    /// What the DNF transaction resolved for the running install also
+    /// changes (set by the metadata snapshot, taken by the install).
+    pub(crate) dnf_install_effects: Option<crate::package_effects::EffectSet>,
+    /// v1.22.0 (DESIGN §1.6): the rules this run enables (`--accept-risk`).
+    /// Only the terminal CLI sets them ([`Engine::with_accept_risk`]); every
+    /// other engine (MCP, the operate runner, `sinter serve`, audit) runs
+    /// with none.
+    pub(crate) accept_risk: BTreeSet<crate::allowance::RiskRule>,
+    /// v1.22.0: the allowances this run used, in order.
+    pub(crate) allowances_used: Vec<crate::allowance::AllowanceUse>,
+    /// v1.22.0 P2C-F01: see [`RunReport::target_notices`].
+    pub(crate) target_notices: Vec<crate::target_deps::TargetNotice>,
+    /// v1.22.0 P2D-F04: `sinter apply --require-target-tools`.
+    require_target_tools: bool,
 }
 
 /// How a run got its facts and controller files (v1.18.0 SR1, design §11.8).
@@ -559,6 +620,30 @@ impl Engine {
     /// dispatches ([`RunReport::applied_digests`]): a plan that writes an
     /// approval request, or the re-plan of an approval path. A plan only;
     /// nothing changes what the run does.
+    /// v1.22.0 P2A-01: `--install-weak-deps=<true|false>` of `plan` /
+    /// `apply`. It applies to every core `package` resource of this run that
+    /// installs on a DNF target, before the recipe's own `install_weak_deps`;
+    /// on an APT target and for packages of plugin types it is not applied
+    /// (the output says so). With a binding it is part of each core package
+    /// resource's applied body, so an approval taken with one value never
+    /// applies with another. `None` (the default) changes nothing.
+    pub fn with_install_weak_deps(mut self, value: Option<bool>) -> Self {
+        self.install_weak_deps_cli = value;
+        self
+    }
+
+    /// v1.22.0 Phase 2-D (OD-V0-1): let this plan run the read-only APT
+    /// install simulation (`apt-get -s install`, the exact argv of
+    /// [`crate::platform::PackageBackend::apt_install_simulation_args`]) to
+    /// show what an install would also change. Only `sinter plan` and the
+    /// re-plan of `sinter apply --approval` of the terminal CLI call this;
+    /// without it plan sends no package-manager command. Apply is not
+    /// affected (its simulation runs beside the install it already runs).
+    pub fn with_plan_package_simulation(mut self, on: bool) -> Self {
+        self.plan_package_simulation = on;
+        self
+    }
+
     pub fn with_approval_binding(mut self, binding: crate::approved_plan::Binding) -> Self {
         if self.opts.mode == Mode::Plan {
             self.binding = Some(binding);
@@ -740,8 +825,6 @@ impl Engine {
             opts.mode == Mode::Apply,
             opts.fault.clone(),
         );
-        // DESIGN §63: the directories of this recipe only.
-        fs.set_writable_parents(&model.writable_parents);
         // DESIGN §69: read-only runs batch their observations over SSH.
         fs.enable_observation_batching(opts.mode == Mode::Plan && observation_batching_allowed());
         // F1: the facts beyond the required ones that the recipe references,
@@ -819,6 +902,16 @@ impl Engine {
             dispatched: Vec::new(),
             acted: BTreeSet::new(),
             service_before_unsure: BTreeMap::new(),
+            install_weak_deps_cli: None,
+            install_options: BTreeMap::new(),
+            package_effects: BTreeMap::new(),
+            plan_package_simulation: false,
+            pending_package_effects: None,
+            dnf_install_effects: None,
+            accept_risk: BTreeSet::new(),
+            allowances_used: Vec::new(),
+            target_notices: Vec::new(),
+            require_target_tools: false,
         };
         // v1.18.0 F3 (design §10.5): the probes are taken with the facts
         // (phase G), read-only, before any resource; the snapshot holds them.
@@ -826,6 +919,9 @@ impl Engine {
             engine.collect_probes();
             engine.fact_snapshot = engine.facts.snapshot();
         }
+        // v1.22.0 P2C-F01: decided here, before any resource runs, from the
+        // capability detected above; it changes no refusal.
+        engine.decide_target_notices();
         Ok(engine)
     }
 
@@ -882,6 +978,82 @@ impl Engine {
         )
     }
 
+    /// v1.22.0 P2C-F01: the target-level notices of this run, known before
+    /// [`Engine::run`] changes anything (the CLI says them on stderr before
+    /// an apply starts).
+    pub fn target_notices(&self) -> &[crate::target_deps::TargetNotice] {
+        &self.target_notices
+    }
+
+    /// v1.22.0 P2D-F04: let this apply stop before its backup and its first
+    /// change when a program it needs is missing on the target and nothing
+    /// is sure to install it in time ([`Engine::required_tools`]). Only
+    /// `sinter apply` of the terminal CLI calls this; plan and audit ignore
+    /// it.
+    pub fn with_require_target_tools(mut self, on: bool) -> Self {
+        self.require_target_tools = on;
+        self
+    }
+
+    /// What earlier recipes of the bundle plan for `attr` on this host.
+    pub(crate) fn carried_attr_install(&self) -> Option<&crate::target_deps::AttrInstaller> {
+        self.carry
+            .as_ref()
+            .and_then(|(c, _)| c.effects.attr_install.as_ref())
+    }
+
+    /// v1.22.0 (DESIGN §1.6): enable these rules for this run
+    /// (`--accept-risk`). Only `sinter plan` and `sinter apply` of the
+    /// terminal CLI call this; an allowance takes effect for a resource only
+    /// when it also declares the rule (`accept_risk`). Ignored for audit,
+    /// which never changes anything.
+    pub fn with_accept_risk(mut self, rules: BTreeSet<crate::allowance::RiskRule>) -> Self {
+        self.accept_risk = rules;
+        self
+    }
+
+    /// How `rule` stands for `res` in this run.
+    pub(crate) fn allowance_state(
+        &self,
+        res: &FrozenResource,
+        rule: crate::allowance::RiskRule,
+    ) -> crate::allowance::AllowState {
+        crate::allowance::AllowState::of(&res.accept_risk, &self.accept_risk, rule)
+    }
+
+    /// Whether the allowance `rule` takes effect for `res`; when it does, the
+    /// use is recorded with `reason` (what the rule would otherwise refuse:
+    /// files, sections, keys and rules, never a value).
+    pub(crate) fn use_allowance(
+        &mut self,
+        res: &FrozenResource,
+        rule: crate::allowance::RiskRule,
+        reason: &str,
+    ) -> bool {
+        if self.allowance_state(res, rule) != crate::allowance::AllowState::Enabled {
+            return false;
+        }
+        let u = crate::allowance::AllowanceUse {
+            rule,
+            resource: res.id.clone(),
+            reason: reason.to_string(),
+        };
+        if !self.allowances_used.contains(&u) {
+            self.allowances_used.push(u);
+        }
+        true
+    }
+
+    /// The sentence that ends a refusal of `rule` for `res`: how to allow it,
+    /// naming the half that is missing.
+    pub(crate) fn allowance_hint(
+        &self,
+        res: &FrozenResource,
+        rule: crate::allowance::RiskRule,
+    ) -> String {
+        crate::allowance::refusal_hint(rule, self.allowance_state(res, rule))
+    }
+
     /// Let the operate runner cancel this apply between resources.
     pub fn with_stop(mut self, stop: Arc<StopControl>) -> Self {
         self.stop = Some(stop);
@@ -901,6 +1073,7 @@ impl Engine {
     pub fn with_plan_carry(mut self, carry: PlanCarry, label: String) -> Self {
         if self.opts.mode == Mode::Plan {
             self.carry = Some((carry, label));
+            self.decide_target_notices();
         }
         self
     }
@@ -1064,6 +1237,18 @@ impl Engine {
         // execution of the run before contacting a target; this keeps every
         // other caller of `run` equally safe. audit does not come here.
         crate::plugin::require_allowed_mutations(&self.model)?;
+        // v1.22.0 P2A-01, P2A-07: a DNF option on an APT target, or an APT
+        // option on a DNF target, is refused before any backup, observation
+        // or change (exit 2). A resource with `when` is checked when it
+        // runs (its condition may leave it out on this target).
+        self.check_install_options_for_backend()?;
+        // v1.22.0 P2D-F04 (`--require-target-tools`): a target capability
+        // error (exit 3), like a missing package manager.
+        if self.require_target_tools && self.opts.mode == Mode::Apply {
+            if let Some(why) = self.required_tools(false)?.refusal {
+                return Err(SinterError::connect(why));
+            }
+        }
         // Connection-risk control (DESIGN §43): the static gate, then the
         // management path when the run has enforced connection-risk
         // resources. Before any backup, observation or change.
@@ -1096,7 +1281,8 @@ impl Engine {
                 &id,
                 store.as_deref(),
                 &mut stage,
-            )?;
+            )
+            .map_err(crate::target_deps::explain_backup_refusal)?;
             stage.end(StageOutcome::Completed);
             Some(report)
         } else {
@@ -1110,7 +1296,9 @@ impl Engine {
                 &self.model.backup_stores,
                 named.as_deref(),
             )
-            .map_err(|e| SinterError::plan(e.message))?;
+            .map_err(|e| {
+                SinterError::plan(crate::target_deps::explain_backup_refusal(e).message)
+            })?;
             let default = crate::backup::store_root(self.fs.sudo(), &self.fs.home_env());
             Some(crate::backup::planned_in(
                 &self.model.backups,
@@ -1163,6 +1351,8 @@ impl Engine {
                 if let Some(prev) = out_results.last() {
                     let prev_res = &self.model.resources[order[pos - 1]];
                     self.planned.record(prev_res, prev);
+                    let prev_res = prev_res.clone();
+                    self.note_planned_attr_install(&prev_res, prev);
                 }
             }
             // v1.18.0 W1 (design §12.2): what `resources.<id>` reads of the
@@ -1433,6 +1623,7 @@ impl Engine {
             let expect_change = ab1_gate.as_ref().map(|g| g.allow_mutation);
             self.fs.set_approval_gate(ab1_gate);
             let dispatched = self.dispatch_resource(&res, item.as_ref());
+            let dispatched = self.defer_missing_getfattr(&res, dispatched);
             let tripped = self.fs.approval_gate_tripped();
             self.fs.set_approval_gate(None);
             let mut rr = match dispatched {
@@ -1467,10 +1658,17 @@ impl Engine {
                         .to_string(),
                 );
             }
-            // DESIGN §63.2: a result that relied on `allow_writable_parents`
-            // says so, in plan and apply, text and JSON.
+            // DESIGN §63.2: a result that relied on the allowance
+            // writable-parent says so, in plan and apply, text and JSON, and
+            // the run lists the allowance (v1.22.0).
             if let Some(d) = self.fs.take_writable_used() {
                 rr.notes.push(crate::targetfs::writable_parent_note(&d));
+                let reason = if res.sensitive || res.derived_sensitive {
+                    "the parent directory is writable by other accounts".to_string()
+                } else {
+                    format!("parent {} is writable by other accounts", d)
+                };
+                self.use_allowance(&res, crate::allowance::RiskRule::WritableParent, &reason);
             }
             // v1.18.0 R1: and observed again right after it, in apply.
             if observe_register
@@ -1481,6 +1679,7 @@ impl Engine {
                 let o = self.register_observe(&res);
                 self.register_result.insert(res.id.clone(), o);
             }
+            self.redetect_after_attr_package(&res, &mut rr);
             let is_stop = rr.is_failure() || rr.is_indeterminate();
             if is_stop {
                 stopped = true;
@@ -1783,7 +1982,17 @@ impl Engine {
         };
         let binding_kind = self.binding.as_ref().map(|b| b.kind());
         let applied_digests = binding_kind.map(|_| std::mem::take(&mut self.applied_digests));
+        let allowance_notes = crate::allowance::run_notes(
+            self.model
+                .resources
+                .iter()
+                .map(|r| (r.id.split('[').next().unwrap_or(&r.id), &r.accept_risk)),
+            &self.accept_risk,
+        );
         Ok(RunReport {
+            allowances: std::mem::take(&mut self.allowances_used),
+            allowance_notes,
+            target_notices: std::mem::take(&mut self.target_notices),
             approval_snapshot,
             applied_digests,
             binding_kind,
@@ -1801,6 +2010,9 @@ impl Engine {
             fake_fs,
             fake_pg,
             plan_carry,
+            install_options: std::mem::take(&mut self.install_options),
+            package_effects: std::mem::take(&mut self.package_effects),
+            install_weak_deps_cli: self.install_weak_deps_cli,
         })
     }
 
@@ -1827,6 +2039,10 @@ impl Engine {
             };
             let mut res = res.clone();
             res.id = named(&res.id);
+            // v1.22.0 P2D-F04.
+            if out.attr_install.is_none() {
+                out.attr_install = self.plan_attr_install(&res, r, out.opaque.is_some());
+            }
             out.record(&res, r);
             // As for accounts: only an installation plan observed the need
             // for, never a package whose result is unknown.
@@ -2039,6 +2255,20 @@ impl Engine {
         // through the staging script; any other type is refused in a listed
         // directory others can write to, with its name in the reason.
         self.fs.set_writable_use(writable_use_for(&res.type_));
+        // v1.22.0 P2A-01: `--install-weak-deps` never reaches a plugin type
+        // (its operations have their own validated argv); recorded so the
+        // output can say so.
+        if self.install_weak_deps_cli.is_some() && crate::plugin::run::is_plugin_type(&res.type_) {
+            self.note_install_weak_deps_not_applied(
+                res,
+                crate::result::InstallOptionStatus::NotAppliedPluginType,
+            );
+        }
+        // v1.22.0 (DESIGN §1.6): the exception of §63 only for a resource that
+        // declares writable-parent in a run that enables it.
+        self.fs.set_writable_allowance(
+            self.allowance_state(res, crate::allowance::RiskRule::WritableParent),
+        );
         let outcome = match res.type_.as_str() {
             "file" => self.run_file(res, item),
             "directory" => self.run_directory(res, item),
@@ -2057,6 +2287,7 @@ impl Engine {
             "sysctl" => self.run_sysctl(res, item),
             "hostname" => self.run_hostname(res, item),
             "timezone" => self.run_timezone(res, item),
+            "selinux_boolean" => self.run_selinux_boolean(res, item),
             "locale" => self.run_locale(res, item),
             "kernel_module" => self.run_kernel_module(res, item),
             "tuned" => self.run_tuned(res, item),
@@ -2080,6 +2311,8 @@ impl Engine {
             .set_writable_use(crate::targetfs::WritableUse::Refuse(
                 crate::targetfs::DEFAULT_WRITABLE_OPERATION,
             ));
+        self.fs
+            .set_writable_allowance(crate::allowance::AllowState::Neither);
         match outcome {
             Ok(mut r) => {
                 // V19-MIG-20 F-13: plan and apply repeat the privileged
@@ -2108,6 +2341,7 @@ impl Engine {
                             | "sysctl"
                             | "hostname"
                             | "timezone"
+                            | "selinux_boolean"
                             | "locale"
                             | "kernel_module"
                             | "tuned"
@@ -2382,7 +2616,7 @@ fn program_handler_result(
 }
 
 /// DESIGN §63.2: what a resource of `type_` may do in a directory other
-/// accounts can write to that the recipe lists in `allow_writable_parents`.
+/// accounts can write to when the resource has the allowance writable-parent.
 /// Only the types that publish or remove a whole regular file through the
 /// staging script (`file`, `template`, `file_merge`) may; every other type is
 /// refused there, named in the reason.
@@ -2699,7 +2933,7 @@ pub(crate) fn execution_order(model: &Model) -> Result<Vec<usize>> {
 }
 
 // Allow targetfs construction with a pre-probed capability flag.
-fn command_present(ex: &mut Executor, path: &str) -> Result<bool> {
+pub(crate) fn command_present(ex: &mut Executor, path: &str) -> Result<bool> {
     let mut req = ExecRequest::new("/usr/bin/test");
     req.args = vec!["-x".to_string(), path.to_string()];
     req.env = crate::resources::baseline_env(match ex {

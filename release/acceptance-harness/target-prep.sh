@@ -44,15 +44,74 @@ while [ "$quiet" -lt 3 ]; do
 done
 echo "package managers quiet (waited ${waited}s)"
 
-# attr: /usr/bin/getfattr is a documented target prerequisite
-if [ ! -x /usr/bin/getfattr ]; then
-  echo "installing attr"
-  case "$ID_LIKE $NAME" in
-    *debian*|*ubuntu*|*Ubuntu*) apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq attr ;;
-    *) dnf install -y -q attr ;;
-  esac
+# BEGIN pkg-prep
+# Package lists and the attr prerequisite (v1.22.0, V0 findings H-8 and H-9;
+# docs/design/v1.22.0/v1-acceptance-plan.md §3). On the Debian family the
+# package lists are refreshed once, before anything is installed: Sinter never
+# runs apt-get update (DESIGN §27), and a cloud image may come with no lists or
+# stale ones, so a package check would fail for a reason that is not the
+# product's. A failed refresh stops the preparation (exit 8), the counterpart of
+# the drivers' dnf makecache. attr (/usr/bin/getfattr) is a documented target
+# prerequisite that some cloud images lack (V0: EL8, Ubuntu 24.04); it is
+# installed from the distribution's own repositories when missing, and a
+# getfattr still missing stops the preparation (exit 3): an environment
+# failure, never a product result. Every package-manager call is bounded.
+PREP_ROOT=""   # the stand-in tests replace this line only
+case "${ID_LIKE:-} ${NAME:-}" in *debian*|*ubuntu*|*Ubuntu*) PREP_FAM=debian ;; *) PREP_FAM=redhat ;; esac
+if [ "$PREP_FAM" = debian ]; then
+  if timeout -k 10 900 apt-get update -qq; then echo "package lists refreshed"
+  else echo "STOP apt-get update failed: the package lists could not be refreshed"; exit 8; fi
 fi
-[ -x /usr/bin/getfattr ] && echo "getfattr OK" || { echo "STOP getfattr missing"; exit 3; }
+if [ ! -x "$PREP_ROOT/usr/bin/getfattr" ]; then
+  echo "installing attr"
+  if [ "$PREP_FAM" = debian ]; then DEBIAN_FRONTEND=noninteractive timeout -k 10 900 apt-get install -y -qq attr
+  else timeout -k 10 900 dnf install -y -q attr; fi
+fi
+[ -x "$PREP_ROOT/usr/bin/getfattr" ] && echo "getfattr OK" || { echo "STOP getfattr missing"; exit 3; }
+# END pkg-prep
+
+# BEGIN kb-prep
+# semanage (v1.22.0, V0 finding H-12): the harness needs it to record and put
+# back SELinux booleans exactly; Sinter does not use it. On the RHEL family it
+# is installed from the distribution's repositories when missing, and exactly
+# the packages this added are written to a root-owned record, from which the
+# harness removes them after its last boolean check. The package name
+# policycoreutils-python-utils was measured on Rocky Linux 9 and 10 (V0); for
+# AlmaLinux and RHEL 9/10 it is assumed. A semanage still missing stops the
+# preparation (exit 9): an environment failure, never a product result.
+KBPREP_REC=/opt/sinter-acceptance/prep-semanage.added
+kbprep_set() { rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' | grep -v '^gpg-pubkey-' | LC_ALL=C sort -u; }
+if [ "$PREP_FAM" = redhat ] && [ ! -x "$PREP_ROOT/usr/sbin/semanage" ]; then
+  echo "installing policycoreutils-python-utils"
+  KBPREP_0=$(kbprep_set)
+  timeout -k 10 900 dnf install -y -q policycoreutils-python-utils
+  mkdir -p "$PREP_ROOT/opt/sinter-acceptance"
+  LC_ALL=C comm -13 <(printf '%s\n' "$KBPREP_0") <(kbprep_set) > "$PREP_ROOT$KBPREP_REC"
+  chmod 644 "$PREP_ROOT$KBPREP_REC"
+  echo "semanage packages added: $(tr '\n' ' ' < "$PREP_ROOT$KBPREP_REC")"
+fi
+if [ "$PREP_FAM" = redhat ]; then
+  [ -x "$PREP_ROOT/usr/sbin/semanage" ] && echo "semanage OK" || { echo "STOP semanage missing"; exit 9; }
+fi
+# END kb-prep
+
+# BEGIN trust-prep
+# rpm-build and createrepo_c (v1.22.0, Phase 2-D-R1): the unsigned-install
+# check builds its test package and repository with them. On an image with
+# older packages their installation updates packages that are installed already
+# (measured on Rocky Linux 9), which the harness never does during the checks;
+# here, before anything is recorded, it is host preparation like attr and
+# chrony. They are not a target prerequisite of Sinter: when they are still
+# missing the preparation goes on and the check itself reports it (SKIP or
+# FAIL, never a pass).
+if [ "$PREP_FAM" = redhat ]; then
+  if ! command -v rpmbuild > /dev/null 2>&1 || ! command -v createrepo_c > /dev/null 2>&1; then
+    echo "installing rpm-build createrepo_c"
+    timeout -k 10 1200 dnf install -y -q --setopt=install_weak_deps=False rpm-build createrepo_c
+  fi
+  command -v rpmbuild > /dev/null 2>&1 && command -v createrepo_c > /dev/null 2>&1 && echo "package build tools OK" || echo "package build tools MISSING (the unsigned-install check will report it)"
+fi
+# END trust-prep
 
 command -v systemctl >/dev/null && echo "systemd OK" || { echo "STOP no systemd"; exit 3; }
 # chronyd: the service checks manage the chronyd unit. The GCE images of every
@@ -63,7 +122,7 @@ command -v systemctl >/dev/null && echo "systemd OK" || { echo "STOP no systemd"
 if ! systemctl list-unit-files chronyd.service chrony.service --no-legend 2>/dev/null | grep -q .; then
   echo "installing chrony"
   case "$ID_LIKE $NAME" in
-    *debian*|*ubuntu*|*Ubuntu*) apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq chrony ;;
+    *debian*|*ubuntu*|*Ubuntu*) DEBIAN_FRONTEND=noninteractive apt-get install -y -qq chrony ;;   # lists refreshed in pkg-prep
     *) dnf install -y -q chrony ;;
   esac
 fi

@@ -105,7 +105,9 @@ pub struct VerifyReport {
     /// `root-absent`, `trust-absent` or `nothing-pinned`. `null` when at least
     /// one plugin was verified, or when the root or trust file could not be
     /// read (`root` / `trust` already say so). Nothing verified is not a
-    /// success (exit 2).
+    /// success (exit 2). It is about first-party plugins (`trust.toml`) only:
+    /// the CLI adds the plugins of the stores under `stores`, and its `ok`
+    /// covers both.
     pub nothing_verified: Option<&'static str>,
     pub plugins: Vec<VerifyEntry>,
     #[serde(skip)]

@@ -571,9 +571,12 @@ fn model_rules() {
         "{}",
         e.message
     );
-    let e = rc.model(&nmres("a", "name: lan, mtu: 9000")).unwrap_err();
+    // `mtu` and `zone` are fields since v1.22.0; other settings are not.
+    let e = rc
+        .model(&nmres("a", "name: lan, mac_address: 02:00:00:00:00:01"))
+        .unwrap_err();
     assert!(
-        e.message.contains("unknown field") && e.message.contains("mtu"),
+        e.message.contains("unknown field") && e.message.contains("mac_address"),
         "{}",
         e.message
     );
@@ -1633,4 +1636,291 @@ fn f1_networkmanager_refusing_the_checkpoint_changes_nothing() {
     refused(&r, &n, "m", "creating the checkpoint was refused");
     assert_eq!(n.lock().unwrap().profiles, before);
     assert!(ledger_events(&st).contains(&"checkpoint-refused".to_string()));
+}
+
+// ---------------------------------------------------------------------------
+// v1.22.0: mtu and zone
+// ---------------------------------------------------------------------------
+
+/// The `-f` field list of every profile read in an audit.
+fn profile_field_lists(a: &crate::audit::AuditReport) -> Vec<String> {
+    a.commands
+        .iter()
+        .filter(|c| c.args.iter().any(|x| x == "show") && c.args.iter().any(|x| x == "uuid"))
+        .filter_map(|c| {
+            let i = c.args.iter().position(|x| x == "-f")?;
+            c.args.get(i + 1).cloned()
+        })
+        .collect()
+}
+
+#[test]
+fn mtu_and_zone_plan_apply_audit_agree() {
+    let rc = Recipe::new();
+    let n = nm();
+    let body = nmres("lan", "name: lan, mtu: 9000, zone: internal");
+    let a = audit(rc.model(&body).unwrap(), target(&n, net()));
+    assert_eq!(
+        a.resources[0].status,
+        crate::audit::AuditResourceStatus::Drift
+    );
+    let dims: Vec<&str> = a.resources[0]
+        .details
+        .iter()
+        .map(|d| d.dimension.as_str())
+        .collect();
+    assert_eq!(dims, ["mtu", "zone"]);
+    // The two settings are read only because they are declared.
+    assert_eq!(
+        profile_field_lists(&a),
+        [format!(
+            "{},802-3-ethernet.mtu,connection.zone",
+            crate::nm::PROFILE_FIELDS.join(",")
+        )]
+    );
+    let (r, l) = run(
+        rc.model(&body).unwrap(),
+        Mode::Plan,
+        target(&n, net()),
+        ctx(),
+    );
+    let (ex, ch, why) = outcome(&r, "lan");
+    assert_eq!((ex, ch), (Execution::Succeeded, Change::Changed), "{why}");
+    assert!(
+        why.contains("would_run=modify;set 802-3-ethernet.mtu=9000;set connection.zone=internal"),
+        "{why}"
+    );
+    assert_eq!(
+        l.records[0].dynamic, "clear",
+        "not the management interface"
+    );
+    assert_eq!(muts(&n), 0);
+    let (r, _) = run(
+        rc.model(&body).unwrap(),
+        Mode::Apply,
+        target(&n, net()),
+        ctx(),
+    );
+    assert_eq!(
+        outcome(&r, "lan").1,
+        Change::Changed,
+        "{:?}",
+        outcome(&r, "lan")
+    );
+    let p = n.lock().unwrap().find("lan").unwrap().clone();
+    assert_eq!(p["802-3-ethernet.mtu"], "9000");
+    assert_eq!(p["connection.zone"], "internal");
+    assert_eq!(p["ipv4.dns-search"], "keep.example", "undeclared kept");
+    let (r, _) = run(
+        rc.model(&body).unwrap(),
+        Mode::Apply,
+        target(&n, net()),
+        ctx(),
+    );
+    assert_eq!(outcome(&r, "lan").1, Change::None, "idempotent");
+    assert_eq!(muts(&n), 1);
+    let a = audit(rc.model(&body).unwrap(), target(&n, net()));
+    assert_eq!(
+        a.resources[0].status,
+        crate::audit::AuditResourceStatus::Compliant
+    );
+    // zone "" removes the zone.
+    let body = nmres("lan", "name: lan, zone: \"\"");
+    let (r, _) = run(
+        rc.model(&body).unwrap(),
+        Mode::Apply,
+        target(&n, net()),
+        ctx(),
+    );
+    assert_eq!(
+        outcome(&r, "lan").1,
+        Change::Changed,
+        "{:?}",
+        outcome(&r, "lan")
+    );
+    assert_eq!(
+        n.lock().unwrap().find("lan").unwrap()["connection.zone"],
+        ""
+    );
+    // A created profile carries both settings in `connection add`.
+    let n2 = nm();
+    let body = nmres("x", "name: x, ifname: eth1, autoconnect: false, mtu: 1400, zone: dmz, ipv4: { method: disabled }, ipv6: { method: ignore }");
+    let (r, _) = run(
+        rc.model(&body).unwrap(),
+        Mode::Apply,
+        target(&n2, net()),
+        ctx(),
+    );
+    assert_eq!(
+        outcome(&r, "x").1,
+        Change::Changed,
+        "{:?}",
+        outcome(&r, "x")
+    );
+    let p = n2.lock().unwrap().find("x").unwrap().clone();
+    assert_eq!(p["802-3-ethernet.mtu"], "1400");
+    assert_eq!(p["connection.zone"], "dmz");
+}
+
+#[test]
+fn a_recipe_without_mtu_or_zone_reads_and_summarizes_as_before() {
+    let rc = Recipe::new();
+    let n = nm();
+    let a = audit(rc.model(&lan_dns()).unwrap(), target(&n, net()));
+    assert_eq!(
+        profile_field_lists(&a),
+        [crate::nm::PROFILE_FIELDS.join(",")]
+    );
+    // The observed summary (change digest, approval prompt) names neither.
+    let spec_body = lan_dns();
+    let (r, l) = run(
+        rc.model(&spec_body).unwrap(),
+        Mode::Plan,
+        target(&n, net()),
+        ctx(),
+    );
+    r.unwrap();
+    let rec = format!("{:?}", l.records);
+    assert!(!rec.contains("mtu") && !rec.contains("zone"), "{rec}");
+}
+
+#[test]
+fn mtu_and_zone_on_the_management_interface_need_the_checkpoint_path() {
+    let n = nm();
+    for with in ["name: mgmt, mtu: 1400", "name: mgmt, zone: drop"] {
+        let (dy, why) = dynamic_of(&nmres("m", with), &n, net());
+        assert_eq!(dy, "affects", "{with}");
+        assert!(why.unwrap().contains("management interface eth0"), "{with}");
+    }
+    let rc = Recipe::new();
+    // Without an approval: refused before any change.
+    let body = nmres("m", "name: mgmt, active: true, mtu: 1400");
+    let (r, _) = run(
+        rc.model(&body).unwrap(),
+        Mode::Apply,
+        target(&n, net()),
+        ctx(),
+    );
+    refused(&r, &n, "m", "has no approval");
+    assert!(cps(&n).is_empty());
+    // Approved but taking effect only at a later activation: refused.
+    let later = nmres("m", "name: mgmt, mtu: 1400");
+    let (_d, c, _st) = approval_for(&rc, &later, || target(&n, net()));
+    let (r, _) = run(rc.model(&later).unwrap(), Mode::Apply, target(&n, net()), c);
+    refused(&r, &n, "m", "takes effect only at a later activation");
+    assert!(cps(&n).is_empty());
+    // Approved and taking effect now: inside a checkpoint.
+    let (_d, c, _st) = approval_for(&rc, &body, || target(&n, net()));
+    let (r, _) = run(rc.model(&body).unwrap(), Mode::Apply, target(&n, net()), c);
+    let (ex, ch, why) = outcome(&r, "m");
+    assert_eq!((ex, ch), (Execution::Succeeded, Change::Changed), "{why}");
+    assert!(why.contains("procedure=checkpoint"), "{why}");
+    assert_eq!(cps(&n), ["create", "destroy"]);
+    assert_eq!(
+        n.lock().unwrap().find("mgmt").unwrap()["802-3-ethernet.mtu"],
+        "1400"
+    );
+}
+
+#[test]
+fn a_failed_probe_rolls_back_an_mtu_change() {
+    let rc = Recipe::new();
+    let n = nm();
+    let body = nmres("m", "name: mgmt, active: true, mtu: 1400");
+    let (_d, c, _st) = approval_for(&rc, &body, || target(&n, net()));
+    let (r, _) = run(
+        rc.model(&body).unwrap(),
+        Mode::Apply,
+        target(&n, failing_probe(&n)),
+        c,
+    );
+    let (ex, _, why) = outcome(&r, "m");
+    assert_ne!(ex, Execution::Succeeded, "{why}");
+    assert_eq!(
+        n.lock().unwrap().find("mgmt").unwrap()["802-3-ethernet.mtu"],
+        "auto",
+        "rolled back: {why}"
+    );
+}
+
+#[test]
+fn mtu_and_zone_declarations_are_checked() {
+    let rc = Recipe::new();
+    for with in [
+        "name: lan, mtu: 67",
+        "name: lan, mtu: 65536",
+        "name: lan, mtu: \"1500\"",
+        "name: lan, mtu: true",
+        "name: lan, mtu: 0",
+        "name: lan, zone: -public",
+        "name: lan, zone: \"a b\"",
+        "name: lan, zone: \"zone;x\"",
+        "name: lan, zone: 1",
+    ] {
+        let e = rc.model(&nmres("lan", with)).unwrap_err();
+        assert!(
+            e.message.contains("mtu") || e.message.contains("zone"),
+            "{with}: {}",
+            e.message
+        );
+    }
+    let long = format!("name: lan, zone: {}", "z".repeat(33));
+    assert!(rc.model(&nmres("lan", &long)).is_err());
+    for with in [
+        "name: lan, mtu: 68",
+        "name: lan, mtu: 65535",
+        "name: lan, zone: public",
+        "name: lan, zone: \"\"",
+    ] {
+        rc.model(&nmres("lan", with)).unwrap();
+    }
+}
+
+#[test]
+fn observed_mtu_and_zone_forms_are_strict() {
+    let base: String = crate::nm::PROFILE_FIELDS
+        .iter()
+        .map(|f| {
+            let v = match *f {
+                "connection.id" => "lan",
+                "connection.uuid" => "00000000-0000-4000-8000-000000000001",
+                "connection.type" => crate::nm::ETHERNET_SETTING,
+                "connection.autoconnect" => "yes",
+                "ipv4.method" | "ipv6.method" => "auto",
+                _ => "",
+            };
+            format!("{f}:{v}\n")
+        })
+        .collect();
+    let extra = [crate::nm::MTU_SETTING, crate::nm::ZONE_SETTING];
+    let parse = |mtu: &str, zone: &str| {
+        crate::nm::parse_profile_with(
+            &format!("{base}802-3-ethernet.mtu:{mtu}\nconnection.zone:{zone}\n"),
+            &extra,
+        )
+    };
+    let p = parse("auto", "").unwrap();
+    assert_eq!(
+        (p.mtu.as_deref(), p.zone.as_deref()),
+        (Some("auto"), Some(""))
+    );
+    let p = parse("9000", "internal").unwrap();
+    assert_eq!(
+        (p.mtu.as_deref(), p.zone.as_deref()),
+        (Some("9000"), Some("internal"))
+    );
+    for (m, z) in [
+        ("01500", ""),
+        ("1500 ", ""),
+        ("65536", ""),
+        ("", ""),
+        ("auto", "a b"),
+    ] {
+        assert!(parse(m, z).is_err(), "{m:?} {z:?}");
+    }
+    // A missing declared field is an error; an extra undeclared one too.
+    assert!(crate::nm::parse_profile_with(&base, &extra).is_err());
+    assert!(crate::nm::parse_profile(&format!("{base}802-3-ethernet.mtu:auto\n")).is_err());
+    let p = crate::nm::parse_profile(&base).unwrap();
+    assert_eq!((p.mtu, p.zone), (None, None));
 }

@@ -206,6 +206,7 @@ drift次元として報告します。
 | `hostname` | 拒否 | `hostnamectl`はD-Bus経由でsystemd-hostnamedに問い合わせ、そのサービスを起動しうる（bus activation） |
 | `kernel_module` | 拒否 | `modprobe -n`が何も変更しないことが、すべての対応OSで証明されていない |
 | `tuned` | 拒否 | `tuned-adm`はTuneDデーモンと通信し、`tuned-adm verify`（audit）に副作用がないことが未測定 |
+| `selinux_boolean` | 拒否（v1.22.0 の開発ライン） | MCP 向けのレビューが未了。観測で SELinux のポリシーストアを読み、すべての対応ターゲットでは未測定 |
 | Resource Pluginのtype | 拒否 | `plugins:`は拒否。MCPにはplugin rootがない |
 
 受け付けるtypeのMCP経由での実ホスト測定はまだ行っていません。根拠は
@@ -237,6 +238,11 @@ scripted targetに対するboundary testです。
   読み取り権限を与えません。stagingはprivateな0700ディレクトリと
   `create_new`の0600ファイルを使います。通常のCLI recipeは引き続き
   完全な`include:`/`source:`をサポートします。
+- **MCP経由では管理者許可を扱いません**（v1.22.0 から）。`accept_risk:` を宣言した
+  リソース（[accept_risk](/ja/reference/recipe-format/#accept_riskv1220-から) を参照）を
+  含むマニフェストは、どのマニフェストツールも読み込みの前に拒否し、どの MCP ツールも
+  `--accept-risk` を渡せません。許可は端末の `sinter plan` / `sinter apply` でだけ与えます。
+  削除されたトップレベルの `allow_writable_parents` も拒否します。
 - **MCP経由では暗号化シークレットを扱いません。** 暗号化シークレットを
   参照するmanifest — `{ secret: … }`のようなmapとして書かれた`content`、
   `password_hash`、（v1.5.1）`password_verifier`（[sinter secrets](/ja/reference/secrets/)を参照）— は、

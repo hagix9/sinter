@@ -1,0 +1,16 @@
+el8ssh-multiarch
+el8ssh-multiarch-mixed
+el8ssh-multiarch-remove
+el8ssh-package-trust-allowed
+el8ssh-package-trust-refused
+el8ssh-restored
+el8ssh-service-masked
+el8ssh-service-masked-refusals
+el8ssh-side-effect-report
+el8ssh-target-dep-bootstrap
+el8ssh-target-dep-notice
+el8ssh-user-comment
+el8ssh-user-fence-refused
+el8ssh-user-lock-aging
+el8ssh-weak-deps
+el8ssh-weak-deps-approval

@@ -87,8 +87,9 @@ impl RpmExact {
     }
 
     /// One `NAME EPOCHNUM VERSION RELEASE ARCH` record per matching package.
-    /// `operand` is a bare name or a NEVRA; the answer's NAME is compared with
-    /// the requested name by the caller.
+    /// `operand` is a bare name, DNF's arch-qualified `NAME.ARCH` or a NEVRA;
+    /// the answer's NAME (and ARCH for `NAME.ARCH`) is compared with the
+    /// request by the caller.
     pub(in crate::resources) fn identity_args(operand: &str) -> Vec<String> {
         vec![
             "-q".to_string(),
@@ -244,7 +245,11 @@ impl RpmExact {
         let [name, epoch, version, release, arch] = fields.as_slice() else {
             return Err(Refusal::Unestablished(WHAT));
         };
-        if *name != requested
+        // The record must be the requested package: the whole name, or for
+        // DNF's arch-qualified `NAME.ARCH` (v1.22.0 Phase 2-D) the name AND
+        // the architecture. The NEVRA operand built from it then names
+        // exactly that one instance, never another architecture.
+        if !crate::platform::rpm_request_matches(requested, name, arch)
             || !valid_rpm_name(name)
             || epoch.is_empty()
             || !epoch.chars().all(|c| c.is_ascii_digit())

@@ -385,8 +385,11 @@ class RealProfiles(unittest.TestCase):
         self.assertEqual(errors, [])
         ids = {l.strip() for l in open(v115.IDS_PATH) if l.strip()}
         self.assertEqual(full, ids)
-        self.assertEqual(len(profs["compat-alma"][4]), 49)
-        self.assertEqual(len(profs["compat-rhel"][4]), 52)
+        # profile version 3 (v1.22.0 OD-P2B-2 kit revision): 49 -> 52 and 52 -> 55
+        # profile version 4 (v1.22.0 DNF NAME.ARCH, block v122-dnf-multiarch): 52 -> 55 and 55 -> 58
+        # profile version 5 (v1.22.0, the 13 checks of the v122-kb-* sections and the 22 of five Phase 2-D-R1 blocks): 55 -> 90 and 58 -> 93
+        self.assertEqual(len(profs["compat-alma"][4]), 90)
+        self.assertEqual(len(profs["compat-rhel"][4]), 93)
         self.assertEqual(mod.REPRESENTATIVE_LEVELS, LEVELS)
 
     def test_the_harness_prints_one_platform_observation(self):

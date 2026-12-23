@@ -12,7 +12,17 @@ use crate::error::{Result, SinterError};
 use crate::value::Value;
 
 /// `with` fields of a `crypto_policy`.
-pub const FIELDS: &[&str] = &["policy", "allow_weaker"];
+pub const FIELDS: &[&str] = &["policy"];
+
+/// The removed `with` field of v1.21 and earlier (safe-system-config-edit
+/// §5): its presence is a load error that names the new form.
+pub const REMOVED_ALLOW_WEAKER: &str = "allow_weaker";
+
+/// The load error of the removed `allow_weaker` (exact text of
+/// safe-system-config-edit §5).
+pub const ALLOW_WEAKER_MIGRATION: &str = "allow_weaker was replaced in v1.22.0: declare \
+     accept_risk: [crypto-policy-weaker] on this resource and run with --accept-risk \
+     crypto-policy-weaker";
 
 /// The one program this type runs.
 pub const TOOL: &str = "/usr/bin/update-crypto-policies";
@@ -23,15 +33,15 @@ pub const POLICY_DIRS: [&str; 2] = [
     "/etc/crypto-policies/policies",
 ];
 
-/// Subpolicies accepted without `allow_weaker`: vendor modules that only
-/// remove algorithms. Everything else (for example `SHA1`, `AD-SUPPORT`,
-/// `NO-ENFORCE-EMS`, `OSPP`, a site-defined module) needs the explicit
-/// flag, because Sinter cannot tell whether it weakens the policy.
+/// Subpolicies accepted without the allowance `crypto-policy-weaker`: vendor
+/// modules that only remove algorithms. Everything else (for example `SHA1`,
+/// `AD-SUPPORT`, `NO-ENFORCE-EMS`, `OSPP`, a site-defined module) needs the
+/// allowance, because Sinter cannot tell whether it weakens the policy.
 pub const HARDENING_MODULES: &[&str] = &["NO-SHA1", "NO-CAMELLIA"];
 
 /// Vendor modules that restrict the policy in ways Sinter has not
 /// verified (`OSPP` may also assign whole algorithm lists). Adding one
-/// needs `allow_weaker` like any subpolicy outside [`HARDENING_MODULES`];
+/// needs the allowance like any subpolicy outside [`HARDENING_MODULES`];
 /// removing one needs it too, since it may be a restriction that is lost.
 pub const RESTRICTING_MODULES: &[&str] = &["OSPP"];
 
@@ -130,6 +140,9 @@ fn base_rank(base: &str) -> Option<u8> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicySpec {
     pub policy: Policy,
+    /// The rule `crypto-policy-weaker` is waived for this spec (v1.22.0:
+    /// the resource declares the allowance and, at plan and apply, the run
+    /// enables it). Never read from the recipe text.
     pub allow_weaker: bool,
 }
 
@@ -147,7 +160,7 @@ impl PolicySpec {
         if !allow_weaker {
             if policy.base == "LEGACY" {
                 return Err(
-                    "the LEGACY policy weakens cryptography; it is refused unless allow_weaker: true is set"
+                    "the LEGACY policy weakens cryptography (rule crypto-policy-weaker)"
                         .to_string(),
                 );
             }
@@ -157,7 +170,7 @@ impl PolicySpec {
                 .find(|s| !HARDENING_MODULES.contains(&s.as_str()))
             {
                 return Err(format!(
-                    "Sinter cannot tell whether the subpolicy {} weakens the policy; it is refused unless allow_weaker: true is set (accepted without it: {})",
+                    "Sinter cannot tell whether the subpolicy {} weakens the policy (rule crypto-policy-weaker; accepted without an allowance: {})",
                     s,
                     HARDENING_MODULES.join(", ")
                 ));
@@ -170,16 +183,22 @@ impl PolicySpec {
     }
 
     /// Load-time check of the written `with` map (schema error, exit 2).
-    /// `allow_weaker` must be a literal boolean; a `policy` that still holds
-    /// an interpolation is judged when the recipe is frozen. `redact`
-    /// withholds the offending part from the message.
-    pub fn check_literals(with: &BTreeMap<String, Value>, ctx: &str, redact: bool) -> Result<()> {
-        let allow_weaker = Self::literal_allow_weaker(with, ctx)?;
+    /// The removed `allow_weaker` is refused with the migration text; a
+    /// `policy` that still holds an interpolation is judged when the recipe
+    /// is frozen. `declared`: the resource declares `accept_risk:
+    /// [crypto-policy-weaker]` (whether the run enables it is decided at plan
+    /// and apply). `redact` withholds the offending part from the message.
+    pub fn check_literals(
+        with: &BTreeMap<String, Value>,
+        ctx: &str,
+        redact: bool,
+        declared: bool,
+    ) -> Result<()> {
+        Self::check_removed_fields(with, ctx)?;
         match with.get("policy") {
             Some(Value::Str(s)) if !crate::expressions::has_interpolation(s) => {
-                Self::from_parts(s, allow_weaker)
-                    .map(|_| ())
-                    .map_err(|why| schema_error(ctx, &why, redact))
+                let vals = BTreeMap::from([("policy".to_string(), Value::Str(s.clone()))]);
+                Self::from_values(&vals, ctx, redact, declared).map(|_| ())
             }
             Some(Value::Str(_)) => Ok(()),
             None | Some(Value::Null) => Err(SinterError::schema(format!(
@@ -193,26 +212,62 @@ impl PolicySpec {
         }
     }
 
-    /// `allow_weaker` as written: absent or null is false; only a literal
-    /// boolean is accepted, so the flag is visible in the recipe text.
-    pub fn literal_allow_weaker(with: &BTreeMap<String, Value>, ctx: &str) -> Result<bool> {
-        match with.get("allow_weaker") {
-            None | Some(Value::Null) => Ok(false),
-            Some(Value::Bool(b)) => Ok(*b),
-            Some(_) => Err(SinterError::schema(format!(
-                "{}: crypto_policy allow_weaker must be a literal boolean (true or false)",
-                ctx
-            ))),
+    /// v1.22.0 (safe-system-config-edit §5): `allow_weaker`, in any form,
+    /// is a load error with the migration text. No compatibility shim.
+    pub fn check_removed_fields(with: &BTreeMap<String, Value>, ctx: &str) -> Result<()> {
+        if with.contains_key(REMOVED_ALLOW_WEAKER) {
+            return Err(SinterError::schema(format!(
+                "{}: {}",
+                ctx, ALLOW_WEAKER_MIGRATION
+            )));
         }
+        Ok(())
     }
 
-    /// The spec of an evaluated resource.
-    pub fn from_values(vals: &BTreeMap<String, Value>, ctx: &str, redact: bool) -> Result<Self> {
-        let allow_weaker = Self::literal_allow_weaker(vals, ctx)?;
+    /// The spec of an evaluated resource. `allow_weaker`: the rule
+    /// `crypto-policy-weaker` is waived (see [`PolicySpec::allow_weaker`]).
+    /// A refusal the allowance could waive ends with how to allow it for a
+    /// resource that has neither half.
+    pub fn from_values(
+        vals: &BTreeMap<String, Value>,
+        ctx: &str,
+        redact: bool,
+        allow_weaker: bool,
+    ) -> Result<Self> {
+        Self::from_values_with(
+            vals,
+            ctx,
+            redact,
+            allow_weaker,
+            crate::allowance::AllowState::Neither,
+        )
+    }
+
+    /// [`PolicySpec::from_values`], with the allowance state the refusal's
+    /// hint names (the engine knows both halves).
+    pub fn from_values_with(
+        vals: &BTreeMap<String, Value>,
+        ctx: &str,
+        redact: bool,
+        allow_weaker: bool,
+        hint: crate::allowance::AllowState,
+    ) -> Result<Self> {
+        Self::check_removed_fields(vals, ctx)?;
         match vals.get("policy") {
-            Some(Value::Str(s)) => {
-                Self::from_parts(s, allow_weaker).map_err(|why| schema_error(ctx, &why, redact))
-            }
+            Some(Value::Str(s)) => Self::from_parts(s, allow_weaker).map_err(|why| {
+                let mut e = schema_error(ctx, &why, redact);
+                if !allow_weaker && Self::from_parts(s, true).is_ok() {
+                    e.message = format!(
+                        "{}. {}",
+                        e.message,
+                        crate::allowance::refusal_hint(
+                            crate::allowance::RiskRule::CryptoPolicyWeaker,
+                            hint,
+                        )
+                    );
+                }
+                e
+            }),
             _ => Err(SinterError::schema(format!(
                 "{}: crypto_policy policy must be a string",
                 ctx
@@ -236,14 +291,14 @@ impl PolicySpec {
             match (base_rank(&current.base), base_rank(&self.policy.base)) {
                 (Some(cur), Some(want)) if cur > want => {
                     return Some(format!(
-                        "the host's current base policy {} is stronger than the declared {}; lowering the base policy must be explicit (allow_weaker: true)",
+                        "the host's current base policy {} is stronger than the declared {}; lowering the base policy needs the allowance (rule crypto-policy-weaker)",
                         current.base, self.policy.base
                     ))
                 }
                 (Some(_), Some(_)) => {}
                 _ => {
                     return Some(format!(
-                        "Sinter cannot order the base policies {} (current) and {} (declared), so it cannot tell whether the change weakens the policy; it must be explicit (allow_weaker: true)",
+                        "Sinter cannot order the base policies {} (current) and {} (declared), so it cannot tell whether the change weakens the policy (rule crypto-policy-weaker)",
                         current.base, self.policy.base
                     ))
                 }
@@ -259,7 +314,7 @@ impl PolicySpec {
             .find(|s| HARDENING_MODULES.contains(&s.as_str()) && !self.policy.subs.contains(s))
         {
             return Some(format!(
-                "the hardening subpolicy {} is applied on the host and missing from the declared policy; removing it weakens the policy, so it must be explicit (allow_weaker: true)",
+                "the hardening subpolicy {} is applied on the host and missing from the declared policy; removing it weakens the policy (rule crypto-policy-weaker)",
                 dropped
             ));
         }
@@ -269,7 +324,7 @@ impl PolicySpec {
             .find(|s| RESTRICTING_MODULES.contains(&s.as_str()) && !self.policy.subs.contains(s))
         {
             return Some(format!(
-                "the subpolicy {} is applied on the host and missing from the declared policy; Sinter cannot tell whether removing it weakens the policy, so it must be explicit (allow_weaker: true)",
+                "the subpolicy {} is applied on the host and missing from the declared policy; Sinter cannot tell whether removing it weakens the policy (rule crypto-policy-weaker)",
                 dropped
             ));
         }
@@ -280,8 +335,8 @@ impl PolicySpec {
     /// was judged by unreliable: `(what, path)` for the ranked base policy
     /// of either side and for every declared module of
     /// [`HARDENING_MODULES`]. If one of them exists, the name no longer says
-    /// what the policy does, and the change needs `allow_weaker: true`.
-    /// Empty when the flag is set.
+    /// what the policy does, and the change needs the allowance
+    /// `crypto-policy-weaker`. Empty when the rule is waived.
     pub fn local_redefinitions(&self, current: &Policy) -> Vec<(String, String)> {
         if self.allow_weaker {
             return Vec::new();
@@ -438,7 +493,7 @@ mod tests {
         for p in ["FUTURE:OSPP", "FUTURE:NO-CAMELLIA:OSPP"] {
             let e = PolicySpec::from_parts(p, false).unwrap_err();
             assert!(
-                e.contains("subpolicy OSPP") && e.contains("allow_weaker: true"),
+                e.contains("subpolicy OSPP") && e.contains("rule crypto-policy-weaker"),
                 "{e}"
             );
             assert!(PolicySpec::from_parts(p, true).is_ok());
@@ -450,7 +505,8 @@ mod tests {
             assert!(PolicySpec::from_parts("FIPS:OSPP", flag).is_err());
         }
         let e = PolicySpec::from_parts("LEGACY", false).unwrap_err();
-        assert!(e.contains("allow_weaker: true"), "{e}");
+        assert!(e.contains("rule crypto-policy-weaker"), "{e}");
+        assert!(!e.contains("allow_weaker"), "{e}");
         assert!(PolicySpec::from_parts("LEGACY", true).is_ok());
         for sub in [
             "SHA1",
@@ -462,7 +518,7 @@ mod tests {
             let text = format!("DEFAULT:{sub}");
             let e = PolicySpec::from_parts(&text, false).unwrap_err();
             assert!(
-                e.contains(sub) && e.contains("cannot tell") && e.contains("allow_weaker"),
+                e.contains(sub) && e.contains("cannot tell") && e.contains("crypto-policy-weaker"),
                 "{e}"
             );
             assert!(PolicySpec::from_parts(&text, true).is_ok(), "{text}");
@@ -474,37 +530,54 @@ mod tests {
     #[test]
     fn literals_are_checked_at_load() {
         let ok = with(&[("policy", s("DEFAULT:NO-SHA1"))]);
-        assert!(PolicySpec::check_literals(&ok, "r", false).is_ok());
+        assert!(PolicySpec::check_literals(&ok, "r", false, false).is_ok());
         let later = with(&[("policy", s("{{ vars.policy }}"))]);
-        assert!(PolicySpec::check_literals(&later, "r", false).is_ok());
-        let cases: Vec<(BTreeMap<String, Value>, &str)> = vec![
+        assert!(PolicySpec::check_literals(&later, "r", false, false).is_ok());
+        // Declared (accept_risk: [crypto-policy-weaker]): the static rule is
+        // left to plan and apply, which also need the run flag.
+        let legacy = with(&[("policy", s("LEGACY"))]);
+        assert!(PolicySpec::check_literals(&legacy, "r", false, true).is_ok());
+        // FIPS stays refused with the declaration.
+        let fips = with(&[("policy", s("FIPS"))]);
+        let e = PolicySpec::check_literals(&fips, "r", false, true).unwrap_err();
+        assert!(e.message.contains("FIPS") && !e.message.contains("accept_risk"));
+        let cases: Vec<(BTreeMap<String, Value>, &str)> =
+            vec![
             (with(&[]), "policy is required"),
             (with(&[("policy", Value::Int(1))]), "must be a string"),
             (with(&[("policy", s("default"))]), "not a policy name"),
-            (with(&[("policy", s("LEGACY"))]), "allow_weaker"),
             (
-                with(&[("policy", s("LEGACY")), ("allow_weaker", s("true"))]),
-                "literal boolean",
+                with(&[("policy", s("LEGACY"))]),
+                "rule crypto-policy-weaker). Declare accept_risk: [crypto-policy-weaker] on this \
+                 resource and run with --accept-risk crypto-policy-weaker if you mean it.",
+            ),
+            // v1.22.0 §5: the removed field, in any form, is the migration
+            // error (exact text), even where the old form was valid.
+            (
+                with(&[("policy", s("LEGACY")), ("allow_weaker", Value::Bool(true))]),
+                ALLOW_WEAKER_MIGRATION,
+            ),
+            (
+                with(&[("policy", s("DEFAULT")), ("allow_weaker", Value::Bool(false))]),
+                ALLOW_WEAKER_MIGRATION,
             ),
             (
                 with(&[
                     ("policy", s("DEFAULT")),
                     ("allow_weaker", s("{{ vars.x }}")),
                 ]),
-                "literal boolean",
+                ALLOW_WEAKER_MIGRATION,
             ),
-            (
-                with(&[("policy", s("FIPS")), ("allow_weaker", Value::Bool(true))]),
-                "FIPS",
-            ),
+            (with(&[("policy", s("FIPS"))]), "FIPS"),
         ];
         for (w, want) in cases {
-            let e = PolicySpec::check_literals(&w, "r", false).unwrap_err();
+            let e = PolicySpec::check_literals(&w, "r", false, false).unwrap_err();
             assert_eq!(e.kind, crate::error::ErrorKind::Schema);
             assert!(e.message.contains(want), "{want}: {}", e.message);
         }
-        let e = PolicySpec::check_literals(&with(&[("policy", s("DEFAULT:SHA1"))]), "r", true)
-            .unwrap_err();
+        let e =
+            PolicySpec::check_literals(&with(&[("policy", s("DEFAULT:SHA1"))]), "r", true, false)
+                .unwrap_err();
         assert!(!e.message.contains("SHA1"), "{}", e.message);
     }
 

@@ -1,0 +1,13 @@
+# Candidate Sinter recipe converted from an Ansible playbook by `sinter convert ansible`.
+# NOT APPLIED and nothing was contacted. Review it, run `sinter validate`, then
+# `sinter plan` against a test host, before any apply.
+# Source: 07-become-user.yml (sha256 f89868d97a07fce04bfef996798c29da0431aed22d7ddc5b2b0a2a41633cbe58)
+# Report: 07-become-user.report.json
+# Result: INCOMPLETE: 0 converted, 0 partial, 3 unconverted of 3 items. This recipe does NOT do everything the playbook does.
+# Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
+# Play 1: The play uses become: run sinter plan, apply and audit with --sudo.
+version: 1
+resources: []
+  # [1] 07-become-user.yml:8 task "Data directory" (file) UNCONVERTED: become_user_not_root
+  # [2] 07-become-user.yml:13 block UNCONVERTED: become_user_not_root, block_not_converted
+  # [3] 07-become-user.yml:14 task "In a block" (file) UNCONVERTED: become_user_not_root

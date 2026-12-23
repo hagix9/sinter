@@ -50,7 +50,7 @@ value = "4096 131072 6291456"
 
 | Parameter | Required | Type | Default | Description |
 |-----------|----------|------|---------|-------------|
-| `name` | yes | string | — | The parameter in dotted form: `[a-z0-9_]+(\.[A-Za-z0-9_-]+)+`, at most 128 bytes. No `/`, no `*`. |
+| `name` | yes | string | — | The parameter in dotted form: `[a-z0-9_]+(\.[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*)+`, at most 128 bytes. No `*`. From v1.22.0 a `/` inside a segment after the first is accepted: it is how the dotted form writes a dot of an interface name (`net.ipv4.conf.eth0/100.rp_filter` is `/proc/sys/net/ipv4/conf/eth0.100/rp_filter`); Sinter's file then has `@` for the `/` (`90-sinter-net.ipv4.conf.eth0@100.rp_filter.conf`). |
 | `value` | with `present` | string or integer | — | One line of printable ASCII, at most 1024 bytes, not empty, without `{{`. |
 | `state` | no | string | `present` | `present` or `absent`, written literally. |
 | `runtime` | no | boolean | `true` | Manage the running value. A literal `true` or `false`. |
@@ -200,8 +200,9 @@ root. A run that has nothing to change needs no root.
 - A host without `/usr/sbin/sysctl`: with `runtime: true`, plan and apply
   fail with "sysctl cannot manage the running value on this host
   (/usr/sbin/sysctl was not found)" and audit reports an error.
-- Names with `/` (the alternative separator) or `*` (patterns), and
-  interface names that contain a dot, cannot be declared.
+- Names in the slash form (`net/ipv4/ip_forward`) or with `*` (patterns)
+  cannot be declared. An interface name that contains a dot is written with a
+  `/` in the dotted form (from v1.22.0; refused before).
 - The value must be written the way the kernel reports it. If the kernel
   rounds or clamps what is written, or the parameter is read-only, the
   resource fails after `sysctl -w` and every later run fails the same way.

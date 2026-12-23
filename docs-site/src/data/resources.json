@@ -98,19 +98,22 @@
         { "name": "state", "required": true, "type": "string", "default": null, "description": "present or absent. Required." },
         { "name": "env", "required": false, "type": "map of strings", "default": "{}", "description": "Environment variables for this package operation; not persistent host configuration." },
         { "name": "creates_accounts", "required": false, "type": "map", "default": "{}", "description": "Accounts that installing this package creates: { users: [...], groups: [...] }. Lets plan defer what is owned by them while the package is planned to be installed. Since v1.16.0." },
-        { "name": "timeout_seconds", "required": false, "type": "integer", "default": "300", "description": "Seconds the package mutation command itself (apt-get/dnf install, dpkg/rpm/dnf removal) may run, 1-3600. Not plan, audit or the preparation steps. When it runs out the result is indeterminate and the run stops (the command may still be running on the target). Since v1.17.0." }
+        { "name": "timeout_seconds", "required": false, "type": "integer", "default": "300", "description": "Seconds the package mutation command itself (apt-get/dnf install, dpkg/rpm/dnf removal) may run, 1-3600. Not plan, audit or the preparation steps. When it runs out the result is indeterminate and the run stops (the command may still be running on the target). Since v1.17.0." },
+        { "name": "install_weak_deps", "required": false, "type": "boolean", "default": null, "description": "DNF targets only: install with (true) or without (false) weak dependencies, passed as --setopt=install_weak_deps to the dry run, the download and the install of this one package. Unset: the host's dnf.conf decides. Refused on APT targets, with state: absent and together with install_recommends; never removes anything; not compared by audit. --install-weak-deps on plan/apply overrides it. Since v1.22.0." },
+        { "name": "install_recommends", "required": false, "type": "boolean", "default": null, "description": "APT targets only: install with (true) or without (false) recommended packages, passed as -o APT::Install-Recommends to this one apt-get install. Unset: the host's APT configuration decides. Refused on DNF targets, with state: absent and together with install_weak_deps; never removes anything; not compared by audit; --install-weak-deps does not set it. Since v1.22.0." }
       ],
       "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
       "example": "resources:\n  - id: install-tools\n    type: package\n    with:\n      name: curl\n      state: present\n      env:\n        HTTP_PROXY: \"http://proxy.example.com:3128\"\n        HTTPS_PROXY: \"http://proxy.example.com:3128\"\n        NO_PROXY: \"localhost,127.0.0.1,.example.internal\""
     },
     {
       "type": "service",
-      "summary": "Manage a systemd service's run state and enablement.",
+      "summary": "Manage a systemd service's run state, enablement and mask.",
       "docPath": "reference/resources/service",
       "parameters": [
         { "name": "name", "required": true, "type": "string", "default": null, "description": "systemd unit name." },
         { "name": "state", "required": false, "type": "string", "default": null, "description": "running or stopped." },
-        { "name": "enabled", "required": false, "type": "boolean", "default": null, "description": "Whether the unit is enabled. At least one of state or enabled is required." }
+        { "name": "enabled", "required": false, "type": "boolean", "default": null, "description": "Whether the unit is enabled. At least one of state, enabled or masked is required." },
+        { "name": "masked", "required": false, "type": "boolean (literal)", "default": null, "description": "v1.22.0+. true: systemctl mask (the link /etc/systemd/system/<unit> -> /dev/null), after any stop and disable; false: systemctl unmask first, then the usual decisions. Not set: unmanaged. masked: true with state: running or enabled: true is a load error; masking an SSH unit is refused. A real file at the link path is never replaced (plan error); a mask elsewhere or a runtime mask is refused. Classed high through the tunnel, within the services allow-list." }
       ],
       "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
       "example": "resources:\n  - id: sshd\n    type: service\n    with:\n      name: sshd\n      state: running\n      enabled: true"
@@ -140,7 +143,7 @@
       "summary": "Ensure a local Linux group exists or is absent, with an optional fixed gid.",
       "docPath": "reference/resources/group",
       "parameters": [
-        { "name": "name", "required": true, "type": "string", "default": null, "description": "Group name ([A-Za-z_][A-Za-z0-9_-]*, at most 32 characters; case is kept, never lowercased)." },
+        { "name": "name", "required": true, "type": "string", "default": null, "description": "Group name ([A-Za-z_][A-Za-z0-9_.-]*, at most 32 characters; a . inside the name is accepted from v1.22.0; case is kept, never lowercased)." },
         { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent." },
         { "name": "gid", "required": false, "type": "integer", "default": null, "description": "Required gid (1-4294967294). An existing group with a different gid is refused, never renumbered." },
         { "name": "system", "required": false, "type": "boolean", "default": "false", "description": "Create a system group. Create-time only." }
@@ -153,7 +156,7 @@
       "summary": "Ensure a local Linux user exists or is absent, with optional uid, primary group, shell, home record and additive supplementary groups.",
       "docPath": "reference/resources/user",
       "parameters": [
-        { "name": "name", "required": true, "type": "string", "default": null, "description": "User name ([A-Za-z_][A-Za-z0-9_-]*, at most 32 characters; case is kept, never lowercased)." },
+        { "name": "name", "required": true, "type": "string", "default": null, "description": "User name ([A-Za-z_][A-Za-z0-9_.-]*, at most 32 characters; a . inside the name is accepted from v1.22.0; case is kept, never lowercased)." },
         { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent. absent runs userdel without -r or -f." },
         { "name": "uid", "required": false, "type": "integer", "default": null, "description": "Required uid (1-4294967294). An existing user with a different uid is refused, never renumbered." },
         { "name": "group", "required": false, "type": "string", "default": null, "description": "Primary group, by name. It must exist; list the creating group resource in depends_on." },
@@ -161,11 +164,12 @@
         { "name": "groups_absent", "required": false, "type": "list of strings", "default": null, "description": "v1.19.0+. Supplementary groups, by name, the user must not be a member of: one gpasswd -d USER GROUP per group the user is a member of, before any usermod. Not a member or a nonexistent group: no change. Never the primary group, never from root, uid 0 or the account running or connecting the run; not with state: absent or a name also in groups; [] removes nothing. Refused through MCP. Not verified on real hosts." },
         { "name": "shell", "required": false, "type": "string (absolute path)", "default": null, "description": "Login shell." },
         { "name": "home", "required": false, "type": "string (absolute path)", "default": null, "description": "Home directory record. Nothing is created or moved." },
+        { "name": "comment", "required": false, "type": "string", "default": null, "description": "v1.22.0+. GECOS field (useradd -c / usermod -c): printable ASCII without ':', at most 255 bytes; commas and the empty string allowed. Audited only when declared." },
         { "name": "create_home", "required": false, "type": "boolean", "default": "false", "description": "Create the home directory (useradd -m). Create-time only." },
         { "name": "system", "required": false, "type": "boolean", "default": "false", "description": "Create a system user. Create-time only." },
         { "name": "password_hash", "required": false, "type": "{ secret: <path> }", "default": null, "description": "Password hash (not the password) kept as an encrypted secret; one $y$ or $6$ hash. Needs --sudo. Always sensitive; set with chpasswd -e on stdin." },
-        { "name": "password_locked", "required": false, "type": "boolean (literal)", "default": null, "description": "v1.18.0+. Requires password_hash. true: the account ends locked (usermod -L); Sinter never unlocks an account. Applied under the expiry fence; only on Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64; refused for the connection account, the --sudo invoker and uid 0." },
-        { "name": "password_aging", "required": false, "type": "map", "default": null, "description": "v1.18.0+. Requires password_hash. Exactly last_change, min_days, max_days, warn_days, inactive_days, expire_date (shadow fields 3-8), each an integer 0-2147483647 or -1/null for empty. Applied under the expiry fence (chage -E 1 first, recorded expiry last); only on Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64." }
+        { "name": "password_locked", "required": false, "type": "boolean (literal)", "default": null, "description": "v1.18.0+. true: the account ends locked (usermod -L); Sinter never unlocks an account. With password_hash applied under the expiry fence; from v1.22.0 also without password_hash (usermod -L only, no fence); only on Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64; from v1.21.1 Rocky Linux 8 and AlmaLinux 8, from v1.22.0 RHEL 9 / 10 on x86_64; refused for the connection account, the --sudo invoker and uid 0." },
+        { "name": "password_aging", "required": false, "type": "map", "default": null, "description": "v1.18.0+. With password_hash: exactly last_change, min_days, max_days, warn_days, inactive_days, expire_date (shadow fields 3-8), each an integer 0-2147483647 or -1/null for empty, applied under the expiry fence (chage -E 1 first, recorded expiry last). From v1.22.0 without password_hash: one or more of min_days, max_days, warn_days, inactive_days, expire_date, set with chage, no fence; only on Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64; from v1.21.1 Rocky Linux 8 and AlmaLinux 8, from v1.22.0 RHEL 9 / 10 on x86_64." }
       ],
       "platforms": ["ubuntu", "rocky", "rhel", "almalinux"],
       "example": "resources:\n  - id: app_group\n    type: group\n    with:\n      name: app\n      gid: 990\n      system: true\n  - id: app_user\n    type: user\n    depends_on: [app_group]\n    with:\n      name: app\n      uid: 990\n      group: app\n      shell: /usr/sbin/nologin\n      home: /var/lib/app\n      system: true"
@@ -207,7 +211,9 @@
         { "name": "ipv6", "required": false, "type": "map", "default": null, "description": "method (auto, manual, ignore, disabled or link-local), addresses, gateway and dns as for ipv4, in canonical IPv6 text (RFC 5952); no dns_search." },
         { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent. absent allows only name." },
         { "name": "active", "required": false, "type": "boolean", "default": null, "description": "Whether the profile is active. Without it, a changed active profile is not re-activated." },
-        { "name": "checkpoint_timeout", "required": false, "type": "integer 30..600", "default": "90", "description": "Rollback timeout of the NetworkManager checkpoint in seconds, used for a change that affects the management connection (which also needs an approval)." }
+        { "name": "checkpoint_timeout", "required": false, "type": "integer 30..600", "default": "90", "description": "Rollback timeout of the NetworkManager checkpoint in seconds, used for a change that affects the management connection (which also needs an approval)." },
+        { "name": "mtu", "required": false, "type": "integer 68..65535", "default": null, "description": "802-3-ethernet.mtu (since v1.22.0). Read only when declared; on the management interface a change needs an approval and runs in a checkpoint." },
+        { "name": "zone", "required": false, "type": "string", "default": null, "description": "connection.zone: a firewalld zone name (1-32 bytes of A-Z, a-z, 0-9, _ and -, starting with a letter or digit), or \"\" for no zone (since v1.22.0). Read only when declared; on the management interface a change needs an approval and runs in a checkpoint." }
       ],
       "platforms": ["ubuntu",  "rocky",  "rhel",  "almalinux"],
       "example": "resources:\n  - id: lan\n    type: nm_connection\n    with:\n      name: lan\n      ifname: eth1\n      autoconnect: true\n      ipv4:\n        method: manual\n        addresses: [198.51.100.10/24]\n        dns: [198.51.100.53]\n      ipv6:\n        method: ignore\n      active: true"
@@ -217,7 +223,7 @@
       "summary": "Manage one declared part of an existing text file (one line, one marked block or one key/value) and keep every other byte.",
       "docPath": "reference/resources/file_merge",
       "parameters": [
-        { "name": "path", "required": true, "type": "string (absolute path)", "default": null, "description": "The file. Same rules as file.path. DNF and RPM configuration is refused." },
+        { "name": "path", "required": true, "type": "string (absolute path)", "default": null, "description": "The file. Same rules as file.path. In DNF, RPM and APT configuration, a change that switches package trust off needs the allowance package-trust (accept_risk and --accept-risk)." },
         { "name": "merge", "required": true, "type": "string", "default": null, "description": "line, block or key_value." },
         { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent, of the managed part, not of the file." },
         { "name": "create", "required": false, "type": "boolean", "default": "false", "description": "Whether a file that does not exist may be created (state: present only)." },
@@ -241,7 +247,7 @@
       "summary": "Manage declared keys in named sections of one INI-style file (set a value or remove the key) and keep every other byte. Managed sections are read strictly; not available through MCP or the tunnel.",
       "docPath": "reference/resources/ini_file",
       "parameters": [
-        { "name": "path", "required": true, "type": "string (absolute path)", "default": null, "description": "The INI-style file. Same rules as file.path; must be static. DNF/RPM and NetworkManager configuration is refused. One ini_file per path." },
+        { "name": "path", "required": true, "type": "string (absolute path)", "default": null, "description": "The INI-style file. Same rules as file.path; must be static. One ini_file per path. In DNF configuration, a change that switches package signature checking off needs the allowance package-trust (accept_risk and --accept-risk)." },
         { "name": "settings", "required": true, "type": "list", "default": null, "description": "1-256 entries { section, key, value } (state present, the default) or { section, key, state: absent }. section: 1-64 characters of [A-Za-z0-9_.:@+ -]; key: 1-128 characters of [A-Za-z0-9_.-]; both literal. value: a string, one line, may be empty, no leading or trailing space. A (section, key) pair may appear once." },
         { "name": "create", "required": false, "type": "boolean", "default": "false", "description": "Whether a file that does not exist may be created (with every declared section)." },
         { "name": "create_sections", "required": false, "type": "boolean", "default": "false", "description": "Whether a missing section of an existing file may be added at the end of the file." },
@@ -254,7 +260,7 @@
     },
     {
       "type": "dnf_repository",
-      "summary": "Manage the declared keys of one DNF repository section in a .repo file, without weakening package signature checking. DNF 4 hosts only; not available through MCP.",
+      "summary": "Manage the declared keys of one DNF repository section in a .repo file, without weakening package signature checking unless the allowance package-trust is in effect. DNF 4 hosts only; not available through MCP.",
       "docPath": "reference/resources/dnf_repository",
       "parameters": [
         { "name": "name", "required": true, "type": "static string", "default": null, "description": "Repository id (the section name): [A-Za-z0-9][A-Za-z0-9_.:-]{0,63}. main is refused." },
@@ -265,8 +271,8 @@
         { "name": "mirrorlist", "required": false, "type": "string", "default": null, "description": "mirrorlist=." },
         { "name": "metalink", "required": false, "type": "string", "default": null, "description": "metalink=." },
         { "name": "enabled", "required": false, "type": "boolean", "default": null, "description": "enabled=1 or enabled=0." },
-        { "name": "gpgcheck", "required": false, "type": "boolean", "default": null, "description": "Only true is accepted: gpgcheck=1." },
-        { "name": "repo_gpgcheck", "required": false, "type": "boolean", "default": null, "description": "Only true is accepted: repo_gpgcheck=1." },
+        { "name": "gpgcheck", "required": false, "type": "boolean", "default": null, "description": "true: gpgcheck=1. false needs the allowance package-trust (accept_risk: [package-trust] and --accept-risk package-trust)." },
+        { "name": "repo_gpgcheck", "required": false, "type": "boolean", "default": null, "description": "true: repo_gpgcheck=1. false needs the allowance package-trust (accept_risk: [package-trust] and --accept-risk package-trust)." },
         { "name": "gpgkey", "required": false, "type": "string or list", "default": null, "description": "gpgkey=." },
         { "name": "excludepkgs", "required": false, "type": "string or list", "default": null, "description": "excludepkgs=: package names or globs, 1-256 characters of [A-Za-z0-9_.+*?:~^@[]-] each, at most 256. An empty list writes an empty value. A section that uses the alias exclude is refused." },
         { "name": "includepkgs", "required": false, "type": "string or list", "default": null, "description": "includepkgs=: as excludepkgs." },
@@ -301,8 +307,7 @@
       "summary": "Set the system-wide cryptographic policy of a RHEL-family host with update-crypto-policies.",
       "docPath": "reference/resources/crypto_policy",
       "parameters": [
-        { "name": "policy", "required": true, "type": "string", "default": null, "description": "BASE[:SUBPOLICY...]; each part [A-Z0-9][A-Z0-9_-]{0,31}, at most 8 subpolicies, none twice. Examples: DEFAULT, FUTURE, DEFAULT:NO-SHA1." },
-        { "name": "allow_weaker", "required": false, "type": "boolean", "default": "false", "description": "Must be a literal true to accept a change Sinter would otherwise refuse as possibly weakening cryptography." }
+        { "name": "policy", "required": true, "type": "string", "default": null, "description": "BASE[:SUBPOLICY...]; each part [A-Z0-9][A-Z0-9_-]{0,31}, at most 8 subpolicies, none twice. Examples: DEFAULT, FUTURE, DEFAULT:NO-SHA1. A change Sinter would otherwise refuse as possibly weakening cryptography needs the allowance crypto-policy-weaker (accept_risk and --accept-risk; allow_weaker was removed in v1.22.0)." }
       ],
       "platforms": ["rocky",  "rhel",  "almalinux"],
       "example": "resources:\n  - id: crypto\n    type: crypto_policy\n    with:\n      policy: \"DEFAULT:NO-SHA1\""
@@ -312,7 +317,7 @@
       "summary": "Set one kernel parameter, as the running value and as a persistent setting in a file of its own.",
       "docPath": "reference/resources/sysctl",
       "parameters": [
-        { "name": "name", "required": true, "type": "string", "default": null, "description": "The parameter in dotted form: [a-z0-9_]+(\\.[A-Za-z0-9_-]+)+, at most 128 bytes; no / or *." },
+        { "name": "name", "required": true, "type": "string", "default": null, "description": "The parameter in dotted form: [a-z0-9_]+(\\.[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*)+, at most 128 bytes; no *. A / inside a later segment (from v1.22.0) writes a dot of an interface name." },
         { "name": "value", "required": false, "type": "string or integer", "default": null, "description": "Required with present: one line of printable ASCII, at most 1024 bytes, not empty, without {{." },
         { "name": "state", "required": false, "type": "string", "default": "present", "description": "present or absent, written literally." },
         { "name": "runtime", "required": false, "type": "boolean", "default": "true", "description": "Manage the running value (literal true or false)." },
@@ -353,6 +358,18 @@
       ],
       "platforms": ["ubuntu",  "rocky",  "rhel",  "almalinux"],
       "example": "resources:\n  - id: zone\n    type: timezone\n    with:\n      name: Asia/Tokyo"
+    },
+    {
+      "type": "selinux_boolean",
+      "summary": "Set one SELinux boolean, at runtime and persistently, with setsebool.",
+      "docPath": "reference/resources/selinux_boolean",
+      "parameters": [
+        { "name": "name", "required": true, "type": "string", "default": null, "description": "The boolean's name as getsebool -a lists it: an ASCII letter, then letters, digits and _, at most 128 bytes." },
+        { "name": "value", "required": true, "type": "boolean", "default": null, "description": "true (on) or false (off), written literally." },
+        { "name": "persist", "required": false, "type": "boolean", "default": true, "description": "true: the running and the persistent value (setsebool -P; the persistent value compared is the local customization in the policy store). false: the running value only. Written literally." }
+      ],
+      "platforms": ["rocky",  "rhel",  "almalinux"],
+      "example": "resources:\n  - id: httpd-network\n    type: selinux_boolean\n    with:\n      name: httpd_can_network_connect\n      value: true"
     },
     {
       "type": "locale",

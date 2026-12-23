@@ -37,10 +37,6 @@ pub struct Document {
     /// Resource Plugins this recipe enables (`plugins`, DESIGN §38.7), from
     /// the entry recipe only. Empty when the key is absent.
     pub plugins: Vec<crate::plugin::PluginRef>,
-    /// Directories other accounts can write to in which this recipe may
-    /// publish or remove whole files (`allow_writable_parents`, DESIGN §63),
-    /// from the entry recipe only. Empty when the key is absent.
-    pub writable_parents: Vec<String>,
     /// Declarative read-only probes (`probes`, v1.18.0 F3), from the entry
     /// recipe only. Empty when the key is absent.
     pub probes: Vec<crate::probes::ProbeDecl>,
@@ -223,6 +219,11 @@ pub fn document_from_value(root: Value, path: &Path, origin: &str) -> Result<Doc
     let map = root.as_map().ok_or_else(|| {
         SinterError::schema(format!("{}: recipe top level must be a map", origin))
     })?;
+    // v1.22.0 (safe-system-config-edit §5): the top-level list was replaced
+    // by a per-resource allowance; no compatibility shim is kept.
+    if let Some(v) = map.get("allow_writable_parents") {
+        return Err(writable_parents_migration(v, origin));
+    }
     only_fields(map, TOP_LEVEL_FIELDS, origin)?;
 
     let version = match map.get("version") {
@@ -335,10 +336,6 @@ pub fn document_from_value(root: Value, path: &Path, origin: &str) -> Result<Doc
         None => Vec::new(),
         Some(v) => parse_plugins(v, origin)?,
     };
-    let writable_parents = match map.get("allow_writable_parents") {
-        None => Vec::new(),
-        Some(v) => parse_writable_parents(v, origin)?,
-    };
     let probes = match map.get("probes") {
         None => Vec::new(),
         Some(v) => crate::probes::parse_decls(v, origin)?,
@@ -357,55 +354,34 @@ pub fn document_from_value(root: Value, path: &Path, origin: &str) -> Result<Doc
         targets,
         env,
         plugins,
-        writable_parents,
         probes,
     })
 }
 
-/// `allow_writable_parents: [<dir>, ...]` (DESIGN §63.2): a non-empty list of
-/// at most [`crate::ir::WRITABLE_PARENTS_MAX`] distinct directories, each a
-/// static, canonical absolute path other than `/` (no `.` or `..`, no repeated
-/// or trailing `/`, no control character, no `{{ }}` interpolation).
-fn parse_writable_parents(v: &Value, origin: &str) -> Result<Vec<String>> {
-    let bad =
-        |why: String| SinterError::schema(format!("{}: allow_writable_parents: {}", origin, why));
-    let list = v
+/// The load error of the top-level `allow_writable_parents` (removed in
+/// v1.22.0, safe-system-config-edit §5): it names the listed directories and
+/// the per-resource form that replaced it.
+fn writable_parents_migration(v: &Value, origin: &str) -> SinterError {
+    let listed: Vec<String> = v
         .as_list()
-        .ok_or_else(|| bad("must be a list of directory paths".to_string()))?;
-    if list.is_empty() {
-        return Err(bad("must list at least one directory".to_string()));
-    }
-    if list.len() > crate::ir::WRITABLE_PARENTS_MAX {
-        return Err(bad(format!(
-            "lists {} directories; at most {} are allowed",
-            list.len(),
-            crate::ir::WRITABLE_PARENTS_MAX
-        )));
-    }
-    let mut out: Vec<String> = Vec::new();
-    for item in list {
-        let Value::Str(s) = item else {
-            return Err(bad("entries must be strings".to_string()));
-        };
-        if s.contains("{{") || s.contains("}}") {
-            return Err(bad(format!(
-                "{:?} is not a static path (no interpolation is allowed here)",
-                s
-            )));
+        .map(|l| {
+            l.iter()
+                .filter_map(Value::as_str)
+                .map(crate::diff::sanitize_line)
+                .collect()
+        })
+        .unwrap_or_default();
+    SinterError::schema(format!(
+        "{}: allow_writable_parents was replaced in v1.22.0{}: declare accept_risk: \
+         [writable-parent] on each resource that publishes a whole file directly in such a \
+         directory and run with --accept-risk writable-parent",
+        origin,
+        if listed.is_empty() {
+            String::new()
+        } else {
+            format!(" (it lists {})", listed.join(", "))
         }
-        if s.chars().any(char::is_control) {
-            return Err(bad("a path has a control character".to_string()));
-        }
-        crate::paths::validate_path(s).map_err(|e| bad(e.message))?;
-        if s == "/" {
-            return Err(bad("the root directory cannot be listed".to_string()));
-        }
-        if out.contains(s) {
-            return Err(bad(format!("{} is listed more than once", s)));
-        }
-        out.push(s.clone());
-    }
-    Ok(out)
+    ))
 }
 
 /// `plugins: [{ id, version }, ...]`: a non-empty list of distinct plugin
@@ -762,6 +738,12 @@ fn parse_resource(item: &Value, origin: &str, idx: usize) -> Result<ResourceDecl
             )))
         }
     };
+    // v1.22.0 (DESIGN §1.6): a literal list of rule ids that apply to the
+    // type, checked here, before anything is evaluated.
+    let accept_risk = match map.get(crate::allowance::KEY) {
+        None => Default::default(),
+        Some(v) => crate::allowance::parse_declaration(v, &type_, &format!("{} ({})", ctx, id))?,
+    };
 
     Ok(ResourceDecl {
         id,
@@ -774,6 +756,7 @@ fn parse_resource(item: &Value, origin: &str, idx: usize) -> Result<ResourceDecl
         notify,
         sensitive,
         origin: origin.to_string(),
+        accept_risk,
     })
 }
 
@@ -802,6 +785,15 @@ fn parse_handler(item: &Value, origin: &str, idx: usize) -> Result<HandlerDecl> 
             )))
         }
     };
+    // v1.22.0 (DESIGN §1.6): an allowance belongs to the resource whose
+    // change needs it; a handler only runs what resources notified.
+    if map.contains_key(crate::allowance::KEY) {
+        return Err(SinterError::schema(format!(
+            "{}: accept_risk is not allowed on a handler: declare it on the resource whose \
+             change needs the allowance",
+            ctx
+        )));
+    }
     only_fields(map, HANDLER_FIELDS, &ctx)?;
     let id = match map.get("id") {
         Some(Value::Str(s)) => s.clone(),

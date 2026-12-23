@@ -1,0 +1,164 @@
+# Candidate Sinter recipe converted from an Ansible playbook by `sinter convert ansible`.
+# NOT APPLIED and nothing was contacted. Review it, run `sinter validate`, then
+# `sinter plan` against a test host, before any apply.
+# Source: 10-new-features.yml (sha256 6e7b25c03aac053f8c2aaf8d82890403c1218369164edd7a880835757325552a)
+# Report: 10-new-features.report.json
+# Result: INCOMPLETE: 17 converted, 0 partial, 24 unconverted of 41 items. This recipe does NOT do everything the playbook does.
+# Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
+# Play 1: The play uses become: run sinter plan, apply and audit with --sudo.
+version: 1
+resources:
+  # [1] 10-new-features.yml:9 task "Without weak dependencies" (ansible.builtin.dnf) CONVERTED
+  - id: "pkg-httpd"
+    type: package
+    with:
+      name: "httpd"
+      state: "present"
+      install_weak_deps: false
+  # [2] 10-new-features.yml:14 task "With weak dependencies (yum)" (yum) CONVERTED
+  - id: "pkg-tmux"
+    type: package
+    with:
+      name: "tmux"
+      state: "present"
+      install_weak_deps: true
+  - id: "pkg-vim-enhanced"
+    type: package
+    with:
+      name: "vim-enhanced"
+      state: "present"
+      install_weak_deps: true
+  # [3] 10-new-features.yml:18 task "Weak dependencies on removal" (dnf) CONVERTED
+  - id: "pkg-cockpit"
+    type: package
+    with:
+      name: "cockpit"
+      state: "absent"
+  # [4] 10-new-features.yml:23 task "Weak dependencies as text" (dnf) UNCONVERTED: unsupported_value (install_weak_deps)
+  # [5] 10-new-features.yml:27 task "Weak dependencies with a module stream" (dnf) UNCONVERTED: unsupported_argument (install_weak_deps with a module spec)
+  # [6] 10-new-features.yml:32 task "Without recommended packages" (ansible.builtin.apt) CONVERTED
+  - id: "pkg-nginx"
+    type: package
+    with:
+      name: "nginx"
+      state: "present"
+      install_recommends: false
+  # [7] 10-new-features.yml:37 task "Recommends on removal" (apt) CONVERTED
+  - id: "pkg-apache2"
+    type: package
+    with:
+      name: "apache2"
+      state: "absent"
+  # [8] 10-new-features.yml:42 task "Recommends on a dnf task" (dnf) UNCONVERTED: unsupported_argument (install_recommends)
+  # [9] 10-new-features.yml:46 task "Weak dependencies on an apt task" (apt) UNCONVERTED: unsupported_argument (install_weak_deps)
+  # [10] 10-new-features.yml:50 task "Weak dependencies through the package module" (package) UNCONVERTED: unsupported_argument (install_weak_deps)
+  # [11] 10-new-features.yml:55 task "Mask the debug shell" (ansible.builtin.systemd) CONVERTED
+  - id: "svc-debug-shell"
+    type: service
+    with:
+      name: "debug-shell"
+      masked: true
+  # [12] 10-new-features.yml:59 task "Stop, disable and mask cups" (systemd_service) CONVERTED
+  - id: "svc-cups-service"
+    type: service
+    with:
+      name: "cups.service"
+      state: "stopped"
+      enabled: false
+      masked: true
+  # [13] 10-new-features.yml:65 task "Unmask and start postfix" (systemd) CONVERTED
+  - id: "svc-postfix"
+    type: service
+    with:
+      name: "postfix"
+      state: "running"
+      enabled: true
+      masked: false
+  # [14] 10-new-features.yml:71 task "Mask and start" (systemd) UNCONVERTED: masked_conflict (masked: true with state: started; a masked unit cannot be started)
+  # [15] 10-new-features.yml:76 task "Mask and enable" (systemd) UNCONVERTED: masked_conflict (masked: true with enabled: true; a masked unit cannot be enabled)
+  # [16] 10-new-features.yml:81 task "Mask the SSH server" (systemd) UNCONVERTED: masked_ssh_unit (Sinter refuses to mask the SSH server unit: it would cut remote management at the next restart or boot)
+  # [17] 10-new-features.yml:85 task "Mask an SSH socket template" (systemd) UNCONVERTED: masked_ssh_unit (Sinter refuses to mask the SSH server unit: it would cut remote management at the next restart or boot)
+  # [18] 10-new-features.yml:89 task "Unmask the SSH server" (systemd) CONVERTED
+  - id: "svc-ssh-service"
+    type: service
+    with:
+      name: "ssh.service"
+      masked: false
+  # [19] 10-new-features.yml:93 task "Mask a unit with a bad name" (systemd) UNCONVERTED: masked_unit_name (masked needs a plain unit file name: [A-Za-z0-9:_.@-], not starting with . or -)
+  # [20] 10-new-features.yml:97 task "Masked through the service module" (service) UNCONVERTED: unsupported_argument (masked), nothing_to_declare
+  # [21] 10-new-features.yml:101 task "Mask as text" (systemd) UNCONVERTED: unsupported_value (masked)
+  # [22] 10-new-features.yml:105 task "Account with a comment" (user) CONVERTED
+  - id: "user-deploy"
+    type: user
+    with:
+      name: "deploy"
+      shell: "/bin/bash"
+      comment: "Deploy user,Ops,,"
+      create_home: false
+  # [23] 10-new-features.yml:111 task "Account with an empty comment" (user) CONVERTED
+  - id: "user-builder"
+    type: user
+    with:
+      name: "builder"
+      comment: ""
+      create_home: false
+  # [24] 10-new-features.yml:116 task "Comment with a colon" (user) UNCONVERTED: comment_not_representable (Sinter's comment is printable ASCII without ':' and at most 255 bytes)
+  # [25] 10-new-features.yml:121 task "Comment with non-ASCII text" (user) UNCONVERTED: comment_not_representable (Sinter's comment is printable ASCII without ':' and at most 255 bytes)
+  # [26] 10-new-features.yml:126 task "Comment that is too long" (user) UNCONVERTED: comment_not_representable (Sinter's comment is printable ASCII without ':' and at most 255 bytes)
+  # [27] 10-new-features.yml:131 task "Numeric comment" (user) UNCONVERTED: unsupported_value (comment)
+  # [28] 10-new-features.yml:136 task "Let httpd connect out" (ansible.posix.seboolean) CONVERTED
+  - id: "sebool-httpd-can-network-connect"
+    type: selinux_boolean
+    with:
+      name: "httpd_can_network_connect"
+      value: true
+      persist: true
+  # [29] 10-new-features.yml:141 task "Runtime only boolean" (seboolean) CONVERTED
+  - id: "sebool-httpd-use-nfs"
+    type: selinux_boolean
+    with:
+      name: "httpd_use_nfs"
+      value: false
+      persist: false
+  # [30] 10-new-features.yml:145 task "Boolean given as yes" (seboolean) CONVERTED
+  - id: "sebool-ftpd-full-access"
+    type: selinux_boolean
+    with:
+      name: "ftpd_full_access"
+      value: true
+      persist: false
+  # [31] 10-new-features.yml:150 task "Boolean without a state" (seboolean) UNCONVERTED: missing_argument (state)
+  # [32] 10-new-features.yml:154 task "Boolean with a bad name" (seboolean) UNCONVERTED: unsupported_value (name)
+  # [33] 10-new-features.yml:158 task "Boolean ignoring the SELinux state" (seboolean) UNCONVERTED: unsupported_value (ignore_selinux_state)
+  # [34] 10-new-features.yml:163 task "Keep the DNF cache" (community.general.ini_file) CONVERTED
+  - id: "ini-etc-dnf-dnf-conf"
+    type: ini_file
+    with:
+      path: "/etc/dnf/dnf.conf"
+      create: true
+      create_sections: true
+      settings:
+        - { section: "main", key: "keepcache", value: "1" }
+  # [35] 10-new-features.yml:169 task "Signature checking on" (ini_file) CONVERTED
+  - id: "ini-etc-yum-repos-d-signed-repo"
+    type: ini_file
+    with:
+      path: "/etc/yum.repos.d/signed.repo"
+      create: true
+      create_sections: true
+      settings:
+        - { section: "main", key: "gpgcheck", value: "True" }
+  # [36] 10-new-features.yml:175 task "Signature checking off" (community.general.ini_file) UNCONVERTED: package_trust_allowance_required (would switch package signature checking off. Sinter's plan refuses this change (rule package-trust) unless the administrator declares accept_risk: [package-trust] on the resource and runs plan and apply with --accept-risk package-trust; the converter never declares an allowance)
+  # [37] 10-new-features.yml:181 task "TLS verification off for a repository" (ini_file) UNCONVERTED: package_trust_allowance_required (would switch TLS certificate verification off. Sinter's plan refuses this change (rule package-trust) unless the administrator declares accept_risk: [package-trust] on the resource and runs plan and apply with --accept-risk package-trust; the converter never declares an allowance)
+  # [38] 10-new-features.yml:187 task "Remove repository signature checking" (ini_file) UNCONVERTED: package_trust_allowance_required (would be removed although it switches repository metadata signature checking on (the default may be off). Sinter's plan refuses this change (rule package-trust) unless the administrator declares accept_risk: [package-trust] on the resource and runs plan and apply with --accept-risk package-trust; the converter never declares an allowance)
+  # [39] 10-new-features.yml:193 task "Signature checking in a line" (lineinfile) UNCONVERTED: package_trust_allowance_required (would switch signature checking of local packages off. Sinter's plan refuses this change (rule package-trust) unless the administrator declares accept_risk: [package-trust] on the resource and runs plan and apply with --accept-risk package-trust; the converter never declares an allowance)
+  # [40] 10-new-features.yml:198 task "APT configuration through ini_file" (ini_file) UNCONVERTED: package_trust_allowance_required (cannot be read with certainty and names a package trust setting. Sinter's plan refuses this change (rule package-trust) unless the administrator declares accept_risk: [package-trust] on the resource and runs plan and apply with --accept-risk package-trust; the converter never declares an allowance)
+  # [41] 10-new-features.yml:204 task "An unrelated INI file" (ini_file) CONVERTED
+  - id: "ini-etc-app-settings-ini"
+    type: ini_file
+    with:
+      path: "/etc/app/settings.ini"
+      create: true
+      create_sections: true
+      settings:
+        - { section: "main", key: "gpgcheck", value: "0" }

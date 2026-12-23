@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::allowance::{AllowState, RiskRule};
 use crate::cryptopol::{Policy, PolicySpec, SERVICES_NOTE, TIMEOUT_SECS, TOOL};
 use crate::engine::{Engine, Mode};
 use crate::error::{Result, SinterError};
@@ -20,6 +21,40 @@ use crate::resources::{baseline_env, changed_result_sensitive, unchanged_result}
 use crate::result::{Change, Diff, DiffBody, Execution, ResourceResult, Verification};
 use crate::targetfs::ObjKind;
 use crate::value::Value;
+
+/// The rule this type's weakening checks belong to (v1.22.0, DESIGN §1.6).
+const RULE: RiskRule = RiskRule::CryptoPolicyWeaker;
+
+/// For a sensitive resource, an error names neither the policy nor what was
+/// read; a refusal of the rule still says how to allow it (`hint`, no
+/// value).
+fn hide_keep_hint(
+    sensitive: bool,
+    res: &FrozenResource,
+    hint: String,
+) -> impl Fn(SinterError) -> SinterError + '_ {
+    move |e: SinterError| {
+        if !sensitive {
+            return e;
+        }
+        let rule = e.message.contains(&format!("(rule {})", RULE));
+        let mut out = e;
+        out.message = if rule {
+            format!(
+                "{}: the crypto_policy change was refused by rule {} (details withheld for a \
+                 sensitive resource). {}",
+                res.id, RULE, hint
+            )
+        } else {
+            format!(
+                "{}: the crypto_policy could not be handled (details withheld for a sensitive \
+                 resource)",
+                res.id
+            )
+        };
+        out
+    }
+}
 
 /// The first non-empty line of the tool's standard error, printable ASCII
 /// and capped, for a failure reason.
@@ -43,11 +78,15 @@ fn stderr_excerpt(stderr: &[u8]) -> String {
 }
 
 impl Engine {
+    /// The evaluated spec. `waive`: the rule crypto-policy-weaker is waived
+    /// for the static checks (audit: the declaration alone, since audit
+    /// changes nothing; plan and apply: [`Engine::crypto_policy_spec`]).
     fn crypto_policy_evaluate(
         &mut self,
         res: &FrozenResource,
         item: Option<&EvalVal>,
         sensitive: bool,
+        waive: bool,
     ) -> Result<PolicySpec> {
         let vals = self.eval_with(res, item)?;
         let mut plain: BTreeMap<String, Value> = BTreeMap::new();
@@ -64,7 +103,75 @@ impl Engine {
                 }
             }
         }
-        PolicySpec::from_values(&plain, &res.id, sensitive)
+        PolicySpec::from_values_with(
+            &plain,
+            &res.id,
+            sensitive,
+            waive,
+            self.allowance_state(res, RULE),
+        )
+    }
+
+    /// Plan and apply (v1.22.0, DESIGN §1.6): the spec under the strict
+    /// rules; when they refuse what the allowance may waive and the
+    /// allowance is in effect for this resource, the spec with the rule
+    /// waived, and the use is recorded. Otherwise the strict refusal, ending
+    /// with how to allow it.
+    fn crypto_policy_spec(
+        &mut self,
+        res: &FrozenResource,
+        item: Option<&EvalVal>,
+        sensitive: bool,
+    ) -> Result<PolicySpec> {
+        match self.crypto_policy_evaluate(res, item, sensitive, false) {
+            Ok(spec) => Ok(spec),
+            Err(strict) => {
+                if self.allowance_state(res, RULE) != AllowState::Enabled {
+                    return Err(strict);
+                }
+                // FIPS and grammar errors stay refused with the allowance.
+                let spec = self.crypto_policy_evaluate(res, item, sensitive, true)?;
+                let reason = if sensitive {
+                    "crypto_policy sets a policy Sinter cannot show to be no weaker (details withheld \
+                     for a sensitive resource)"
+                        .to_string()
+                } else {
+                    format!(
+                        "crypto_policy sets {}, which Sinter cannot show to be no weaker",
+                        spec.policy.text()
+                    )
+                };
+                self.use_allowance(res, RULE, &reason);
+                Ok(spec)
+            }
+        }
+    }
+
+    /// A change refusal of the rule crypto-policy-weaker (`why`): waived when
+    /// the allowance is in effect for this resource (and recorded), else the
+    /// refusal with how to allow it.
+    fn crypto_policy_waive(
+        &mut self,
+        res: &FrozenResource,
+        why: &str,
+        sensitive: bool,
+    ) -> Result<()> {
+        let reason = if sensitive {
+            "crypto_policy changes the policy in a way Sinter cannot show to be no weaker (details \
+             withheld for a sensitive resource)"
+                .to_string()
+        } else {
+            format!("crypto_policy: {}", why)
+        };
+        if self.use_allowance(res, RULE, &reason) {
+            return Ok(());
+        }
+        Err(SinterError::apply(format!(
+            "{}: {}. {}",
+            res.id,
+            why,
+            self.allowance_hint(res, RULE)
+        )))
     }
 
     /// The system-wide policy the host reports. Read-only. A missing tool is
@@ -177,23 +284,30 @@ impl Engine {
     /// A base policy or hardening module Sinter ranks by its name must not
     /// be defined again in the local tree: whatever is at that path (a
     /// file, a symlink, anything) makes the name unreliable, and the change
-    /// is refused unless `allow_weaker: true` is set. Read-only.
+    /// is refused unless the allowance crypto-policy-weaker is in effect.
+    /// Read-only.
     fn crypto_policy_local_redefinitions(
         &mut self,
         res: &FrozenResource,
         spec: &PolicySpec,
         current: &Policy,
+        sensitive: bool,
     ) -> Result<()> {
-        for (what, path) in spec.local_redefinitions(current) {
+        let strict = PolicySpec {
+            allow_weaker: false,
+            ..spec.clone()
+        };
+        for (what, path) in strict.local_redefinitions(current) {
             // Plan: a file resource planned earlier in this run that writes
             // exactly this path defines it as surely as a file that exists.
             let planned =
                 self.opts.mode == Mode::Plan && self.planned.paths.iter().any(|(p, _)| *p == path);
             if planned || self.observe_stat(res, &path)?.kind != ObjKind::Absent {
-                return Err(SinterError::apply(format!(
-                    "{}: the {} is also defined locally ({}); Sinter knows only the vendor's definition of that name and cannot tell whether the change weakens the policy, so it must be explicit (allow_weaker: true)",
-                    res.id, what, path
-                )));
+                let why = format!(
+                    "the {} is also defined locally ({}); Sinter knows only the vendor's definition of that name and cannot tell whether the change weakens the policy (rule crypto-policy-weaker)",
+                    what, path
+                );
+                return self.crypto_policy_waive(res, &why, sensitive);
             }
         }
         Ok(())
@@ -207,7 +321,8 @@ impl Engine {
         item: Option<&EvalVal>,
         sensitive: bool,
     ) -> Result<Vec<(String, String, String)>> {
-        let spec = self.crypto_policy_evaluate(res, item, sensitive)?;
+        let declared = res.accept_risk.contains(&RULE);
+        let spec = self.crypto_policy_evaluate(res, item, sensitive, declared)?;
         let current = self.crypto_policy_observe(res, true)?;
         Ok(if current == spec.policy {
             Vec::new()
@@ -222,7 +337,7 @@ impl Engine {
         item: Option<&EvalVal>,
     ) -> Result<ResourceResult> {
         let sensitive = res.sensitive || res.derived_sensitive;
-        let spec = self.crypto_policy_evaluate(res, item, sensitive)?;
+        let spec = self.crypto_policy_spec(res, item, sensitive)?;
         // A sensitive resource names neither the policy nor what was read.
         let hide = |e: SinterError| -> SinterError {
             if sensitive {
@@ -248,11 +363,33 @@ impl Engine {
         if current == spec.policy {
             return Ok(unchanged_result(res, "crypto policy already applied"));
         }
-        if let Some(why) = spec.change_refusal(&current) {
+        // FIPS on the host is refused whatever the allowance says (with the
+        // rule waived, only that refusal is left).
+        let waived = PolicySpec {
+            allow_weaker: true,
+            ..spec.clone()
+        };
+        if let Some(why) = waived.change_refusal(&current) {
             return Err(hide(SinterError::apply(format!("{}: {}", res.id, why))));
         }
-        self.crypto_policy_local_redefinitions(res, &spec, &current)
-            .map_err(hide)?;
+        let strict = PolicySpec {
+            allow_weaker: false,
+            ..spec.clone()
+        };
+        if let Some(why) = strict.change_refusal(&current) {
+            self.crypto_policy_waive(res, &why, sensitive)
+                .map_err(hide_keep_hint(
+                    sensitive,
+                    res,
+                    self.allowance_hint(res, RULE),
+                ))?;
+        }
+        self.crypto_policy_local_redefinitions(res, &spec, &current, sensitive)
+            .map_err(hide_keep_hint(
+                sensitive,
+                res,
+                self.allowance_hint(res, RULE),
+            ))?;
         let definition_notes = self.crypto_policy_definitions(res, &spec).map_err(hide)?;
         let diff = Diff {
             body: if sensitive {

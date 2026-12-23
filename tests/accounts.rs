@@ -347,7 +347,7 @@ fn load_err(label: &str, body: &str) -> String {
 fn account_names_are_validated() {
     for (i, bad) in [
         "9x", "-x", "a:b", "a,b", "a b", "root;id", "$(id)", "a/b", "1000", "", "9App", "-App",
-        "App.x", "App$",
+        "App$", ".", "..", ".x", "./x", "../x",
     ]
     .iter()
     .enumerate()
@@ -391,7 +391,8 @@ fn unsupported_fields_are_rejected() {
         "remove_home",
         "force",
         "non_unique",
-        "comment",
+        // `comment` (GECOS) is supported since v1.22.0 P2A-04
+        // (tests/user_comment_lock.rs); the field is valid, not unknown.
         "append",
     ] {
         let m = load_err(
@@ -454,6 +455,20 @@ fn user_minimal_create_is_explicit_about_the_home_directory() {
     let u = find(&rep, "u");
     assert_eq!(u.change, Change::Changed);
     assert_eq!(u.verification, Verification::Verified);
+}
+
+/// v1.22.0 (safe-system-config-edit §2, GS-33): a `.` inside a name is
+/// accepted for users and groups; whether the target's tools accept it is
+/// checked on real hosts (VM stage), not here.
+#[test]
+fn a_dot_inside_an_account_name_is_accepted() {
+    let r = recipe("u-dot", &user("u", "first.last", "", ""));
+    let rep = apply(&r, fake());
+    assert_eq!(account_cmds(&rep), ["/usr/sbin/useradd -M first.last"]);
+    assert_eq!(find(&rep, "u").change, Change::Changed);
+    let r = recipe("g-dot", &group("g", "team.ops", ""));
+    let rep = apply(&r, fake());
+    assert_eq!(account_cmds(&rep), ["/usr/sbin/groupadd team.ops"]);
 }
 
 #[test]

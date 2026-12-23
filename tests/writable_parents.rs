@@ -1,5 +1,7 @@
-//! DESIGN §63: `allow_writable_parents` and the read-only audit of a path whose
-//! direct parent other accounts can write to.
+//! DESIGN §63: the allowance `writable-parent` (v1.22.0: `accept_risk:
+//! [writable-parent]` on the resource and `--accept-risk writable-parent` on
+//! the run; it replaced the top-level `allow_writable_parents`) and the
+//! read-only audit of a path whose direct parent other accounts can write to.
 //!
 //! The scripted target is a modeled filesystem that answers by exact path, and
 //! `with_fs_event` lets another account act between two commands. What these
@@ -10,6 +12,7 @@
 //! ctime updates of rename(2) on each file system) is not claimed here.
 #![cfg(unix)]
 
+use sinter::allowance::RiskRule;
 use sinter::audit::{run_audit, AuditReport, AuditResourceStatus};
 use sinter::engine::{AggregateStatus, Engine, Mode, RunOptions, RunReport, TargetSpec};
 use sinter::error::SinterError;
@@ -22,12 +25,13 @@ use std::path::{Path, PathBuf};
 
 const ALICE: u32 = 1001;
 const SECRET: &str = "SYNTHETIC-ROOT-ONLY-CANARY\n";
-/// The listed directory: root's, mode 0777, no sticky bit.
+/// The directory resources publish in with the allowance: root's, mode
+/// 0777, no sticky bit.
 const D: &str = "/opt/app";
-/// A directory like `D` that no recipe lists.
+/// A directory like `D` where no resource has the allowance.
 const U: &str = "/opt/app2";
 const NOTE: &str =
-    "parent /opt/app is writable by other accounts; allowed by allow_writable_parents";
+    "parent /opt/app is writable by other accounts; allowed by accept_risk writable-parent";
 
 // ---------------------------------------------------------------------------
 // harness
@@ -96,19 +100,57 @@ fn write(dir: &tempfile::TempDir, name: &str, body: &str) -> PathBuf {
     p
 }
 
-/// A recipe listing `allow` (no field when empty) with `resources` (YAML list
-/// items, already indented).
+/// The types the allowance writable-parent applies to.
+const WP_TYPES: &[&str] = &[
+    "file",
+    "template",
+    "file_merge",
+    "ini_file",
+    "directory",
+    "link",
+];
+
+/// `resources` (YAML list items, already indented) with `accept_risk:
+/// [writable-parent]` added to every resource of a type it applies to whose
+/// `path` lies below one of `allow` (the directories the v1.21 tests listed
+/// in `allow_writable_parents`; the allowance is per resource since
+/// v1.22.0).
+fn declare(allow: &[&str], resources: &str) -> String {
+    let mut out = String::new();
+    for item in resources.split_inclusive("\n  - id:") {
+        let path = item
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("path: "))
+            .unwrap_or("");
+        let below = allow.iter().any(|d| path.starts_with(&format!("{d}/")));
+        let mut lines: Vec<String> = item.split_inclusive('\n').map(str::to_string).collect();
+        if below {
+            if let Some(i) = lines.iter().position(|l| {
+                l.starts_with("    type: ")
+                    && WP_TYPES.contains(&l.trim_start_matches("    type: ").trim())
+            }) {
+                lines.insert(i + 1, "    accept_risk: [writable-parent]\n".to_string());
+            }
+        }
+        out.push_str(&lines.concat());
+    }
+    out
+}
+
+/// A recipe with `resources`, the ones below `allow` declaring the
+/// allowance (see [`declare`]).
 fn recipe(dir: &tempfile::TempDir, allow: &[&str], resources: &str) -> PathBuf {
-    let field = if allow.is_empty() {
-        String::new()
-    } else {
-        format!("allow_writable_parents: [{}]\n", allow.join(", "))
-    };
     write(
         dir,
         "r.yaml",
-        &format!("version: 1\n{field}resources:\n{resources}"),
+        &format!("version: 1\nresources:\n{}", declare(allow, resources)),
     )
+}
+
+/// The run flag of every engine of these tests: the allowance takes effect
+/// only for the resources that declare it.
+fn flags() -> std::collections::BTreeSet<RiskRule> {
+    std::collections::BTreeSet::from([RiskRule::WritableParent])
 }
 
 fn file_res(path: &str, extra: &str) -> String {
@@ -130,6 +172,7 @@ fn engine(p: &Path, mode: Mode, sudo: bool, t: FakeTarget) -> Engine {
         },
     )
     .unwrap()
+    .with_accept_risk(flags())
 }
 
 fn run(p: &Path, mode: Mode, t: FakeTarget) -> RunReport {
@@ -529,7 +572,7 @@ fn a_listed_directory_that_is_not_the_direct_parent_is_refused() {
             e.contains("parent path /opt/w grants group or other write access"),
             "{e}"
         );
-        assert!(e.contains("allow_writable_parents lists /opt/w"), "{e}");
+        assert!(e.contains("the exception does not apply to /opt/w"), "{e}");
         assert!(e.contains("not the direct parent"), "{e}");
         let applied = run(&p, Mode::Apply, target(sequential));
         assert!(apply_failure(&applied, "f").contains("not the direct parent"));
@@ -558,7 +601,10 @@ fn a_listed_directory_that_is_a_symlink_is_refused() {
     for sequential in [false, true] {
         let e = plan_err(&p, target(sequential)).message;
         assert!(e.contains("parent path /opt/lnk is a symlink"), "{e}");
-        assert!(e.contains("allow_writable_parents lists it"), "{e}");
+        assert!(
+            e.contains("accept_risk writable-parent is in effect"),
+            "{e}"
+        );
     }
     let applied = run(&p, Mode::Apply, base());
     assert!(apply_failure(&applied, "f").contains("symlink"));
@@ -576,7 +622,7 @@ fn a_listed_directory_owned_by_another_account_is_refused() {
     for sequential in [false, true] {
         let e = plan_err(&p, target(sequential)).message;
         assert!(
-            e.contains("allow_writable_parents lists /opt/alicedir"),
+            e.contains("the exception does not apply to /opt/alicedir"),
             "{e}"
         );
         assert!(e.contains("owned by uid 1001"), "{e}");
@@ -596,7 +642,7 @@ fn a_listed_directory_inside_another_accounts_tree_is_refused() {
     );
     let e = plan_err(&p, base()).message;
     assert!(
-        e.contains("allow_writable_parents lists /home/alice/rootpub"),
+        e.contains("the exception does not apply to /home/alice/rootpub"),
         "{e}"
     );
     assert!(e.contains("inside another account's directory"), "{e}");
@@ -610,7 +656,10 @@ fn an_unprivileged_run_is_refused_with_the_root_condition() {
     let dir = tempfile::tempdir().unwrap();
     let p = recipe(&dir, &[D], &file_res("/opt/app/x.conf", ""));
     let e = plan_err(&p, base_user()).message;
-    assert!(e.contains("allow_writable_parents lists /opt/app"), "{e}");
+    assert!(
+        e.contains("the exception does not apply to /opt/app"),
+        "{e}"
+    );
     assert!(e.contains("not as root"), "{e}");
     let applied = run(&p, Mode::Apply, base_user());
     assert!(apply_failure(&applied, "f").contains("not as root"));
@@ -769,7 +818,7 @@ fn a_backup_of_a_path_in_a_listed_directory_is_refused() {
     let p = write(
         &dir,
         "r.yaml",
-        "version: 1\nallow_writable_parents: [/opt/app]\nbackup:\n  paths:\n    - /opt/app/x.conf\nresources:\n  - id: f\n    type: file\n    with:\n      path: /opt/app/x.conf\n      content: \"new\\n\"\n",
+        "version: 1\nbackup:\n  paths:\n    - /opt/app/x.conf\nresources:\n  - id: f\n    type: file\n    accept_risk: [writable-parent]\n    with:\n      path: /opt/app/x.conf\n      content: \"new\\n\"\n",
     );
     let t = with_file(base(), "/opt/app/x.conf", b"old\n", 0o644, 0);
     let e = engine(&p, Mode::Apply, false, t).run();
@@ -781,7 +830,11 @@ fn a_backup_of_a_path_in_a_listed_directory_is_refused() {
             r.resources.iter().map(|x| &x.reason).collect::<Vec<_>>()
         ),
     };
-    assert!(msg.contains("a backup is not supported there"), "{msg}");
+    // v1.22.0: the allowance is per resource; a backup belongs to no
+    // resource, so its walk never has the exception and refuses as any path
+    // below a directory others can write to.
+    assert!(msg.contains("backup failed"), "{msg}");
+    assert!(msg.contains("grants group or other write access"), "{msg}");
 }
 
 // ---------------------------------------------------------------------------
@@ -868,11 +921,11 @@ fn a_symlink_swapped_in_before_the_read_is_never_followed() {
 }
 
 // ---------------------------------------------------------------------------
-// the field itself
+// the allowance itself (v1.22.0) and the removed field
 // ---------------------------------------------------------------------------
 
 #[test]
-fn loading_the_field_warns_once_per_directory_in_yaml_and_toml() {
+fn the_removed_field_is_a_load_error_naming_the_paths_and_the_new_form() {
     let dir = tempfile::tempdir().unwrap();
     let y = write(
         &dir,
@@ -885,60 +938,34 @@ fn loading_the_field_warns_once_per_directory_in_yaml_and_toml() {
         "version = 1\nallow_writable_parents = [\"/opt/app\", \"/srv/drop\"]\nresources = []\n",
     );
     for p in [y, t] {
-        let m = load_model(&p).unwrap();
-        assert_eq!(m.writable_parents, vec!["/opt/app", "/srv/drop"]);
-        for d in ["/opt/app", "/srv/drop"] {
-            assert_eq!(
-                m.warnings
-                    .iter()
-                    .filter(|w| w.contains(&format!("allow_writable_parents lists {d}:")))
-                    .count(),
-                1,
-                "{:?}",
-                m.warnings
-            );
+        let e = load_model(&p).expect_err("the removed field was accepted");
+        assert_eq!(e.kind, sinter::error::ErrorKind::Schema);
+        for want in [
+            "allow_writable_parents was replaced in v1.22.0",
+            "/opt/app, /srv/drop",
+            "accept_risk: [writable-parent]",
+            "--accept-risk writable-parent",
+        ] {
+            assert!(e.message.contains(want), "{want}: {}", e.message);
         }
     }
-}
-
-#[test]
-fn invalid_forms_of_the_field_are_refused_at_load() {
-    let many: Vec<String> = (0..33).map(|i| format!("/opt/d{i}")).collect();
-    let many = format!("[{}]", many.join(", "));
-    for (value, want) in [
-        ("/opt/app", "must be a list"),
-        ("[]", "at least one"),
-        ("[opt/app]", "absolute"),
-        ("[/]", "root directory"),
-        ("[/opt/app/]", "trailing slash"),
-        ("[/opt//app]", "repeated separators"),
-        ("[/opt/./app]", ". or .."),
-        ("[/opt/../app]", ". or .."),
-        ("[/opt/app, /opt/app]", "more than once"),
-        ("[1]", "strings"),
-        ("[\"/opt/{{ vars.x }}\"]", "not a static path"),
-        (many.as_str(), "at most 32"),
-    ] {
+    // Every other form of the old field is the same migration error, also
+    // in an included file.
+    for value in ["/opt/app", "[]", "[1]", "[\"/opt/{{ vars.x }}\"]"] {
         let dir = tempfile::tempdir().unwrap();
         let p = write(
             &dir,
             "r.yaml",
             &format!("version: 1\nvars:\n  x: {{ value: app }}\nallow_writable_parents: {value}\nresources: []\n"),
         );
-        let e = load_model(&p)
-            .err()
-            .unwrap_or_else(|| panic!("{value} accepted"));
+        let e = load_model(&p).expect_err(value);
         assert!(
-            e.message.contains("allow_writable_parents"),
+            e.message
+                .contains("allow_writable_parents was replaced in v1.22.0"),
             "{value}: {}",
             e.message
         );
-        assert!(e.message.contains(want), "{value}: {}", e.message);
     }
-}
-
-#[test]
-fn the_field_is_refused_in_an_included_file() {
     let dir = tempfile::tempdir().unwrap();
     write(
         &dir,
@@ -953,19 +980,132 @@ fn the_field_is_refused_in_an_included_file() {
     let e = load_model(&p).expect_err("included field accepted");
     assert!(
         e.message
-            .contains("allow_writable_parents may only be declared in the top-level recipe"),
+            .contains("allow_writable_parents was replaced in v1.22.0"),
         "{}",
         e.message
     );
 }
 
 #[test]
-fn a_bundle_recipe_never_gets_another_recipes_list() {
+fn loading_a_declaration_warns_once_per_resource() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = write(
+        &dir,
+        "r.yaml",
+        "version: 1\nresources:\n  - id: f\n    type: file\n    accept_risk: [writable-parent]\n    loop: [a, b]\n    with:\n      path: \"/opt/app/{{ item }}.conf\"\n      content: x\n  - id: g\n    type: file\n    with:\n      path: /opt/safe/g\n      content: x\n",
+    );
+    let m = load_model(&p).unwrap();
+    let w: Vec<&String> = m
+        .warnings
+        .iter()
+        .filter(|w| w.contains("declares accept_risk writable-parent"))
+        .collect();
+    assert_eq!(w.len(), 1, "{:?}", m.warnings);
+    assert!(w[0].starts_with("f declares"), "{w:?}");
+    // The declaration is copied to every loop item.
+    for r in m.resources.iter().filter(|r| r.id.starts_with("f[")) {
+        assert!(
+            r.accept_risk.contains(&RiskRule::WritableParent),
+            "{}",
+            r.id
+        );
+    }
+    assert!(m
+        .resources
+        .iter()
+        .find(|r| r.id == "g")
+        .unwrap()
+        .accept_risk
+        .is_empty());
+}
+
+#[test]
+fn the_allowance_needs_both_halves() {
+    let dir = tempfile::tempdir().unwrap();
+    let declared = recipe(&dir, &[D], &file_res("/opt/app/x.conf", ""));
+    let dir2 = tempfile::tempdir().unwrap();
+    let undeclared = recipe(&dir2, &[], &file_res("/opt/app/x.conf", ""));
+    let no_flag = |p: &Path, mode: Mode| {
+        Engine::new(
+            load_model(p).unwrap(),
+            RunOptions {
+                mode,
+                sudo: false,
+                target: TargetSpec { ssh: None },
+                verbose: true,
+                fault: None,
+                fake_target: Some(base()),
+            },
+        )
+        .unwrap()
+        .run()
+    };
+    // Declared, no flag: refused in plan and apply, naming the missing flag;
+    // the run notes it.
+    let e = no_flag(&declared, Mode::Plan)
+        .err()
+        .expect("plan must fail");
+    assert!(
+        e.message.contains("grants group or other write access"),
+        "{}",
+        e.message
+    );
+    assert!(
+        e.message
+            .contains("this run does not enable it: run with --accept-risk writable-parent"),
+        "{}",
+        e.message
+    );
+    let r = no_flag(&declared, Mode::Apply).unwrap();
+    let why = apply_failure(&r, "f");
+    assert!(
+        why.contains("this run does not enable it: run with --accept-risk writable-parent"),
+        "{why}"
+    );
+    assert!(r
+        .allowance_notes
+        .iter()
+        .any(|n| n.contains("writable-parent is declared but not enabled for this run")));
+    assert!(r.allowances.is_empty());
+    assert!(mutations(&r.commands).is_empty());
+    assert!(bytes(fs_of(&r), "/opt/app/x.conf").is_none());
+    // Flag, no declaration: refused, naming the missing declaration.
+    let e = plan_err(&undeclared, base());
+    assert!(
+        e.message
+            .contains("this resource does not declare it: declare accept_risk: [writable-parent]"),
+        "{}",
+        e.message
+    );
+    let r = run(&undeclared, Mode::Apply, base());
+    apply_failure(&r, "f");
+    assert!(r.allowance_notes.iter().any(
+        |n| n.contains("--accept-risk writable-parent is enabled but no resource declares it")
+    ));
+    // Both: applied, listed once in the run report (text and JSON).
+    let r = run(&declared, Mode::Apply, base());
+    assert_eq!(r.status, AggregateStatus::Success, "{:?}", r.resources);
+    assert_eq!(r.allowances.len(), 1, "{:?}", r.allowances);
+    assert_eq!(r.allowances[0].rule, RiskRule::WritableParent);
+    assert_eq!(r.allowances[0].resource, "f");
+    assert!(r.allowance_notes.is_empty(), "{:?}", r.allowance_notes);
+    let text = shown_apply(&r);
+    assert!(
+        text.contains("allowance writable-parent on f (host "),
+        "{text}"
+    );
+    let json = sinter::output::run_report_json(&r, "apply");
+    assert_eq!(json["allowances"][0]["rule"], "writable-parent");
+    assert_eq!(json["allowances"][0]["resource"], "f");
+}
+
+#[test]
+fn a_bundle_recipe_never_gets_another_recipes_allowance() {
     let dir = tempfile::tempdir().unwrap();
     write(
         &dir,
         "a.yaml",
-        "version: 1\nallow_writable_parents: [/opt/app]\nresources:\n  - id: a\n    type: file\n    with:\n      path: /opt/app/a.conf\n      content: \"a\\n\"\n",
+        "version: 1\nresources:\n  - id: a\n    type: file\n    accept_risk: [writable-parent]\n    with:\n      path: /opt/app/a.conf\n      content: \"a\\n\"\n",
     );
     write(
         &dir,
@@ -980,8 +1120,6 @@ fn a_bundle_recipe_never_gets_another_recipes_list() {
     let sinter::bundle::Source::Bundle(b) = sinter::bundle::load_source(&bundle).unwrap() else {
         panic!("not a bundle");
     };
-    assert_eq!(b.recipes[0].model.writable_parents, vec![D]);
-    assert!(b.recipes[1].model.writable_parents.is_empty());
     let mut fs = None;
     for unit in &b.recipes {
         let mut t = base();
@@ -1000,6 +1138,7 @@ fn a_bundle_recipe_never_gets_another_recipes_list() {
             },
         )
         .unwrap()
+        .with_accept_risk(flags())
         .run()
         .unwrap();
         fs = r.fake_fs.clone();
@@ -1026,7 +1165,7 @@ fn a_bundle_recipe_never_gets_another_recipes_list() {
 // audit (§63.3)
 // ---------------------------------------------------------------------------
 
-const UNOTE: &str = "parent /opt/app2 is writable by other accounts: observed without following links; Sinter refuses to change this path unless allow_writable_parents lists /opt/app2";
+const UNOTE: &str = "parent /opt/app2 is writable by other accounts: observed without following links; Sinter refuses to change this path unless the resource declares accept_risk: [writable-parent] and the run enables it with --accept-risk writable-parent";
 
 fn audit_file(allow: &[&str], path: &str, extra: &str, t: FakeTarget) -> AuditReport {
     let dir = tempfile::tempdir().unwrap();
@@ -1088,7 +1227,7 @@ fn audit_of_an_unlisted_writable_parent_is_compliant_or_drift_with_the_note() {
         a.reason
             .as_deref()
             .unwrap_or("")
-            .contains("allowed by allow_writable_parents for publishing"),
+            .contains("the resource declares accept_risk writable-parent, so plan and apply publish there when run with --accept-risk writable-parent"),
         "{a:?}"
     );
 }

@@ -402,14 +402,30 @@ fn r2_02_indeterminate_mutation_forbids_further_target_commands() {
     );
     // ...and no post-mutation re-observation — the single `rpm -q` record
     // is the pre-mutation observation (payload `-qp` verification queries
-    // are a separate step, before the mutation).
+    // are a separate step, before the mutation; the v1.22.0 Phase 2-D
+    // side-effect inventory `rpm -qa` is read once, before the mutation).
     assert_eq!(
         commands_with(&r, "/usr/bin/rpm")
             .into_iter()
-            .filter(|c| !c.args.iter().any(|a| a == "-qp"))
+            .filter(|c| !c.args.iter().any(|a| a == "-qp" || a == "-qa"))
             .count(),
         1,
         "re-observation must not be dispatched after an indeterminate mutation"
+    );
+    assert_eq!(
+        commands_with(&r, "/usr/bin/rpm")
+            .into_iter()
+            .filter(|c| c.args.iter().any(|a| a == "-qa"))
+            .count(),
+        1,
+        "the side-effect inventory must not be read again after an indeterminate mutation"
+    );
+    let last = r.commands.last().unwrap();
+    assert!(
+        last.program == "/usr/bin/dnf" && last.args.iter().any(|a| a == "-y"),
+        "a command followed the indeterminate mutation: {} {:?}",
+        last.program,
+        last.args
     );
 }
 
@@ -428,11 +444,19 @@ fn r2_02_completed_mutation_cleans_up_and_reobserves() {
     assert_eq!(dnf_mutations(&r), 1);
     assert_snapshot_cleaned(&r);
     // Two `rpm -q` observations (pre/post mutation); the `-qp` payload
-    // verification is a separate step.
+    // verification and the v1.22.0 Phase 2-D side-effect inventory reads
+    // (`rpm -qa`, one before and one after) are separate steps.
     assert_eq!(
         commands_with(&r, "/usr/bin/rpm")
             .into_iter()
-            .filter(|c| !c.args.iter().any(|a| a == "-qp"))
+            .filter(|c| !c.args.iter().any(|a| a == "-qp" || a == "-qa"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        commands_with(&r, "/usr/bin/rpm")
+            .into_iter()
+            .filter(|c| c.args.iter().any(|a| a == "-qa"))
             .count(),
         2
     );

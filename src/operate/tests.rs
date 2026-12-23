@@ -1509,6 +1509,32 @@ fn plugin_recipes_are_refused() {
     assert!(m.contains("plugins") || m.contains("Plugin"), "{}", m);
 }
 
+/// An external API plugin (plugin format 2): refused when the change is
+/// requested, and by the loader the approver and the runner use, before the
+/// recipe is loaded and before any host is looked at.
+#[test]
+fn external_api_plugin_recipes_are_refused() {
+    let recipe = "version: 1\nplugins:\n  - { id: example_api, version: 0.1.0 }\nresources:\n  - id: m\n    type: example_api.project_mode\n    with: { project: p, mode: strict }\n";
+    let want = "may not use \"plugins:\"";
+    let m = request_err(recipe, "");
+    assert!(m.contains(want), "{}", m);
+    let load = |text: &str| {
+        super::plan::load_for_hosts(
+            "a.yaml",
+            text,
+            &super::plan::TunnelVars::default(),
+            &["web01".to_string()].into(),
+            &["web01".to_string()],
+        )
+        .map(|m| m.len())
+        .map_err(|e| e.message)
+    };
+    let m = load(recipe).unwrap_err();
+    assert!(m.contains(want), "{}", m);
+    let plain = "version: 1\nresources:\n  - id: f\n    type: file\n    with: { path: /etc/app/f, content: x }\n";
+    assert_eq!(load(plain), Ok(1), "control");
+}
+
 #[test]
 fn denied_and_unlisted_paths_are_refused() {
     let m = request_err(
@@ -3852,6 +3878,45 @@ fn t1_syntax_2_template_is_refused_through_the_tunnel() {
         "{:?}",
         r
     );
+}
+
+/// v1.22.0 (DESIGN §1.5, §1.6): `accept_risk` is refused through the tunnel
+/// by key, before load (the MCP manifest boundary the request passes) and
+/// again by the policy on a model loaded from the CLI (defence in depth),
+/// for every rule.
+#[test]
+fn accept_risk_is_refused_through_the_tunnel() {
+    for (rule, ty, with) in [
+        (
+            "writable-parent",
+            "file",
+            "      path: /etc/app/a.conf\n      content: x\n",
+        ),
+        (
+            "package-trust",
+            "file",
+            "      path: /etc/app/b.conf\n      content: x\n",
+        ),
+    ] {
+        let recipe = format!(
+            "version: 1\nresources:\n  - id: a\n    type: {ty}\n    accept_risk: [{rule}]\n    with:\n{with}"
+        );
+        let m = request_err(&recipe, "");
+        assert!(m.contains("accept_risk"), "{rule}: {}", m);
+        let e = env();
+        let dir = e.base.join(format!("cli-accept-{rule}"));
+        std::fs::create_dir(&dir).unwrap();
+        let model = cli_model(&dir, "t.yaml", &recipe);
+        let ctx = e.approver(super::now());
+        let tp = ctx.policy.policy.target("web01").unwrap();
+        let r = super::policy::refusals(&model, "web01", tp);
+        assert!(
+            r.iter()
+                .any(|x| x.starts_with("a: accept_risk is not accepted through the tunnel")),
+            "{rule}: {:?}",
+            r
+        );
+    }
 }
 
 /// No policy setting re-enables `validate` through the tunnel: a target that
@@ -7916,6 +7981,240 @@ fn c1_operate_discover_and_tools_list_are_stale_and_private() {
 }
 
 // ---------------------------------------------------------------------------
+// v1.22.0 track g: small safety fixes (V1171-L3 / §47 HANDLER-UNIT-ALLOW,
+// §59.2 command class, V117-L13 host lock spelling)
+// ---------------------------------------------------------------------------
+
+/// The policy of `web01` with `extra` appended to its table (for example
+/// `services = [...]`).
+fn g_target_policy(extra: &str) -> super::policy::TargetPolicy {
+    let d = tempfile::tempdir().unwrap();
+    let text = policy_text(d.path(), true, extra);
+    Policy::parse(text.as_bytes())
+        .unwrap()
+        .policy
+        .target("web01")
+        .unwrap()
+        .clone()
+}
+
+/// A recipe with one allowed `file` that notifies a `service` handler of
+/// unit `unit`.
+fn g_handler_recipe(unit: &str) -> String {
+    format!(
+        "version: 1\nresources:\n  - id: app-conf\n    type: file\n    with:\n      path: /etc/app/app.conf\n      content: \"x=1\\n\"\n    notify: [h]\nhandlers:\n  - id: h\n    service: {}\n    action: restart\n",
+        unit
+    )
+}
+
+/// HANDLER-UNIT-ALLOW (V1171-L3): a `service` handler whose unit is not in
+/// the target's `services` allow-list is refused through the tunnel, like a
+/// `service` resource of that unit. Before v1.22.0 only command, plugin and
+/// sensitive handlers were refused, so a recipe could restart any unit.
+#[test]
+fn g1_service_handler_unit_outside_the_allow_list_is_refused() {
+    let m = super::plan::load_for_host("a.yaml", &g_handler_recipe("sshd"), None, "web01").unwrap();
+    // No services allowed at all.
+    let r = super::policy::refusals(&m, "web01", &g_target_policy(""));
+    assert!(
+        r.iter()
+            .any(|x| x == "handler h: service sshd is not in the allow-list of target web01"),
+        "{:?}",
+        r
+    );
+    // Another unit allowed: still refused.
+    let r = super::policy::refusals(
+        &m,
+        "web01",
+        &g_target_policy("services = [\"app.service\", \"app\"]\n"),
+    );
+    assert!(
+        r.iter().any(|x| x.contains("handler h: service sshd")),
+        "{:?}",
+        r
+    );
+}
+
+/// The same handler with its unit in the allow-list is accepted (the
+/// existing handler rules still apply: nothing else is refused here).
+#[test]
+fn g1_service_handler_unit_in_the_allow_list_is_accepted() {
+    let m = super::plan::load_for_host("a.yaml", &g_handler_recipe("app"), None, "web01").unwrap();
+    let r = super::policy::refusals(&m, "web01", &g_target_policy("services = [\"app\"]\n"));
+    assert!(r.is_empty(), "{:?}", r);
+    // Exact match only: `app.service` does not allow `app`, and a prefix
+    // or a different case is not a match.
+    for allowed in ["app.service", "ap", "App", "app*"] {
+        let r = super::policy::refusals(
+            &m,
+            "web01",
+            &g_target_policy(&format!("services = [\"{}\"]\n", allowed)),
+        );
+        assert!(
+            r.iter()
+                .any(|x| x.contains("handler h: service app is not in the allow-list")),
+            "{} {:?}",
+            allowed,
+            r
+        );
+    }
+}
+
+/// End to end: the request tool refuses such a recipe before any approval
+/// can exist (the approver and the runner share `refusals`).
+#[test]
+fn g1_request_with_an_unlisted_handler_unit_is_refused() {
+    let e = env_with(true, "", &g_handler_recipe("sshd"));
+    let st = e.mcp();
+    let v = e.call(
+        &st,
+        "sinter_request_apply",
+        json!({"recipe": "app.yaml", "targets": ["web01"]}),
+    );
+    assert_eq!(v["_is_error"], true, "{}", v);
+    let text = v["_raw"].as_str().unwrap();
+    assert!(
+        text.contains("handler h: service sshd is not in the allow-list"),
+        "{}",
+        text
+    );
+    assert!(std::fs::read_dir(e.file("requests"))
+        .map(|mut d| d.next().is_none())
+        .unwrap_or(true));
+}
+
+/// §59.2 / v1.21.0 N-2: a `command` resource is `high`. It stays refused
+/// through the tunnel first and independent of its class.
+#[test]
+fn g5_command_resource_is_high_and_still_refused() {
+    let text = "version: 1\nresources:\n  - id: c\n    type: command\n    with:\n      program: /bin/true\n";
+    let m = super::plan::load_for_host("a.yaml", text, None, "web01").unwrap();
+    assert_eq!(super::policy::class_of(&m.resources[0]), "high");
+    let tp = g_target_policy("");
+    let r = super::policy::refusals(&m, "web01", &tp);
+    assert!(
+        r.iter()
+            .any(|x| x.contains("command resources are never run through the tunnel")),
+        "{:?}",
+        r
+    );
+}
+
+/// V117-L13: the lock key is the pinned host key only. The SSH user, the
+/// target name and the store do not change it, so two names of one host
+/// with the same pin share one lock.
+#[test]
+fn g4_lock_key_ignores_user_target_name_and_store() {
+    let mk = |user: &str, target: &str| {
+        Executor::parse(
+            format!(
+                "runner_id = \"0123456789abcdef0123456789abcdef\"\nwrite_key = \"/k\"\nwrite_key_sha256 = \"{}\"\nknown_hosts = \"/kh\"\n[targets.{}]\nhost = \"db.example\"\nssh_user = \"{}\"\nhost_key_sha256 = \"{}\"\n",
+                "b".repeat(64),
+                target,
+                user,
+                HOST_KEY
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+    };
+    let a = mk("w1", "db");
+    let b = mk("w2", "db-alias");
+    let body_a = json!({"targets":[{"name":"db","host_key_sha256":HOST_KEY}]});
+    let body_b = json!({"targets":[{"name":"db-alias","host_key_sha256":HOST_KEY}]});
+    assert_eq!(
+        super::hostlock::keys_for(&body_a, &a),
+        super::hostlock::keys_for(&body_b, &b)
+    );
+    assert_eq!(
+        super::hostlock::keys_for(&body_a, &a),
+        vec![HOST_KEY.to_string()]
+    );
+}
+
+/// V117-L13: spellings of one host name that name the same DNS name (case,
+/// one trailing dot of an absolute name) are compared as one name, so two
+/// different pins for them are a conflict (refused) instead of two
+/// unrelated lock keys.
+#[test]
+fn g4_pin_conflicts_see_through_trailing_dot_and_case() {
+    let a = "a".repeat(64);
+    let c = "c".repeat(64);
+    let pin = |target: &str, host: &str, sha: &str| super::hostlock::Pin {
+        store: "s".into(),
+        target: target.into(),
+        host: host.into(),
+        port: 22,
+        host_key_sha256: sha.into(),
+    };
+    let mk = |host: &str, sha: &str, t: &str| {
+        Executor::parse(
+            format!(
+                "runner_id = \"0123456789abcdef0123456789abcdef\"\nwrite_key = \"/k\"\nwrite_key_sha256 = \"{}\"\nknown_hosts = \"/kh\"\n[targets.{}]\nhost = \"{}\"\nssh_user = \"w\"\nhost_key_sha256 = \"{}\"\n",
+                "b".repeat(64),
+                t,
+                host,
+                sha
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+    };
+    let mut pins = super::hostlock::pins_of("s1", &mk("db.example", &a, "x"));
+    pins.extend(super::hostlock::pins_of("s2", &mk("DB.Example.", &c, "y")));
+    assert_eq!(
+        super::hostlock::pin_conflict_pairs(&pins),
+        vec![(0, 1)],
+        "{:?}",
+        pins
+    );
+    // The same key under both spellings is no conflict.
+    let mut pins = super::hostlock::pins_of("s1", &mk("db.example", &a, "x"));
+    pins.extend(super::hostlock::pins_of("s2", &mk("db.example.", &a, "y")));
+    assert!(super::hostlock::pin_conflict_pairs(&pins).is_empty());
+    // Different hosts and different ports stay apart (a port can lead to
+    // another machine).
+    let pins = vec![pin("x", "db.example", &a), pin("y", "db2.example", &c)];
+    assert!(super::hostlock::pin_conflict_pairs(&pins).is_empty());
+}
+
+/// V117-L13: an executor target host that can never be a connection name
+/// (`user@host`, whitespace, a leading `-`) is refused when executor.toml
+/// is read, with the same rule as an inventory address, instead of being a
+/// separate pin spelling that fails only at connection time.
+#[test]
+fn g4_executor_host_with_user_or_whitespace_is_refused() {
+    for host in [
+        "w@db.example",
+        "db .example",
+        "-oProxyCommand=x",
+        "db.example\\t",
+    ] {
+        let t = format!(
+            "runner_id = \"0123456789abcdef0123456789abcdef\"\nwrite_key = \"/k\"\nwrite_key_sha256 = \"{}\"\nknown_hosts = \"/kh\"\n[targets.t]\nhost = \"{}\"\nssh_user = \"w\"\nhost_key_sha256 = \"{}\"\n",
+            "b".repeat(64),
+            host,
+            HOST_KEY
+        );
+        let e = Executor::parse(t.as_bytes()).unwrap_err().message;
+        assert!(
+            e.contains("target t") && e.contains("host"),
+            "{host:?}: {e}"
+        );
+    }
+    // A plain name and an IPv4 literal still parse.
+    for host in ["db.example", "192.0.2.10", "db.example."] {
+        let t = format!(
+            "runner_id = \"0123456789abcdef0123456789abcdef\"\nwrite_key = \"/k\"\nwrite_key_sha256 = \"{}\"\nknown_hosts = \"/kh\"\n[targets.t]\nhost = \"{}\"\nssh_user = \"w\"\nhost_key_sha256 = \"{}\"\n",
+            "b".repeat(64),
+            host,
+            HOST_KEY
+        );
+        assert!(Executor::parse(t.as_bytes()).is_ok(), "{host}");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // v1.21.1 R1 (Owner instruction, item 5): a refusal for sensitivity names the
 // attribute paths that cause it, never a value, a secret reference or a
 // variable name; the refusal itself and its exit are unchanged.
@@ -8011,4 +8310,197 @@ fn r1_sensitive_refusal_reaches_mcp_unchanged_and_without_values() {
     r1_no_secret(&v.to_string());
     assert_eq!(e.requests_stored(), 0, "no request stored");
     assert_eq!(*contacts.lock().unwrap(), 0, "no host contacted");
+}
+
+// ---------------------------------------------------------------------------
+// v1.22.0: selinux_boolean is refused through the tunnel before its own
+// review, whatever the target's allow-list says, and its class is high.
+// ---------------------------------------------------------------------------
+
+const SEBOOL_RECIPE: &str = "version: 1\nresources:\n  - id: b\n    type: selinux_boolean\n    with:\n      name: httpd_can_network_connect\n      value: true\n";
+
+#[test]
+fn selinux_boolean_is_refused_through_the_tunnel_even_when_allowed() {
+    let e = env_with(true, "", SEBOOL_RECIPE);
+    let mut ctx = e.approver(super::now());
+    let tp = ctx.policy.policy.targets.get_mut("web01").unwrap();
+    tp.resource_types = ["file", "directory", "selinux_boolean"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    tp.paths = vec!["/**".into()];
+    let tp = tp.clone();
+    // The tunnel's loader refuses the type first (the MCP manifest
+    // boundary) ...
+    let e = super::plan::load_for_host("a.yaml", SEBOOL_RECIPE, None, "web01").unwrap_err();
+    assert!(e.message.contains("selinux_boolean"), "{}", e.message);
+    // ... and the policy refuses it on its own (defence in depth), whatever
+    // the allow-list says.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.yaml");
+    std::fs::write(&path, SEBOOL_RECIPE).unwrap();
+    let m = crate::model::load_model(&path).unwrap();
+    let r = super::policy::refusals(&m, "web01", &tp);
+    assert_eq!(r.len(), 1, "{:?}", r);
+    assert!(
+        r[0].contains("selinux_boolean is refused through the tunnel"),
+        "{:?}",
+        r
+    );
+    assert_eq!(super::policy::class_of(&m.resources[0]), "high");
+    // Not allowed by the target either: still refused, naming the type.
+    let mut narrow = tp.clone();
+    narrow.resource_types = vec!["file".to_string()];
+    let r = super::policy::refusals(&m, "web01", &narrow);
+    assert!(r.iter().any(|x| x.contains("selinux_boolean")), "{:?}", r);
+}
+
+// ---------------------------------------------------------------------------
+// v1.22.0 P2A-04 / P2A-05: `service.masked`, `user.comment` and the user lock
+// and aging without `password_hash` through the tunnel
+// ---------------------------------------------------------------------------
+
+/// The target policy of `e` widened to `service` (`app.service` only) and
+/// `user`, so only the rules under test decide.
+fn p2a_policy(e: &Env) -> super::policy::TargetPolicy {
+    let mut tp = e
+        .approver(super::now())
+        .policy
+        .policy
+        .target("web01")
+        .unwrap()
+        .clone();
+    tp.resource_types = vec![
+        "file".into(),
+        "directory".into(),
+        "service".into(),
+        "user".into(),
+    ];
+    tp.services = vec!["app.service".into()];
+    tp
+}
+
+/// P2A-05: a declared `masked` (either value) classes the service high and
+/// keeps it under the `services` allow-list (exact match); without it the
+/// class and refusals are what they were.
+#[test]
+fn p2a05_masked_service_is_high_and_held_to_the_service_allow_list() {
+    let e = env();
+    let dir = e.base.join("cli-p2a05");
+    std::fs::create_dir(&dir).unwrap();
+    let tp = p2a_policy(&e);
+    for (file, with, class) in [
+        ("a.yaml", "name: app.service, state: stopped", "low"),
+        ("b.yaml", "name: app.service, masked: true", "high"),
+        (
+            "c.yaml",
+            "name: app.service, masked: true, state: stopped, enabled: false",
+            "high",
+        ),
+        ("d.yaml", "name: app.service, masked: false", "high"),
+    ] {
+        let model = cli_model(
+            &dir,
+            file,
+            &format!(
+                "version: 1\nresources:\n  - id: s\n    type: service\n    with: {{ {} }}\n",
+                with
+            ),
+        );
+        assert_eq!(
+            super::policy::class_of(&model.resources[0]),
+            class,
+            "{file}"
+        );
+        let r = super::policy::refusals(&model, "web01", &tp);
+        assert!(r.is_empty(), "{file}: {:?}", r);
+    }
+    // Another unit is refused by the allow-list, masked or not.
+    for with in [
+        "name: other.service, masked: true",
+        "name: other.service, masked: false",
+    ] {
+        let model = cli_model(
+            &dir,
+            "e.yaml",
+            &format!(
+                "version: 1\nresources:\n  - id: s\n    type: service\n    with: {{ {} }}\n",
+                with
+            ),
+        );
+        let r = super::policy::refusals(&model, "web01", &tp);
+        assert!(
+            r.iter()
+                .any(|x| x.contains("service is not in the allow-list of target web01")),
+            "{with}: {:?}",
+            r
+        );
+    }
+    // Masking an SSH unit never reaches the tunnel: a load error.
+    let p = dir.join("f.yaml");
+    std::fs::write(
+        &p,
+        "version: 1\nresources:\n  - id: s\n    type: service\n    with: { name: sshd, masked: true }\n",
+    )
+    .unwrap();
+    let err = crate::model::load_model(&p).unwrap_err().message;
+    assert!(err.contains("masking the SSH unit"), "{err}");
+}
+
+/// P2A-04: `comment` is benign: allowed wherever the `user` is (class
+/// unchanged: `user` is high as a type), and it does not lift any user rule.
+/// The lock and aging stay refused through the tunnel also without
+/// `password_hash` (never weakened).
+#[test]
+fn p2a04_comment_is_allowed_and_lock_aging_stay_refused() {
+    let e = env();
+    let dir = e.base.join("cli-p2a04");
+    std::fs::create_dir(&dir).unwrap();
+    let tp = p2a_policy(&e);
+    let model = cli_model(
+        &dir,
+        "a.yaml",
+        "version: 1\nresources:\n  - id: u\n    type: user\n    with: { name: app, comment: \"App service, ops\" }\n",
+    );
+    assert_eq!(super::policy::class_of(&model.resources[0]), "high");
+    let r = super::policy::refusals(&model, "web01", &tp);
+    assert!(r.is_empty(), "{:?}", r);
+    // A comment does not make a privileged group or shell acceptable.
+    let model = cli_model(
+        &dir,
+        "b.yaml",
+        "version: 1\nresources:\n  - id: u\n    type: user\n    with: { name: app, comment: ok, groups: [wheel] }\n",
+    );
+    let r = super::policy::refusals(&model, "web01", &tp);
+    assert!(
+        r.iter().any(|x| x.contains("privileged group wheel")),
+        "{:?}",
+        r
+    );
+    for with in [
+        "password_locked: true",
+        "password_aging: { max_days: 90 }",
+        "password_locked: false, password_aging: { expire_date: 20500 }",
+    ] {
+        let model = cli_model(
+            &dir,
+            "c.yaml",
+            &format!(
+                "version: 1\nresources:\n  - id: u\n    type: user\n    with: {{ name: app, {} }}\n",
+                with
+            ),
+        );
+        let r = super::policy::refusals(&model, "web01", &tp);
+        for k in ["password_locked", "password_aging"] {
+            if with.contains(k) {
+                assert!(
+                    r.iter().any(|x| x.starts_with("u: ")
+                        && x.contains(k)
+                        && x.contains("refused through the tunnel")),
+                    "{with}: {k}: {:?}",
+                    r
+                );
+            }
+        }
+    }
 }

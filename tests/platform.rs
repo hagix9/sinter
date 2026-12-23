@@ -816,7 +816,28 @@ fn package_env_reaches_apt_mutation_and_plan_is_non_mutating() {
     let plan = run_recipe_fake(&recipe, Mode::Plan, true, FakeTarget::ubuntu2404());
     assert_eq!(mutation_command_count(&plan), 0);
     let applied = run_recipe_fake(&recipe, Mode::Apply, true, FakeTarget::ubuntu2404());
-    let apt = commands_with(&applied, "/usr/bin/apt-get");
+    // v1.22.0 Phase 2-D: the read-only side-effect simulation runs right
+    // before the install; the install argv itself is unchanged.
+    let (sim, apt): (Vec<_>, Vec<_>) = commands_with(&applied, "/usr/bin/apt-get")
+        .into_iter()
+        .partition(|c| c.args.iter().any(|a| a == "-s"));
+    assert_eq!(sim.len(), 1);
+    assert_eq!(
+        sim[0].args,
+        vec![
+            "-o",
+            "Dir::Cache::pkgcache=",
+            "-o",
+            "Dir::Cache::srcpkgcache=",
+            "-s",
+            "install",
+            "nano"
+        ]
+    );
+    assert_eq!(
+        sim[0].env.get("HTTP_PROXY"),
+        apt.first().and_then(|c| c.env.get("HTTP_PROXY"))
+    );
     assert_eq!(apt.len(), 1);
     assert_eq!(
         apt[0].env.get("HTTP_PROXY"),
@@ -838,9 +859,27 @@ fn package_null_env_is_empty_and_keeps_existing_behavior() {
         "version: 1\nresources:\n  - id: p\n    type: package\n    with:\n      name: nano\n      state: present\n      env: null\n",
     );
     let report = run_recipe_fake(&recipe, Mode::Apply, false, FakeTarget::ubuntu2404());
-    let apt = commands_with(&report, "/usr/bin/apt-get");
+    // v1.22.0 Phase 2-D: the read-only side-effect simulation runs right
+    // before the install; the install argv itself is unchanged.
+    let (sim, apt): (Vec<_>, Vec<_>) = commands_with(&report, "/usr/bin/apt-get")
+        .into_iter()
+        .partition(|c| c.args.iter().any(|a| a == "-s"));
+    assert_eq!(sim.len(), 1);
+    assert_eq!(
+        sim[0].args,
+        vec![
+            "-o",
+            "Dir::Cache::pkgcache=",
+            "-o",
+            "Dir::Cache::srcpkgcache=",
+            "-s",
+            "install",
+            "nano"
+        ]
+    );
     assert_eq!(apt.len(), 1);
     assert!(!apt[0].env.contains_key("HTTP_PROXY"));
+    assert!(!sim[0].env.contains_key("HTTP_PROXY"));
 }
 
 #[test]
@@ -1094,7 +1133,24 @@ fn apt_backend_mutation_args_unchanged() {
     let recipe = pkg_recipe(&dir, "nano", "present");
     let r = run_recipe_fake(&recipe, Mode::Apply, false, FakeTarget::ubuntu2404());
     assert_success(&r);
-    let apt = commands_with(&r, "/usr/bin/apt-get");
+    // v1.22.0 Phase 2-D: the read-only side-effect simulation runs right
+    // before the install; the install argv itself is unchanged.
+    let (sim, apt): (Vec<_>, Vec<_>) = commands_with(&r, "/usr/bin/apt-get")
+        .into_iter()
+        .partition(|c| c.args.iter().any(|a| a == "-s"));
+    assert_eq!(sim.len(), 1);
+    assert_eq!(
+        sim[0].args,
+        vec![
+            "-o",
+            "Dir::Cache::pkgcache=",
+            "-o",
+            "Dir::Cache::srcpkgcache=",
+            "-s",
+            "install",
+            "nano"
+        ]
+    );
     assert_eq!(apt.len(), 1);
     assert_eq!(apt[0].args, vec!["-y", "install", "nano"]);
 }

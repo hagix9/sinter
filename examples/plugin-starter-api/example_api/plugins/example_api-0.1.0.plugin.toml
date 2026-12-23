@@ -1,0 +1,18 @@
+# The resource type a recipe would use, and which operation observes or
+# changes it.
+format = 2
+transport = "https"
+id = "example_api"
+version = "0.1.0"
+requires_core = ["api.https@1", "api.auth.bearer@1", "api.body.json@1"]
+catalog = { id = "example_api", version = "0.1.0" }
+
+[[type]]
+name = "example_api.project_mode"
+fields = { project = { kind = "ident", max_len = 64 }, mode = { kind = "enum", values = ["off", "strict"] } }
+
+[[type.facet]]
+name = "mode"
+observe = "mode_get"
+want = "field:mode"
+ensure = { off = "mode_set", strict = "mode_set" }

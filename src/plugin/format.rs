@@ -83,7 +83,8 @@ pub struct OpDef {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SlotDef {
-    /// Operand class: `ident`, or `port_spec` (`PORT[-PORT]/PROTOCOL`).
+    /// Operand class: `ident`, `port_spec` (`PORT[-PORT]/PROTOCOL`),
+    /// `ifname`, `cidr` or `ifaddr`.
     pub class: String,
     pub max_len: usize,
 }
@@ -127,13 +128,14 @@ pub struct TypeDef {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FieldDef {
-    /// `ident`, `port_spec`, `port_single` or `enum`.
+    /// `ident`, `port_spec`, `port_single`, `ifname`, `cidr`, `ifaddr` or
+    /// `enum`.
     pub kind: String,
     #[serde(default)]
     pub values: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrecheckDef {
     pub op: String,

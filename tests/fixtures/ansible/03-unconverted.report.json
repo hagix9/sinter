@@ -1,0 +1,753 @@
+{
+  "complete": false,
+  "items": [
+    {
+      "ids": [],
+      "index": 1,
+      "kind": "task",
+      "line": 6,
+      "module": "ansible.builtin.shell",
+      "name": "Shell pipeline",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_module",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 2,
+      "kind": "task",
+      "line": 8,
+      "module": "command",
+      "name": "Command",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_module",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 3,
+      "kind": "task",
+      "line": 10,
+      "module": "template",
+      "name": "Template",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_module",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 4,
+      "kind": "task",
+      "line": 14,
+      "module": "lineinfile",
+      "name": "Line in file",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "lineinfile_regexp_unsupported",
+          "detail": "only ^KEY\\s*= (or [ \\t]*, : ) and ^KEY\\s / ^KEY\\s+ name exactly the lines of one key",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "file-tmp-old"
+      ],
+      "index": 5,
+      "kind": "task",
+      "line": 19,
+      "module": "file",
+      "name": "Remove a path of unknown kind",
+      "notes": [
+        {
+          "code": "file_regular_only",
+          "text": "Sinter's file resource acts on a regular file only and fails when the path is a directory, a symbolic link or another object; Ansible's file module would act on it."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "file-tmp-stamp"
+      ],
+      "index": 6,
+      "kind": "task",
+      "line": 23,
+      "module": "file",
+      "name": "Touch a file",
+      "notes": [
+        {
+          "code": "file_regular_only",
+          "text": "Sinter's file resource acts on a regular file only and fails when the path is a directory, a symbolic link or another object; Ansible's file module would act on it."
+        },
+        {
+          "code": "new_file_mode_default",
+          "text": "No mode was declared: the mode of a newly created file or directory is each tool's default. Declare mode to make it explicit."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "touch_timestamps_not_updated",
+          "detail": "access_time",
+          "effect": "partial"
+        },
+        {
+          "code": "touch_timestamps_not_updated",
+          "detail": "modification_time",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [],
+      "index": 7,
+      "kind": "task",
+      "line": 27,
+      "module": "file",
+      "name": "File without state",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "file_metadata_only",
+          "detail": "state omitted",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 8,
+      "kind": "task",
+      "line": 31,
+      "module": "copy",
+      "name": "Copy from the controller",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "copy_src_not_found",
+          "detail": "no file at files/<src> or <src> beside the playbook",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 9,
+      "kind": "task",
+      "line": 35,
+      "module": "copy",
+      "name": "Create only if missing",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        },
+        {
+          "code": "new_file_mode_default",
+          "text": "No mode was declared: the mode of a newly created file or directory is each tool's default. Declare mode to make it explicit."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "copy_force_no",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "file-etc-sudoers-d-app"
+      ],
+      "index": 10,
+      "kind": "task",
+      "line": 40,
+      "module": "copy",
+      "name": "Validated copy",
+      "notes": [
+        {
+          "code": "validate_converted",
+          "text": "validate was converted from Ansible's '<program> <arguments> %s' form: Sinter runs the same argv (no shell) with its staged file as the last argument and publishes only on exit 0. Sinter's default timeout of 300 seconds applies."
+        },
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        },
+        {
+          "code": "new_file_mode_default",
+          "text": "No mode was declared: the mode of a newly created file or directory is each tool's default. Declare mode to make it explicit."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 11,
+      "kind": "task",
+      "line": 45,
+      "module": "copy",
+      "name": "Copy into a directory",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        },
+        {
+          "code": "new_file_mode_default",
+          "text": "No mode was declared: the mode of a newly created file or directory is each tool's default. Declare mode to make it explicit."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "dest_is_directory",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 12,
+      "kind": "task",
+      "line": 49,
+      "module": "service",
+      "name": "Restart in a task",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "state_not_declarative",
+          "detail": "state",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 13,
+      "kind": "task",
+      "line": 53,
+      "module": "package",
+      "name": "Latest package",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "state_latest",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 14,
+      "kind": "task",
+      "line": 57,
+      "module": "dnf",
+      "name": "Version pinned package",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "package_name_spec",
+          "detail": "name",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 15,
+      "kind": "task",
+      "line": 61,
+      "module": "dnf",
+      "name": "Group of packages",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "package_name_spec",
+          "detail": "a package group (@name)",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 16,
+      "kind": "task",
+      "line": 65,
+      "module": "package",
+      "name": "Package without state",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "missing_argument",
+          "detail": "state",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 17,
+      "kind": "task",
+      "line": 68,
+      "module": "apt",
+      "name": "Free-form arguments",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "free_form_arguments",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 18,
+      "kind": "task",
+      "line": 70,
+      "module": "file",
+      "name": "Decimal mode",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "mode",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 19,
+      "kind": "task",
+      "line": 75,
+      "module": "copy",
+      "name": "Symbolic mode",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "mode",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 20,
+      "kind": "task",
+      "line": 80,
+      "module": "file",
+      "name": "Recursive ownership",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        },
+        {
+          "code": "new_file_mode_default",
+          "text": "No mode was declared: the mode of a newly created file or directory is each tool's default. Declare mode to make it explicit."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "recursive_not_supported",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 21,
+      "kind": "task",
+      "line": 86,
+      "module": "file",
+      "name": "Link with a mode",
+      "notes": [
+        {
+          "code": "link_src_not_checked",
+          "text": "Ansible refuses a link to a missing src unless force is set; Sinter creates the link."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "link_attributes",
+          "detail": "mode",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 22,
+      "kind": "task",
+      "line": 92,
+      "module": "sysctl",
+      "name": "Remove a sysctl key",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "sysctl_absent_file_differs",
+          "detail": "/etc/sysctl.conf",
+          "effect": "partial"
+        },
+        {
+          "code": "duplicate_target",
+          "detail": "declared again by a later task",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 23,
+      "kind": "task",
+      "line": 96,
+      "module": "sysctl",
+      "name": "Sysctl in another file",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "sysctl_persistent_file_differs",
+          "detail": "sysctl_file",
+          "effect": "partial"
+        },
+        {
+          "code": "duplicate_target",
+          "detail": "sysctl",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 24,
+      "kind": "task",
+      "line": 101,
+      "module": "ini_file",
+      "name": "Remove an INI section",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "ini_section_removal",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 25,
+      "kind": "task",
+      "line": 106,
+      "module": "service",
+      "name": "Unknown argument",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_argument",
+          "detail": "masked",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 26,
+      "kind": "task",
+      "line": 111,
+      "module": "apt",
+      "name": "Jinja2 in an argument",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "jinja_template",
+          "detail": "arguments",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 27,
+      "kind": "task",
+      "line": 115,
+      "module": "file",
+      "name": "Numeric owner",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        },
+        {
+          "code": "new_file_mode_default",
+          "text": "No mode was declared: the mode of a newly created file or directory is each tool's default. Declare mode to make it explicit."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "owner",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 28,
+      "kind": "task",
+      "line": 120,
+      "module": "systemd",
+      "name": "Service with nothing to declare",
+      "notes": [
+        {
+          "code": "daemon_reload_automatic",
+          "text": "daemon_reload is not needed: Sinter reloads the systemd manager itself when a managed unit input changed or the unit needs it."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "nothing_to_declare",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 29,
+      "kind": "task",
+      "line": 124,
+      "module": "group",
+      "name": "Group with a non-numeric gid",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "gid",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 30,
+      "kind": "task",
+      "line": 128,
+      "module": "user",
+      "name": "Unsupported user argument",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_argument",
+          "detail": "generate_ssh_key",
+          "effect": "unconverted"
+        },
+        {
+          "code": "home_created_for_existing_user",
+          "detail": null,
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 31,
+      "kind": "task",
+      "line": 132,
+      "module": "user",
+      "name": "User name Sinter refuses",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "sinter_validation_failed",
+          "detail": "user-bad-name: user name \"bad:name\" is not a valid account name",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    }
+  ],
+  "next_steps": [
+    "sinter validate 03-unconverted.recipe.yaml",
+    "sinter plan <recipe> --host <test host> (add --sudo when the play used become); review every change",
+    "convert or rewrite every partial and unconverted item by hand before relying on the recipe",
+    "sinter apply, then sinter audit"
+  ],
+  "play_notes": [
+    {
+      "code": "hosts_not_converted",
+      "play": 1,
+      "text": "hosts was not converted to targets; run with --host or add targets for an inventory."
+    },
+    {
+      "code": "run_without_become",
+      "play": 1,
+      "text": "The play does not use become: Ansible ran the tasks as the connecting user. Run Sinter as that user without --sudo, or check the owner of files it creates."
+    }
+  ],
+  "recipe": "03-unconverted.recipe.yaml",
+  "recipe_sha256": "8df6a569d1930902b41eac3207c9316df1adf7d7eafe983e590e37dca63f2b55",
+  "schema": "sinter-ansible-convert-report/1",
+  "semantic_notes": [
+    {
+      "code": "candidate_only",
+      "text": "The recipe is a candidate. It was not applied and nothing was contacted. A converted task declares the same end state as the Ansible task; it is not proof that the playbook and the recipe behave the same on every host."
+    },
+    {
+      "code": "no_jinja2",
+      "text": "Jinja2 was never evaluated and no variable was resolved; any task that uses them is unconverted."
+    },
+    {
+      "code": "fail_fast",
+      "text": "Sinter stops at the first failed resource; Ansible's ignore_errors, rescue and per-host continuation are not reproduced."
+    },
+    {
+      "code": "no_variable_precedence",
+      "text": "Ansible's variable precedence, inventories, group_vars and host_vars were not read."
+    },
+    {
+      "code": "module_resolution",
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe and kernel_blacklist); a local library/ or collection override was not detected."
+    }
+  ],
+  "source": {
+    "file": "03-unconverted.yml",
+    "sha256": "bbdc76122e7fa24a9289ff046aea075cb4c99f6302404734227c759da0fc69da"
+  },
+  "summary": {
+    "converted": 2,
+    "items": 31,
+    "kinds": {
+      "block": 0,
+      "handler": 0,
+      "import_playbook": 0,
+      "include": 0,
+      "role": 0,
+      "task": 31
+    },
+    "partial": 1,
+    "unconverted": 28
+  },
+  "validation": "passed"
+}

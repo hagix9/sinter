@@ -389,6 +389,13 @@ const MCP_REFUSED_TYPES: &[(&str, &str)] = &[
         "tuned",
         "its tuned-adm observation is not proven free of side effects",
     ),
+    // v1.22.0: a new type is not offered over MCP before its own review;
+    // its observation reads the SELinux policy store and `getsebool` is not
+    // yet measured on every supported target.
+    (
+        "selinux_boolean",
+        "it is not reviewed for MCP yet: its observation reads the SELinux policy store and is not measured on every supported target",
+    ),
 ];
 
 /// The reason a built-in resource type is not offered over MCP, if it is not.
@@ -425,16 +432,12 @@ fn check_mcp_manifest_authority(doc: &Document) -> Result<(), ToolError> {
                 .to_string(),
         });
     }
-    // `allow_writable_parents` (DESIGN §63) widens where root may write: an
-    // MCP manifest never gets it, so the MCP boundary does not widen.
-    if !doc.writable_parents.is_empty() {
-        return Err(ToolError {
-            category: "invalid_manifest",
-            kind: Some("schema"),
-            message: "MCP manifests may not use \"allow_writable_parents:\" — publishing in \
-                      directories other accounts can write to is not offered over MCP"
-                .to_string(),
-        });
+    // v1.22.0 (DESIGN §1.5, §1.6): an administrator allowance comes only
+    // from a person or program running the terminal CLI. An MCP or tunnel
+    // manifest that declares one is refused by key, before load, and no MCP
+    // or tunnel path can pass `--accept-risk`.
+    if let Some(r) = doc.resources.iter().find(|r| !r.accept_risk.is_empty()) {
+        return Err(accept_risk_refused(&r.id));
     }
     if !doc.includes.is_empty() {
         return Err(ToolError {
@@ -501,6 +504,21 @@ fn check_mcp_manifest_authority(doc: &Document) -> Result<(), ToolError> {
     Ok(())
 }
 
+/// v1.22.0 (DESIGN §1.6): the refusal of a manifest resource that declares
+/// `accept_risk`.
+fn accept_risk_refused(id: &str) -> ToolError {
+    ToolError {
+        category: "invalid_manifest",
+        kind: Some("schema"),
+        message: format!(
+            "resource {}: MCP and tunnel manifests may not use \"accept_risk:\" — an \
+             administrator allowance is given only with sinter plan / sinter apply on the \
+             terminal (--accept-risk), never over MCP or the tunnel",
+            crate::diff::sanitize_line(id)
+        ),
+    }
+}
+
 /// The MCP boundary again on the loaded model (plugin-platform §6.1.1,
 /// audit condition C-3): defence in depth after [`check_mcp_manifest_authority`].
 /// MCP's loader has no plugin root, so no plugin can be loaded and no
@@ -520,6 +538,9 @@ fn check_mcp_model_authority(model: &crate::model::Model) -> Result<(), ToolErro
         ));
     }
     for r in &model.resources {
+        if !r.accept_risk.is_empty() {
+            return Err(accept_risk_refused(&r.id));
+        }
         if let Some(o) = &r.plugin_origin {
             return Err(refuse(o.refusal(&r.id)));
         }
@@ -805,10 +826,26 @@ pub(crate) fn plan_report_json(report: &RunReport, redact_content: bool) -> Valu
                 c.sensitive = c.sensitive || r.sensitive;
                 v["condition"] = c.to_json();
             }
+            // v1.22.0 P2A-01, P2A-07: the recipe's install-resolution option
+            // (a literal of the manifest, never host content), only where a
+            // package resource has one. MCP has no command-line value.
+            if let Some(o) = report.install_options.get(&r.id) {
+                if let Some(u) = &o.install_weak_deps {
+                    v["install_weak_deps"] = u.to_json();
+                }
+                if let Some(u) = &o.install_recommends {
+                    v["install_recommends"] = u.to_json();
+                }
+            }
+            // v1.22.0 Phase 2-D (OD-V0-1): what a package install also
+            // changes, the same member as the CLI JSON report.
+            if let Some(fx) = report.package_effects.get(&(r.id.clone(), r.loop_index)) {
+                v["package_side_effects"] = fx.to_json();
+            }
             v
         })
         .collect();
-    json!({
+    let mut out = json!({
         "status": match report.status {
             crate::engine::AggregateStatus::Success => "success",
             crate::engine::AggregateStatus::PlanError => "plan_error",
@@ -830,7 +867,19 @@ pub(crate) fn plan_report_json(report: &RunReport, redact_content: bool) -> Valu
         "resources": resources,
         "handlers_pending": report.handlers_pending,
         "manager_reloads": crate::output::manager_reloads_json(report),
-    })
+    });
+    // v1.22.0 P2C-F01: only when a program some resources need is missing,
+    // so other documents are unchanged; never the SSH address.
+    if !report.target_notices.is_empty() {
+        out["target_notices"] = Value::Array(
+            report
+                .target_notices
+                .iter()
+                .map(|n| n.with_address_withheld().to_json())
+                .collect(),
+        );
+    }
+    out
 }
 
 /// The facts whose value a real-host MCP output never shows (v1.18.0 R0,
@@ -964,7 +1013,7 @@ fn tool_audit_host(args: &Value, reg: &TargetRegistry) -> Result<Value, ToolErro
         })
         .collect();
     let s = &report.summary;
-    Ok(json!({
+    let mut out = json!({
         "status": report.aggregate_label(),
         "target": name,
         "resources": resources,
@@ -976,7 +1025,18 @@ fn tool_audit_host(args: &Value, reg: &TargetRegistry) -> Result<Value, ToolErro
             "not_applicable": s.not_applicable,
             "errors": s.errors,
         },
-    }))
+    });
+    // v1.22.0 P2D-F04: as in a plan, never the SSH address.
+    if !report.target_notices.is_empty() {
+        out["target_notices"] = Value::Array(
+            report
+                .target_notices
+                .iter()
+                .map(|n| n.with_address_withheld().to_json())
+                .collect(),
+        );
+    }
+    Ok(out)
 }
 
 // Test support for the host tools (tests only). In a build, the host tools
@@ -2122,6 +2182,9 @@ mod tests {
             loop_index: None,
         };
         let report = RunReport {
+            install_options: Default::default(),
+            package_effects: Default::default(),
+            install_weak_deps_cli: None,
             conditions: Default::default(),
             applied_digests: None,
             binding_kind: None,
@@ -2154,6 +2217,9 @@ mod tests {
             fake_fs: None,
             fake_pg: None,
             plan_carry: None,
+            allowances: Vec::new(),
+            allowance_notes: Vec::new(),
+            target_notices: Vec::new(),
         };
         // Host boundary: no content, whatever the caller's sensitive flags.
         let host = serde_json::to_string(&plan_report_json(&report, true)).unwrap();
@@ -2188,6 +2254,9 @@ mod tests {
             sensitive,
         };
         let report = RunReport {
+            install_options: Default::default(),
+            package_effects: Default::default(),
+            install_weak_deps_cli: None,
             conditions: Default::default(),
             applied_digests: None,
             binding_kind: None,
@@ -2219,6 +2288,9 @@ mod tests {
             fake_fs: None,
             fake_pg: None,
             plan_carry: None,
+            allowances: Vec::new(),
+            allowance_notes: Vec::new(),
+            target_notices: Vec::new(),
         };
         let v = plan_report_json(&report, true);
         let m = v["manager_reloads"].as_array().unwrap();

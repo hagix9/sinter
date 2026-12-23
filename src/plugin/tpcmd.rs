@@ -16,6 +16,7 @@
 //! to the loader until the commit, and nothing is undone after it. No
 //! command runs a program except `ssh-keygen -Y verify`.
 
+use super::api::{self, ApiPlugin};
 use super::format::{CatalogFile, PluginFile};
 use super::install::RootSpec;
 use super::manage::Message;
@@ -148,6 +149,10 @@ pub struct TpReport {
     /// The loader's verdict afterwards (`ok` or `failed`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verify: Option<&'static str>,
+    /// An external API plugin (format 2): what its files declare. Absent
+    /// for every other plugin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api: Option<Box<api::ApiDescription>>,
     #[serde(skip)]
     pub messages: Vec<Message>,
     /// The plan as text (shown before confirmation).
@@ -183,6 +188,7 @@ impl TpReport {
             store_change: "unchanged".into(),
             generation: None,
             verify: None,
+            api: None,
             messages: Vec::new(),
             plan_text: String::new(),
         }
@@ -498,7 +504,11 @@ impl InstallPlan {
     }
     /// The words of the confirmation prompt.
     pub fn confirm_what(&self) -> &'static str {
-        "approve this catalog, attest its observe operations and install"
+        if self.report.api.is_some() {
+            "store this external API plugin (nothing is attested or allowed, and no operation of it can run)"
+        } else {
+            "approve this catalog, attest its observe operations and install"
+        }
     }
 }
 
@@ -670,6 +680,9 @@ fn plan_install_pkg(spec: &RootSpec, req: &InstallRequest, pkg: &Package) -> Res
             id
         )));
     }
+    if let Some(m) = api::reserved_id(&id) {
+        return Err(refuse(m));
+    }
     let other = match kind {
         Kind::ThirdParty => &state.dev,
         Kind::Dev => &state.signed,
@@ -777,9 +790,13 @@ fn plan_install_pkg(spec: &RootSpec, req: &InstallRequest, pkg: &Package) -> Res
 
     // What is approved and allowed. The Core rules first, so that a package
     // the loader would refuse is refused before anything is written.
-    core_check(pkg)?;
-    let catalog: CatalogFile = verify::parse(&pkg.catalog, "catalog")?;
-    let plugin: PluginFile = verify::parse(&pkg.plugin, "plugin")?;
+    let data = match core_check(pkg)? {
+        Some(p) => PluginData::Api(Box::new(p)),
+        None => PluginData::Programs(
+            verify::parse(&pkg.catalog, "catalog")?,
+            verify::parse(&pkg.plugin, "plugin")?,
+        ),
+    };
     if let Some(c) = &req.catalog_sha256 {
         if c != &pkg.catalog_sha256 {
             return Err(refuse(format!(
@@ -794,65 +811,53 @@ fn plan_install_pkg(spec: &RootSpec, req: &InstallRequest, pkg: &Package) -> Res
             pkg.catalog_sha256
         )));
     }
-    let observe: Vec<String> = catalog
-        .op
-        .iter()
-        .filter(|o| o.class == "observe")
-        .map(|o| o.id.clone())
-        .collect();
-    let mut wanted = wanted_mutate(&catalog, &plugin, &req.allow_mutate, &req.allow_mutate_for)?;
-    let mut carried = BTreeSet::new();
-    if req.keep_mutate {
-        if !req.update {
-            return Err(refuse("--keep-mutate is an option of update"));
+    let granted = match &data {
+        PluginData::Programs(catalog, plugin) => approvals_of_programs(
+            spec,
+            req,
+            &snap.store,
+            kind,
+            highest,
+            &publisher,
+            &key,
+            catalog,
+            plugin,
+        )?,
+        PluginData::Api(p) => {
+            if !req.allow_mutate.is_empty() || !req.allow_mutate_for.is_empty() || req.keep_mutate {
+                return Err(refuse(format!(
+                    "{}@{} is an external API plugin: this Sinter cannot run its operations, so there is no mutate operation to allow. Install it without --allow-mutate, --allow-mutate-for and --keep-mutate; nothing was changed",
+                    id, version
+                )));
+            }
+            r.api = Some(Box::new(api::describe::describe(p)));
+            Approvals::default()
         }
-        let prev = highest.expect("installed");
-        carried = inherited_mutate(spec, &snap.store, kind, prev, &publisher, &key, &catalog)
-            .map_err(|e| {
-                refuse(format!(
-                    "--keep-mutate: {}; nothing was changed. Allow the operations again with --allow-mutate (or update without --keep-mutate)",
-                    e.message
-                ))
-            })?;
-        // An operation also allowed explicitly is an explicit approval, not
-        // an inherited one.
-        carried.retain(|o| !wanted.contains(o));
-    }
-    wanted.extend(carried.iter().cloned());
-    let allowed = in_order(&catalog, &wanted);
-    let mut used = BTreeSet::new();
-    for t in &plugin.types {
-        for f in &t.facet {
-            used.extend(f.ensure.values().cloned());
-        }
-    }
-    for o in &catalog.op {
-        if o.class == "mutate" && o.role.is_some() {
-            used.insert(o.id.clone());
-        }
-    }
-    r.attested_observe = observe.clone();
-    r.allowed_mutate = allowed.clone();
-    r.mutate_not_allowed = in_order(&catalog, &used.difference(&wanted).cloned().collect());
-    r.carried_mutate = in_order(&catalog, &carried);
+    };
+    let allowed = granted.allowed.clone();
+    r.attested_observe = granted.observe.clone();
+    r.allowed_mutate = granted.allowed.clone();
+    r.mutate_not_allowed = granted.not_allowed.clone();
+    r.carried_mutate = granted.carried.clone();
     if req.update {
         // Against the version this one replaces in the plan: the same version
         // (re-pin) or the highest installed one.
         let old = exact.or(highest).expect("installed");
-        let old_files = installed_catalog(spec, kind, old).map_err(|e| {
+        let old_files = installed_data(spec, kind, old).map_err(|e| {
             refuse(format!(
                 "the installed {}@{} cannot be read to show the changes ({}); run `sinter plugin verify`",
                 old.id, old.version, e.message
             ))
         })?;
-        r.changes = update_changes(old, &old_files, &version, &catalog, &plugin);
+        r.changes = update_changes(old, &old_files, &version, &data);
     }
     let fp_programs = first_party_programs();
-    r.programs = programs_of(&catalog)
-        .into_iter()
+    r.programs = granted
+        .programs
+        .iter()
         .map(|p| ProgramInfo {
-            new: !fp_programs.contains(&p),
-            path: p,
+            new: !fp_programs.contains(p),
+            path: p.clone(),
         })
         .collect();
 
@@ -870,6 +875,8 @@ fn plan_install_pkg(spec: &RootSpec, req: &InstallRequest, pkg: &Package) -> Res
         },
         catalog_sha256: pkg.catalog_sha256.clone(),
         plugin_sha256: pkg.plugin_sha256.clone(),
+        // The layout of the record, also for an API plugin: see
+        // `tpstore::check_api_records`.
         plugin_format: 1,
         installed_at: now.clone(),
     };
@@ -878,8 +885,8 @@ fn plan_install_pkg(spec: &RootSpec, req: &InstallRequest, pkg: &Package) -> Res
         version: version.clone(),
         catalog_sha256: pkg.catalog_sha256.clone(),
         key: key.clone(),
-        attested_observe: observe,
-        programs: programs_of(&catalog),
+        attested_observe: granted.observe,
+        programs: granted.programs,
         approved_at: now.clone(),
     };
     let l3 = (!allowed.is_empty()).then(|| MutateGrant {
@@ -887,15 +894,9 @@ fn plan_install_pkg(spec: &RootSpec, req: &InstallRequest, pkg: &Package) -> Res
         version: version.clone(),
         catalog_sha256: pkg.catalog_sha256.clone(),
         key: key.clone(),
-        ops: allowed
-            .iter()
-            .map(|o| GrantedOp {
-                op: o.clone(),
-                def_sha256: def_sha256(catalog.op.iter().find(|d| &d.id == o).expect("in catalog")),
-            })
-            .collect(),
+        ops: granted.ops,
         granted_at: now.clone(),
-        granted_by: if !carried.is_empty() {
+        granted_by: if !granted.carried.is_empty() {
             GrantedBy::UpdateKeep
         } else if req.update {
             GrantedBy::Update
@@ -1072,14 +1073,15 @@ fn plan_install_pkg(spec: &RootSpec, req: &InstallRequest, pkg: &Package) -> Res
     ));
     let c = r.compat.as_ref().expect("set");
     t.push_str(&format!(
-        "  Compat     Sinter {} (this is {}{}); plugin format 1\n",
+        "  Compat     Sinter {} (this is {}{}); plugin format {}\n",
         c.sinter.escape_debug(),
         c.this,
         if c.ok {
             ""
         } else {
             "; OUT OF RANGE, --ignore-compat"
-        }
+        },
+        pkg.manifest.compat.plugin_format
     ));
     t.push_str(&format!(
         "  Package    summary: \"{}\"   license: {}\n",
@@ -1152,49 +1154,65 @@ fn plan_install_pkg(spec: &RootSpec, req: &InstallRequest, pkg: &Package) -> Res
             t.push_str(&format!("  {}\n", c.escape_debug()));
         }
     }
-    t.push_str("Operations of this catalog (class, program and arguments as run on targets):\n");
-    for o in &catalog.op {
-        t.push_str(&format!(
-            "  {:<8} {}  {} {}\n",
-            o.class,
-            o.id,
-            o.program.escape_debug(),
-            o.argv.join(" ").escape_debug()
-        ));
-    }
-    t.push_str("Programs this catalog runs on targets (as root with --sudo); NEW = no first-party catalog of this Sinter runs it:\n");
-    for p in &r.programs {
-        t.push_str(&format!(
-            "  {}{}\n",
-            p.path.escape_debug(),
-            if p.new { "   NEW" } else { "" }
-        ));
-    }
-    t.push_str("Observe operations you attest are read-only (plan, apply and audit run them):\n");
-    t.push_str(&format!("  {}\n", r.attested_observe.join(", ")));
-    if allowed.is_empty() {
-        t.push_str("Mutate operations allowed: none (audit only; use --allow-mutate OP or --allow-mutate-for TYPE, or later `sinter plugin permit`)\n");
-    } else {
-        t.push_str(&format!(
-            "Mutate operations allowed: {}\n",
-            allowed.join(", ")
-        ));
-    }
-    if !carried.is_empty() {
-        t.push_str(&format!(
-            "  carried from the installed version with the same definition (--keep-mutate): {}\n",
-            r.carried_mutate.join(", ")
-        ));
-    }
-    if !r.mutate_not_allowed.is_empty() {
-        t.push_str(&format!(
-            "Mutate operations not allowed: {}\n",
-            r.mutate_not_allowed.join(", ")
-        ));
+    match &data {
+        PluginData::Api(_) => {
+            t.push_str(&api::describe::text(r.api.as_ref().expect("set above")));
+            t.push_str(
+                "Nothing is attested and no mutate operation is allowed by this installation.\n",
+            );
+        }
+        PluginData::Programs(catalog, _) => {
+            t.push_str(
+                "Operations of this catalog (class, program and arguments as run on targets):\n",
+            );
+            for o in &catalog.op {
+                t.push_str(&format!(
+                    "  {:<8} {}  {} {}\n",
+                    o.class,
+                    o.id,
+                    o.program.escape_debug(),
+                    o.argv.join(" ").escape_debug()
+                ));
+            }
+            t.push_str("Programs this catalog runs on targets (as root with --sudo); NEW = no first-party catalog of this Sinter runs it:\n");
+            for p in &r.programs {
+                t.push_str(&format!(
+                    "  {}{}\n",
+                    p.path.escape_debug(),
+                    if p.new { "   NEW" } else { "" }
+                ));
+            }
+            t.push_str(
+                "Observe operations you attest are read-only (plan, apply and audit run them):\n",
+            );
+            t.push_str(&format!("  {}\n", r.attested_observe.join(", ")));
+            if allowed.is_empty() {
+                t.push_str("Mutate operations allowed: none (audit only; use --allow-mutate OP or --allow-mutate-for TYPE, or later `sinter plugin permit`)\n");
+            } else {
+                t.push_str(&format!(
+                    "Mutate operations allowed: {}\n",
+                    allowed.join(", ")
+                ));
+            }
+            if !granted.carried.is_empty() {
+                t.push_str(&format!(
+                    "  carried from the installed version with the same definition (--keep-mutate): {}\n",
+                    r.carried_mutate.join(", ")
+                ));
+            }
+            if !r.mutate_not_allowed.is_empty() {
+                t.push_str(&format!(
+                    "Mutate operations not allowed: {}\n",
+                    r.mutate_not_allowed.join(", ")
+                ));
+            }
+        }
     }
     t.push_str(SIGNATURE_IS_NOT_SAFETY);
     t.push('\n');
-    if kind == Kind::Dev {
+    if r.api.is_some() {
+        t.push_str("Nothing is enabled: a recipe that names this plugin in `plugins:` is refused before any contact.\n");
+    } else if kind == Kind::Dev {
         t.push_str("Nothing is enabled: recipes use it only with `plugins:` and the --dev-plugins option.\n");
     } else {
         t.push_str("Nothing is enabled: a recipe enables the plugin with `plugins:`.\n");
@@ -1218,6 +1236,94 @@ fn plan_install_pkg(spec: &RootSpec, req: &InstallRequest, pkg: &Package) -> Res
         state_fp: state.fingerprint(),
         package_fp,
         nothing_to_do: false,
+    })
+}
+
+/// The two data files of a store plugin, by kind.
+enum PluginData {
+    /// Format 1: programs on targets.
+    Programs(CatalogFile, PluginFile),
+    /// Format 2 with `transport = "https"`: an external API.
+    Api(Box<ApiPlugin>),
+}
+
+/// What an install or update approves. Everything is empty for an API
+/// plugin.
+#[derive(Default)]
+struct Approvals {
+    observe: Vec<String>,
+    allowed: Vec<String>,
+    carried: Vec<String>,
+    not_allowed: Vec<String>,
+    programs: Vec<String>,
+    /// `allowed`, each with its definition digest.
+    ops: Vec<GrantedOp>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn approvals_of_programs(
+    spec: &RootSpec,
+    req: &InstallRequest,
+    store: &Store,
+    kind: Kind,
+    highest: Option<&Pin>,
+    publisher: &str,
+    key: &str,
+    catalog: &CatalogFile,
+    plugin: &PluginFile,
+) -> Result<Approvals> {
+    let observe: Vec<String> = catalog
+        .op
+        .iter()
+        .filter(|o| o.class == "observe")
+        .map(|o| o.id.clone())
+        .collect();
+    let mut wanted = wanted_mutate(catalog, plugin, &req.allow_mutate, &req.allow_mutate_for)?;
+    let mut carried = BTreeSet::new();
+    if req.keep_mutate {
+        if !req.update {
+            return Err(refuse("--keep-mutate is an option of update"));
+        }
+        let prev = highest.expect("installed");
+        carried = inherited_mutate(spec, store, kind, prev, publisher, key, catalog)
+            .map_err(|e| {
+                refuse(format!(
+                    "--keep-mutate: {}; nothing was changed. Allow the operations again with --allow-mutate (or update without --keep-mutate)",
+                    e.message
+                ))
+            })?;
+        // An operation also allowed explicitly is an explicit approval, not
+        // an inherited one.
+        carried.retain(|o| !wanted.contains(o));
+    }
+    wanted.extend(carried.iter().cloned());
+    let allowed = in_order(catalog, &wanted);
+    let mut used = BTreeSet::new();
+    for t in &plugin.types {
+        for f in &t.facet {
+            used.extend(f.ensure.values().cloned());
+        }
+    }
+    for o in &catalog.op {
+        if o.class == "mutate" && o.role.is_some() {
+            used.insert(o.id.clone());
+        }
+    }
+    Ok(Approvals {
+        observe,
+        not_allowed: in_order(catalog, &used.difference(&wanted).cloned().collect()),
+        carried: in_order(catalog, &carried),
+        programs: programs_of(catalog),
+        ops: catalog
+            .op
+            .iter()
+            .filter(|o| wanted.contains(&o.id))
+            .map(|o| GrantedOp {
+                op: o.id.clone(),
+                def_sha256: def_sha256(o),
+            })
+            .collect(),
+        allowed,
     })
 }
 
@@ -1259,7 +1365,12 @@ fn inherited_mutate(
     let Some(grant) = adm.grant else {
         return Ok(BTreeSet::new());
     };
-    let (old_catalog, _) = installed_catalog(spec, kind, adm.pin)?;
+    let PluginData::Programs(old_catalog, _) = installed_data(spec, kind, adm.pin)? else {
+        return Err(refuse(format!(
+            "{}@{} is an external API plugin: it has no mutate permission",
+            prev.id, prev.version
+        )));
+    };
     check_against_catalog(&adm, &old_catalog)?;
     let mut out = BTreeSet::new();
     for o in &grant.ops {
@@ -1273,9 +1384,9 @@ fn inherited_mutate(
     Ok(out)
 }
 
-/// The catalog of an installed store plugin, read from the store's data and
-/// checked against the pin.
-fn installed_catalog(spec: &RootSpec, kind: Kind, p: &Pin) -> Result<(CatalogFile, PluginFile)> {
+/// The data files of an installed store plugin, read from the store's data
+/// and checked against the pin.
+fn installed_data(spec: &RootSpec, kind: Kind, p: &Pin) -> Result<PluginData> {
     let root = spec.open()?;
     let (cn, pn) = data_file_names(kind, p);
     let base = data_dir(kind);
@@ -1297,7 +1408,71 @@ fn installed_catalog(spec: &RootSpec, kind: Kind, p: &Pin) -> Result<(CatalogFil
     };
     let c = read("catalogs", &cn, &p.catalog_sha256)?;
     let pl = read("plugins", &pn, &p.plugin_sha256)?;
-    Ok((verify::parse(&c, &cn)?, verify::parse(&pl, &pn)?))
+    if api::is_api_plugin(&pl) {
+        let checked = api::verify::check_one(&api::ApiFiles {
+            catalog: &c,
+            catalog_shown: &cn,
+            plugin: &pl,
+            plugin_shown: &pn,
+            id: &p.id,
+            version: &p.version,
+        })?;
+        return Ok(PluginData::Api(Box::new(checked)));
+    }
+    Ok(PluginData::Programs(
+        verify::parse(&c, &cn)?,
+        verify::parse(&pl, &pn)?,
+    ))
+}
+
+/// One operation as an update compares it.
+struct OpSummary {
+    id: String,
+    class: String,
+    /// The program, or the method, host and path.
+    what: String,
+    def_sha256: String,
+}
+
+impl PluginData {
+    fn ops(&self) -> Vec<OpSummary> {
+        match self {
+            PluginData::Programs(c, _) => {
+                c.op.iter()
+                    .map(|o| OpSummary {
+                        id: o.id.clone(),
+                        class: o.class.clone(),
+                        what: o.program.clone(),
+                        def_sha256: def_sha256(o),
+                    })
+                    .collect()
+            }
+            PluginData::Api(p) => p
+                .catalog
+                .file
+                .op
+                .iter()
+                .map(|o| OpSummary {
+                    id: o.id.clone(),
+                    class: o.class.clone(),
+                    what: api::describe::request_of(p, o),
+                    def_sha256: api::digest::def_sha256(&p.catalog, o),
+                })
+                .collect(),
+        }
+    }
+    fn types(&self) -> Vec<&str> {
+        match self {
+            PluginData::Programs(_, p) => p.types.iter().map(|t| t.name.as_str()).collect(),
+            PluginData::Api(p) => p.plugin.types.iter().map(|t| t.name.as_str()).collect(),
+        }
+    }
+    fn kind(&self) -> &'static str {
+        match self {
+            PluginData::Programs(..) => "programs on targets (format 1)",
+            PluginData::Api(_) => "external HTTPS API (format 2)",
+        }
+    }
 }
 
 /// What an update changes against the installed version `old` (TG-08,
@@ -1305,10 +1480,9 @@ fn installed_catalog(spec: &RootSpec, kind: Kind, p: &Pin) -> Result<(CatalogFil
 /// version direction. Shown in the plan and in the JSON `changes`.
 fn update_changes(
     old_pin: &Pin,
-    old: &(CatalogFile, PluginFile),
+    old: &PluginData,
     new_version: &str,
-    catalog: &CatalogFile,
-    plugin: &PluginFile,
+    new: &PluginData,
 ) -> Vec<String> {
     let mut out = Vec::new();
     if old_pin.version != new_version {
@@ -1322,31 +1496,36 @@ fn update_changes(
             dir, old_pin.version, new_version
         ));
     }
-    for o in &catalog.op {
-        match old.0.op.iter().find(|x| x.id == o.id) {
-            None => out.push(format!("+ op {} ({}, {})", o.id, o.class, o.program)),
+    if old.kind() != new.kind() {
+        out.push(format!("~ kind: {} -> {}", old.kind(), new.kind()));
+    }
+    let (old_ops, new_ops) = (old.ops(), new.ops());
+    for o in &new_ops {
+        match old_ops.iter().find(|x| x.id == o.id) {
+            None => out.push(format!("+ op {} ({}, {})", o.id, o.class, o.what)),
             Some(x) if x.class != o.class => {
                 out.push(format!("~ op {} (class {} -> {})", o.id, x.class, o.class))
             }
-            Some(x) if def_sha256(x) != def_sha256(o) => {
+            Some(x) if x.def_sha256 != o.def_sha256 => {
                 out.push(format!("~ op {} (definition changed)", o.id))
             }
             Some(_) => {}
         }
     }
-    for x in &old.0.op {
-        if !catalog.op.iter().any(|o| o.id == x.id) {
+    for x in &old_ops {
+        if !new_ops.iter().any(|o| o.id == x.id) {
             out.push(format!("- op {}", x.id));
         }
     }
-    for t in &plugin.types {
-        if !old.1.types.iter().any(|x| x.name == t.name) {
-            out.push(format!("+ type {}", t.name));
+    let (old_types, new_types) = (old.types(), new.types());
+    for t in &new_types {
+        if !old_types.contains(t) {
+            out.push(format!("+ type {}", t));
         }
     }
-    for x in &old.1.types {
-        if !plugin.types.iter().any(|t| t.name == x.name) {
-            out.push(format!("- type {}", x.name));
+    for x in &old_types {
+        if !new_types.contains(x) {
+            out.push(format!("- type {}", x));
         }
     }
     out
@@ -1933,16 +2112,18 @@ fn execute(
     r
 }
 
-/// The loader's verdict on one store plugin.
+/// The loader's verdict on one store plugin. A valid API plugin passes here
+/// (its files and records were checked), although no recipe can use it.
 pub(crate) fn verify_one(spec: &RootSpec, t: &PluginRef, dev: bool) -> Result<()> {
     let root = super::PluginRoot { dir: spec.open()? };
-    super::load_tiers(
+    super::load_all(
         &root,
         std::slice::from_ref(t),
         FIRST_PARTY_CATALOGS,
         &super::v2::V2Registry::release(),
         dev,
         &mut |_| {},
+        true,
     )
     .map(|_| ())
 }
@@ -2319,10 +2500,16 @@ pub use describe_pkg::*;
 /// catalog and plugin) on a package's catalog and plugin, with every
 /// operation of the catalog taken as attested and allowed: a package that
 /// fails them is refused before install or update writes anything.
-pub(crate) fn core_check(pkg: &Package) -> Result<()> {
+///
+/// `Some` for an external API plugin (`compat.plugin_format = 2`), which has
+/// its own rules.
+pub(crate) fn core_check(pkg: &Package) -> Result<Option<ApiPlugin>> {
     use super::format::{TrustedCatalog, TrustedPlugin};
     let id = pkg.id().to_string();
     let version = pkg.version().to_string();
+    if is_api(pkg) {
+        return api_check(pkg).map(Some).map_err(|p| p.error());
+    }
     let catalog: CatalogFile = verify::parse(&pkg.catalog, &package::catalog_path(&id, &version))?;
     let of = |class: &str| -> Vec<String> {
         catalog
@@ -2360,7 +2547,24 @@ pub(crate) fn core_check(pkg: &Package) -> Result<()> {
         &tp,
         &catalogs,
     )?;
-    Ok(())
+    Ok(None)
+}
+
+fn is_api(pkg: &Package) -> bool {
+    pkg.manifest.compat.plugin_format == api::FORMAT
+}
+
+/// Every rule of an API package, with all problems.
+fn api_check(pkg: &Package) -> std::result::Result<ApiPlugin, api::Problems> {
+    let (id, version) = (pkg.id(), pkg.version());
+    api::check(&api::ApiFiles {
+        catalog: &pkg.catalog,
+        catalog_shown: &package::catalog_path(id, version),
+        plugin: &pkg.plugin,
+        plugin_shown: &package::plugin_path(id, version),
+        id,
+        version,
+    })
 }
 
 fn openssh_fingerprint_of(pubkey: &str) -> String {
@@ -2391,6 +2595,15 @@ pub struct StoreRow {
     pub key_state_changed_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// `api` for an external API plugin; absent for every other plugin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<&'static str>,
+    /// `not available` for an external API plugin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution: Option<&'static str>,
+    /// Something to know that is not a problem (a reserved id).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -2463,7 +2676,16 @@ pub fn stores_report(
                 key_state: k.map(|k| k.state),
                 key_state_changed_at: k.map(|k| k.state_changed_at.clone()),
                 reason: None,
+                kind: None,
+                execution: None,
+                notice: api::reserved_id_notice(&p.id),
             };
+            // From the pinned bytes; a file that cannot be read is reported
+            // by the check below.
+            if pinned_is_api(spec, kind, p) {
+                row.kind = Some("api");
+                row.execution = Some("not available");
+            }
             if let Ok(Some(a)) = admit(&snap.store, kind, &p.id, &p.version) {
                 row.allowed_mutate = a
                     .grant
@@ -2507,6 +2729,22 @@ pub fn stores_report(
             .count();
     }
     Ok(out)
+}
+
+/// Whether the installed plugin file of a pin is an API plugin. `false` when
+/// it cannot be read.
+fn pinned_is_api(spec: &RootSpec, kind: Kind, p: &Pin) -> bool {
+    let read = || -> Result<bool> {
+        let root = spec.open()?;
+        let mut dir = data_dir(kind);
+        dir.push("plugins".into());
+        let Some(d) = open_path(&root, &dir)? else {
+            return Ok(false);
+        };
+        let l = d.read_file_nolink(&data_file_names(kind, p).1, verify::MAX_FILE_BYTES)?;
+        Ok(l.sha256 == p.plugin_sha256 && api::is_api_plugin(&l.bytes))
+    };
+    read().unwrap_or(false)
 }
 
 /// Verify the stored manifest and signature of a pin again.
@@ -2661,7 +2899,13 @@ pub fn stores_text(r: &StoresReport) -> String {
             .as_deref()
             .map(|k| k.chars().take(19).collect::<String>())
             .unwrap_or_else(|| "-".into());
-        let mutate = if p.allowed_mutate.is_empty() {
+        let mutate = if p.kind == Some("api") {
+            if p.reason.is_none() {
+                " (external API plugin: checked, execution not available)".to_string()
+            } else {
+                " (external API plugin: refused, execution not available)".to_string()
+            }
+        } else if p.allowed_mutate.is_empty() {
             " (mutate: none)".to_string()
         } else {
             format!(" (mutate: {})", p.allowed_mutate.join(", "))
@@ -2677,6 +2921,9 @@ pub fn stores_text(r: &StoresReport) -> String {
         ));
         if let Some(why) = &p.reason {
             out.push_str(&format!("      {}\n", why));
+        }
+        if let Some(n) = &p.notice {
+            out.push_str(&format!("      notice: {}\n", n));
         }
     }
     if r.development_hidden > 0 {

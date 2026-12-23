@@ -18,6 +18,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// The repository files of `components/repos.yaml` write `gpgcheck=0` (unsigned packages, README "Security
+/// limitations") and declare `accept_risk: [package-trust]` (v1.22.0); a run passes
+/// `--accept-risk package-trust`, as the README says.
+fn run_os(recipe: &Path, mode: Mode, sudo: bool, fake: FakeTarget) -> RunReport {
+    try_run_recipe_fake_accepting(
+        recipe,
+        mode,
+        sudo,
+        fake,
+        &[sinter::allowance::RiskRule::PackageTrust],
+    )
+    .unwrap_or_else(|e| panic!("fake run failed: {}", e.message))
+}
+
 const ENTRIES: [&str; 3] = ["all-in-one", "controller", "compute"];
 
 /// Distinct dummy secrets: a leak of any of them in an output is found by name.
@@ -651,7 +665,7 @@ fn assert_plan_ok(r: &RunReport) {
 fn plan_of_every_entry_completes_on_a_host_whose_package_accounts_exist() {
     let dir = workdir("os-plan", false);
     for e in ENTRIES {
-        let r = run_recipe_fake(
+        let r = run_os(
             &dir.join(format!("{e}.yaml")),
             Mode::Plan,
             true,
@@ -673,7 +687,7 @@ fn plan_on_a_fresh_host_defers_what_depends_on_a_command_and_does_not_guess_pack
     // are Unknown ("?"), not errors and not guesses. Without the command in the chain, plan would stop with an
     // unknown-account error (see the dependency verification report).
     let dir = workdir("os-plan-fresh", false);
-    let r = run_recipe_fake(&dir.join("all-in-one.yaml"), Mode::Plan, true, rocky());
+    let r = run_os(&dir.join("all-in-one.yaml"), Mode::Plan, true, rocky());
     assert_plan_ok(&r);
     for id in [
         "keystone_conf",
@@ -702,13 +716,13 @@ fn plan_on_a_fresh_host_defers_what_depends_on_a_command_and_does_not_guess_pack
 #[test]
 fn rendered_configuration_matches_the_hagistack_settings() {
     let dir = workdir_with("os-render", true, true);
-    let aio = run_recipe_fake(
+    let aio = run_os(
         &dir.join("all-in-one.yaml"),
         Mode::Plan,
         true,
         rocky_with_placeholders(),
     );
-    let comp = run_recipe_fake(
+    let comp = run_os(
         &dir.join("compute.yaml"),
         Mode::Plan,
         true,
@@ -806,13 +820,13 @@ fn no_secret_reaches_any_output_of_plan_or_apply() {
     let dir = workdir("os-leak", false);
     let all_secrets: Vec<String> = SECRET_KEYS.iter().map(|k| secret_value(k)).collect();
     for e in ENTRIES {
-        let plan = run_recipe_fake(
+        let plan = run_os(
             &dir.join(format!("{e}.yaml")),
             Mode::Plan,
             true,
             rocky_with_package_accounts(),
         );
-        let apply = run_recipe_fake(
+        let apply = run_os(
             &dir.join(format!("{e}.yaml")),
             Mode::Apply,
             true,
@@ -1144,4 +1158,21 @@ fn the_rpm_repository_is_served_over_http_before_any_package_needs_it() {
         !site.contains("value: \"file://"),
         "file:// repositories are unusable with the package resource"
     );
+}
+
+/// v1.22.0: without `--accept-risk package-trust` the plan refuses the repository files that write
+/// `gpgcheck=0` (rule package-trust), naming the file and the section, never a value.
+#[test]
+fn without_the_run_flag_the_unsigned_repositories_are_refused() {
+    let dir = workdir("os-no-accept", false);
+    let e = try_run_recipe_fake(&dir.join("all-in-one.yaml"), Mode::Plan, true, rocky())
+        .err()
+        .expect("plan refuses gpgcheck=0 without the run flag");
+    assert!(e.message.contains("rule package-trust"), "{}", e.message);
+    assert!(
+        e.message.contains("--accept-risk package-trust"),
+        "{}",
+        e.message
+    );
+    assert!(e.message.contains("[sinter-"), "{}", e.message);
 }
