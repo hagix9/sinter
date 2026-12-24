@@ -4,6 +4,8 @@ All notable changes to Sinter are documented in this file.
 
 ## [Unreleased]
 
+## [1.23.0] - 2026-12-25
+
 ### Added
 
 - `sinter approve` can ask in four ways: `strict` (type 16 hex digits, the default, unchanged), `short` (type a 4-character code shown on its own line), `confirm` (`y`) and `auto` (no question). Chosen with `--mode` or in the approver's own `~/.config/sinter/config.toml` (`[approval] mode`), never by a recipe, project file, inventory, target or plugin. Requests that can cut the management connection or accept a risk always need at least the 4-character code. What an approval binds, its checks at `apply`, its expiry, single use and the ledger are unchanged; the ledger also records the mode. Tunnel approvals are not affected.
@@ -28,6 +30,24 @@ All notable changes to Sinter are documented in this file.
 - A failed service handler or `service` resource says why: the exit status and first error line of `systemctl`, a missing or masked unit, or the state afterwards, and where to look on the target. Before, a handler said only that it failed. Sensitive ones stay redacted.
 - Docs: `sinter apply` takes no lock on the host, so applies to one host must run one after the other, wherever they start; after a lost connection or exit 6 check the host before anything else, and do not repeat the apply automatically. This was true of every earlier version and is now said beside `apply`.
 - Docs: the getting-started pages use `--sudo` in `plan` as in `apply`, no longer state a wrong number of resource types, and the troubleshooting page lists exit code 8.
+
+### Known limitations
+
+- The released artifact is x86_64 only. EL 8 is an SSH target only: the released controller needs glibc 2.34. Rocky Linux 8 and AlmaLinux 8 are verified as SSH targets; RHEL 8 is not verified.
+- Plugin format 2 (external HTTPS APIs) cannot run in this release; it can be checked, signed, installed and removed, and may change until the first release that can run it.
+- Third-party plugins are installed from a local file (no URL, GitHub or registry). A signature shows who published a package, not that it is safe, and plugin operations run without an OS sandbox.
+- `package-trust` judges the content that Sinter writes. It is not a guarantee about the packages of the whole system: removing a configuration file, commands and changes made outside Sinter are not judged.
+- DNF 5, version pins in package names (`NAME-VERSION`) and APT foreign architectures are not supported.
+- Tunnel Apply host lock: one machine written under two names with a different pinned host key for each is not seen as one host. Use one name per machine or pin the same key (see the Tunnel apply guide).
+- `sinter apply` takes no lock on the target host: applies to one host must run one after the other, wherever they start.
+- A changed configuration file whose service handler did not run (an apply that stopped, or a change made elsewhere) is found by `sinter audit` when the file is newer than the service, but the next `apply` does not restart the service by itself.
+- `checks:` work with `sinter audit` in the CLI only. A check says what was observed at that moment; it is not monitoring, and nothing is reported about parts without a check.
+- JUnit XML was checked for form and content; reading it with a real Jenkins server is not verified.
+- Hosts of one run are applied one after the other. There is no built-in parallel, batch or canary mode; the guide on applying in stages shows the way with separate runs.
+- Encrypted collection is refused on RHEL 8 / 9 / 10, the expiry fence on RHEL 8, and both on every other system that is not measured.
+- `journald-storage.yaml` is for the plain CLI only. If `/var/log/journal` is deleted by hand after a finished run, `audit` does not report it before the next boot.
+- A new file or directory gets the SELinux type the kernel gives it from its parent directory, as with manual work; `selinux_relabel` reports a difference from the policy default.
+- The connection of ChatGPT through Secure MCP Tunnel has not completed its formal acceptance test (HOLD / NOT-RUN).
 
 ## [1.22.0] - 2026-12-24
 
