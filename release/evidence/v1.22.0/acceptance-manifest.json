@@ -1,0 +1,836 @@
+{
+  "schema": "sinter-acceptance-manifest/2",
+  "acceptance_scope": "full",
+  "required_targets": [
+    "ubuntu2404",
+    "ubuntu2604",
+    "rocky9",
+    "rocky10",
+    "rhel9",
+    "rhel10",
+    "alma9",
+    "alma10"
+  ],
+  "abi": {
+    "dt_needed": [
+      "ld-linux-x86-64.so.2",
+      "libc.so.6",
+      "libcrypto.so.3",
+      "libgcc_s.so.1",
+      "libm.so.6",
+      "libssl.so.3"
+    ],
+    "max_glibc": "GLIBC_2.34",
+    "max_openssl": "OPENSSL_3.0.0"
+  },
+  "candidate": {
+    "version": "1.22.0",
+    "tag": "v1.22.0",
+    "source_commit": "f1c8b8db8907684c5bf561a70acc552e9d2f16ea",
+    "artifact": {
+      "filename": "sinter-v1.22.0-linux-x86_64.tar.gz",
+      "sha256": "51de76084c1f9314f0e6aa9496c7582dc42b3132648d5e2d92c1ab3397605f75",
+      "size_bytes": 8427602
+    },
+    "executable_sha256": "97f967bacd11ec9febe3438b24c6be2591f570d7c8714867b8f581b3eabfa03b",
+    "build": {
+      "baseline": "Rocky Linux 9.9 (Blue Onyx) x86_64",
+      "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+      "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+      "max_glibc": "GLIBC_2.34"
+    }
+  },
+  "harness": {
+    "name": "sinter release acceptance harness (run-target-ssh.sh on native x86_64 Hyper-V guests)",
+    "version": "f1c8b8db8907684c5bf561a70acc552e9d2f16ea",
+    "files": [
+      {
+        "path": "harness/PROVENANCE.json",
+        "sha256": "bb257f1c556263fdb9685effbfeac30b9ad283743c9171fc4dcc314aa47d8bdf"
+      },
+      {
+        "path": "harness/acceptance-target.sh",
+        "sha256": "998cfc8f4cc202c3b4599da8f257dfee10ca6dcfac4294ba5a7babf9529fdfd5"
+      },
+      {
+        "path": "harness/applicability.json",
+        "sha256": "b032a293b9328d40992683523bfb56683940e92e356ac6a16a8cfaa696e0276e"
+      },
+      {
+        "path": "harness/classify-results.py",
+        "sha256": "4eec404f979a9207d0d09c9f6a8ff7ff117411b114f154be312b7533cc146e19"
+      },
+      {
+        "path": "harness/compat-profiles.json",
+        "sha256": "5d25236b799a20bc0012953c28b9296ab24c7ac7fcd8e7b8c7142fa8b11f6c88"
+      },
+      {
+        "path": "harness/expected-check-ids.txt",
+        "sha256": "7d39db58969aa2317ab681f1c3701991e6fa7eddc38347815a46494e170a4c1e"
+      },
+      {
+        "path": "harness/raw-verdict.py",
+        "sha256": "323ec9de0684ba57923dfe262636b4b0d0bc2ea5337ac6f184a33a2101d32a19"
+      },
+      {
+        "path": "harness/remote-cleanup.sh",
+        "sha256": "0bb9660703959a3edf91430f52355225578b0355376f75dd05fd9efaef989255"
+      },
+      {
+        "path": "harness/run-acceptance-wrapper.sh",
+        "sha256": "2545c85b87ddfbd4b4c4ad024eb9c7b9ed247369bdf821adeaa65d75041138fc"
+      },
+      {
+        "path": "harness/run-target-ssh.sh",
+        "sha256": "69cff98f20154e0fce8c8d5d17b9280be537f4ae9a40262d246fc3c82d674e9c"
+      },
+      {
+        "path": "harness/target-prep.sh",
+        "sha256": "2b603d618505845a21ea333d889c7570b20fa8ec8dbcac78811810dd2b475582"
+      }
+    ],
+    "runner": "run-target-ssh.sh <target-label> <out> no (unchanged RC harness; one fresh native x86_64 guest per label, Hyper-V, from a digest-checked local base image; every label full, no profile; task-local controller invoking the candidate's run-target-ssh.sh per label)",
+    "operator": "release maintainer (agent-run, local x86_64 Hyper-V host)"
+  },
+  "run": {
+    "started_at": "2026-12-24T00:39:36Z",
+    "finished_at": "2026-12-24T02:14:02Z"
+  },
+  "linux_validation": {
+    "os_name": "Ubuntu",
+    "os_version": "24.04",
+    "arch": "x86_64",
+    "source_commit": "f1c8b8db8907684c5bf561a70acc552e9d2f16ea",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+    "started_at": "2026-12-23T19:34:24Z",
+    "finished_at": "2026-12-23T20:23:18Z",
+    "linux_only_suites": [
+      "tests/backup_tree_real.rs",
+      "tests/cli.rs",
+      "tests/commands.rs",
+      "tests/engine.rs",
+      "tests/file_safety.rs",
+      "tests/fs2_script_real.rs",
+      "tests/fsvtree_script_real.rs",
+      "tests/handlers.rs",
+      "tests/limit_lab.rs",
+      "tests/multihost_lab.rs",
+      "tests/package_service.rs",
+      "tests/remediation.rs",
+      "tests/truthfulness.rs"
+    ],
+    "steps": [
+      {
+        "name": "root-fmt",
+        "command": "cargo fmt --check",
+        "result": "PASS",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "name": "root-clippy",
+        "command": "cargo clippy --locked --all-targets --all-features -- -D warnings",
+        "result": "PASS",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "name": "root-test",
+        "command": "env SINTER_TEST_STRICT=1 SINTER_TEST_LOCAL_SSHD=1 cargo test --locked --all-targets --all-features",
+        "result": "PASS",
+        "passed": 5700,
+        "failed": 0,
+        "ignored": 3
+      },
+      {
+        "name": "installer-test",
+        "command": "python3 tests/installer/test_install.py",
+        "result": "PASS",
+        "passed": 57,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "name": "checker-test",
+        "command": "python3 -m unittest discover -s release/tests",
+        "result": "PASS",
+        "passed": 969,
+        "failed": 0,
+        "ignored": 4
+      },
+      {
+        "name": "gateway-fmt",
+        "command": "cargo fmt --manifest-path gateway/Cargo.toml --check",
+        "result": "PASS",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "name": "gateway-clippy",
+        "command": "cargo clippy --manifest-path gateway/Cargo.toml --locked --all-targets --all-features -- -D warnings",
+        "result": "PASS",
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0
+      },
+      {
+        "name": "gateway-test",
+        "command": "cargo test --manifest-path gateway/Cargo.toml --locked --all-targets --all-features",
+        "result": "PASS",
+        "passed": 202,
+        "failed": 0,
+        "ignored": 0
+      }
+    ],
+    "verdict": "PASS",
+    "log": {
+      "path": "validation/linux-gate.log",
+      "sha256": "d812d022abce73929441f6396920a3eae6648d50ff8ec82d9e01ef5eedf7b222"
+    }
+  },
+  "targets": [
+    {
+      "label": "ubuntu2404",
+      "os_name": "Ubuntu",
+      "os_version": "24.04",
+      "arch": "x86_64",
+      "image": "ubuntu2404-base.vhdx",
+      "started_at": "2026-12-24T02:09:04Z",
+      "finished_at": "2026-12-24T02:14:02Z",
+      "artifact_sha256": "51de76084c1f9314f0e6aa9496c7582dc42b3132648d5e2d92c1ab3397605f75",
+      "executable_sha256": "97f967bacd11ec9febe3438b24c6be2591f570d7c8714867b8f581b3eabfa03b",
+      "version_output": "sinter 1.22.0",
+      "environment": {
+        "execution": "native",
+        "driver": "ssh"
+      },
+      "checks": {
+        "total": 154,
+        "passed": 132,
+        "failed": 0,
+        "skipped": 0,
+        "not_applicable": 22
+      },
+      "not_applicable_checks": [
+        {
+          "id": "nm-profile-crud",
+          "reason": "NM_NOT_INSTALLED"
+        },
+        {
+          "id": "v116-pg-plan",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v116-pg-apply",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v116-pg-reapply",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v116-pg-audit",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v117-kernel-core-multiversion",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-dnf-arch-qualified-unavailable",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-dnf-arch-qualified",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-dnf-arch-qualified-remove",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-sysctl-slash-name",
+          "reason": "NOT_RHEL_FAMILY"
+        },
+        {
+          "id": "v122-selinux-boolean",
+          "reason": "SELINUX_NOT_INSTALLED"
+        },
+        {
+          "id": "v122-nm-mtu-zone",
+          "reason": "NM_NOT_INSTALLED"
+        },
+        {
+          "id": "v122-nm-checkpoint-rollback",
+          "reason": "NM_NOT_INSTALLED"
+        },
+        {
+          "id": "v122-crypto-policy-el10-weaker",
+          "reason": "NOT_EL10_CRYPTO_CASE"
+        },
+        {
+          "id": "v122-weak-deps-dnf",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-weak-deps-approval-bound",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-package-trust-ordinary",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-package-trust-refused",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-package-trust-allowed",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-package-trust-rpm-macro",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-package-trust-unsigned-install",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-dnf-apply",
+          "reason": "NOT_DNF_HOST"
+        }
+      ],
+      "verdict": "PASS",
+      "log": {
+        "path": "logs/ubuntu2404.log",
+        "sha256": "eb06816b02ca4187abd7d311371c372f41396aaf745d259742b57a166c7cc242"
+      }
+    },
+    {
+      "label": "ubuntu2604",
+      "os_name": "Ubuntu",
+      "os_version": "26.04",
+      "arch": "x86_64",
+      "image": "ubuntu2604-base.vhdx",
+      "started_at": "2026-12-24T02:00:59Z",
+      "finished_at": "2026-12-24T02:06:11Z",
+      "artifact_sha256": "51de76084c1f9314f0e6aa9496c7582dc42b3132648d5e2d92c1ab3397605f75",
+      "executable_sha256": "97f967bacd11ec9febe3438b24c6be2591f570d7c8714867b8f581b3eabfa03b",
+      "version_output": "sinter 1.22.0",
+      "environment": {
+        "execution": "native",
+        "driver": "ssh"
+      },
+      "checks": {
+        "total": 154,
+        "passed": 132,
+        "failed": 0,
+        "skipped": 0,
+        "not_applicable": 22
+      },
+      "not_applicable_checks": [
+        {
+          "id": "nm-profile-crud",
+          "reason": "NM_NOT_INSTALLED"
+        },
+        {
+          "id": "v116-pg-plan",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v116-pg-apply",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v116-pg-reapply",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v116-pg-audit",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v117-kernel-core-multiversion",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-dnf-arch-qualified-unavailable",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-dnf-arch-qualified",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-dnf-arch-qualified-remove",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-sysctl-slash-name",
+          "reason": "NOT_RHEL_FAMILY"
+        },
+        {
+          "id": "v122-selinux-boolean",
+          "reason": "SELINUX_NOT_INSTALLED"
+        },
+        {
+          "id": "v122-nm-mtu-zone",
+          "reason": "NM_NOT_INSTALLED"
+        },
+        {
+          "id": "v122-nm-checkpoint-rollback",
+          "reason": "NM_NOT_INSTALLED"
+        },
+        {
+          "id": "v122-crypto-policy-el10-weaker",
+          "reason": "NOT_EL10_CRYPTO_CASE"
+        },
+        {
+          "id": "v122-weak-deps-dnf",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-weak-deps-approval-bound",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-package-trust-ordinary",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-package-trust-refused",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-package-trust-allowed",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-package-trust-rpm-macro",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-package-trust-unsigned-install",
+          "reason": "NOT_DNF_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-dnf-apply",
+          "reason": "NOT_DNF_HOST"
+        }
+      ],
+      "verdict": "PASS",
+      "log": {
+        "path": "logs/ubuntu2604.log",
+        "sha256": "aca63744bbaf3acc74a3e13242dab13295ccc2069be4975cac868b5fe899562c"
+      }
+    },
+    {
+      "label": "rocky9",
+      "os_name": "Rocky Linux",
+      "os_version": "9.9",
+      "arch": "x86_64",
+      "image": "rocky9-base.vhdx",
+      "started_at": "2026-12-24T00:59:26Z",
+      "finished_at": "2026-12-24T01:08:16Z",
+      "artifact_sha256": "51de76084c1f9314f0e6aa9496c7582dc42b3132648d5e2d92c1ab3397605f75",
+      "executable_sha256": "97f967bacd11ec9febe3438b24c6be2591f570d7c8714867b8f581b3eabfa03b",
+      "version_output": "sinter 1.22.0",
+      "environment": {
+        "execution": "native",
+        "driver": "ssh"
+      },
+      "checks": {
+        "total": 154,
+        "passed": 146,
+        "failed": 0,
+        "skipped": 0,
+        "not_applicable": 8
+      },
+      "not_applicable_checks": [
+        {
+          "id": "v117-kernel-core-multiversion",
+          "reason": "KERNEL_SINGLE_VERSION"
+        },
+        {
+          "id": "v122-selinux-boolean-unsupported",
+          "reason": "SELINUX_PRESENT"
+        },
+        {
+          "id": "v122-crypto-policy-el10-weaker",
+          "reason": "NOT_EL10_CRYPTO_CASE"
+        },
+        {
+          "id": "v122-recommends-apt",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-package-trust-apt",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-apt-plan",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-apt-apply",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-mismatch",
+          "reason": "NOT_APT_HOST"
+        }
+      ],
+      "verdict": "PASS",
+      "log": {
+        "path": "logs/rocky9.log",
+        "sha256": "45e2719627244abd37e09cf2ab0e59ae73a258ee5855b5c1451c5db020199a7b"
+      }
+    },
+    {
+      "label": "rocky10",
+      "os_name": "Rocky Linux",
+      "os_version": "10.3",
+      "arch": "x86_64",
+      "image": "rocky10-base.vhdx",
+      "started_at": "2026-12-24T01:11:10Z",
+      "finished_at": "2026-12-24T01:19:18Z",
+      "artifact_sha256": "51de76084c1f9314f0e6aa9496c7582dc42b3132648d5e2d92c1ab3397605f75",
+      "executable_sha256": "97f967bacd11ec9febe3438b24c6be2591f570d7c8714867b8f581b3eabfa03b",
+      "version_output": "sinter 1.22.0",
+      "environment": {
+        "execution": "native",
+        "driver": "ssh"
+      },
+      "checks": {
+        "total": 154,
+        "passed": 145,
+        "failed": 0,
+        "skipped": 0,
+        "not_applicable": 9
+      },
+      "not_applicable_checks": [
+        {
+          "id": "v116-dnf-module",
+          "reason": "NO_MODULE_STREAMS"
+        },
+        {
+          "id": "v122-dnf-arch-qualified",
+          "reason": "MULTILIB_NOT_INSTALLABLE"
+        },
+        {
+          "id": "v122-dnf-arch-qualified-remove",
+          "reason": "MULTILIB_NOT_INSTALLABLE"
+        },
+        {
+          "id": "v122-selinux-boolean-unsupported",
+          "reason": "SELINUX_PRESENT"
+        },
+        {
+          "id": "v122-recommends-apt",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-package-trust-apt",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-apt-plan",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-apt-apply",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-mismatch",
+          "reason": "NOT_APT_HOST"
+        }
+      ],
+      "verdict": "PASS",
+      "log": {
+        "path": "logs/rocky10.log",
+        "sha256": "5dd5e88887939c0fe923cf09cfe03449868231936945b44424fa54b87d89edfc"
+      }
+    },
+    {
+      "label": "rhel9",
+      "os_name": "Red Hat Enterprise Linux",
+      "os_version": "9.9",
+      "arch": "x86_64",
+      "image": "rhel9-base.vhdx",
+      "started_at": "2026-12-24T00:39:36Z",
+      "finished_at": "2026-12-24T00:48:09Z",
+      "artifact_sha256": "51de76084c1f9314f0e6aa9496c7582dc42b3132648d5e2d92c1ab3397605f75",
+      "executable_sha256": "97f967bacd11ec9febe3438b24c6be2591f570d7c8714867b8f581b3eabfa03b",
+      "version_output": "sinter 1.22.0",
+      "environment": {
+        "execution": "native",
+        "driver": "ssh"
+      },
+      "checks": {
+        "total": 154,
+        "passed": 146,
+        "failed": 0,
+        "skipped": 0,
+        "not_applicable": 8
+      },
+      "not_applicable_checks": [
+        {
+          "id": "v117-kernel-core-multiversion",
+          "reason": "KERNEL_SINGLE_VERSION"
+        },
+        {
+          "id": "v122-selinux-boolean-unsupported",
+          "reason": "SELINUX_PRESENT"
+        },
+        {
+          "id": "v122-crypto-policy-el10-weaker",
+          "reason": "NOT_EL10_CRYPTO_CASE"
+        },
+        {
+          "id": "v122-recommends-apt",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-package-trust-apt",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-apt-plan",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-apt-apply",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-mismatch",
+          "reason": "NOT_APT_HOST"
+        }
+      ],
+      "verdict": "PASS",
+      "log": {
+        "path": "logs/rhel9.log",
+        "sha256": "612397a7a9303c07206b57ff8ebf0432cd944e8893d87996535ab68822fdf353"
+      }
+    },
+    {
+      "label": "rhel10",
+      "os_name": "Red Hat Enterprise Linux",
+      "os_version": "10.3",
+      "arch": "x86_64",
+      "image": "rhel10-base.vhdx",
+      "started_at": "2026-12-24T00:49:41Z",
+      "finished_at": "2026-12-24T00:57:42Z",
+      "artifact_sha256": "51de76084c1f9314f0e6aa9496c7582dc42b3132648d5e2d92c1ab3397605f75",
+      "executable_sha256": "97f967bacd11ec9febe3438b24c6be2591f570d7c8714867b8f581b3eabfa03b",
+      "version_output": "sinter 1.22.0",
+      "environment": {
+        "execution": "native",
+        "driver": "ssh"
+      },
+      "checks": {
+        "total": 154,
+        "passed": 144,
+        "failed": 0,
+        "skipped": 0,
+        "not_applicable": 10
+      },
+      "not_applicable_checks": [
+        {
+          "id": "v116-dnf-module",
+          "reason": "NO_MODULE_STREAMS"
+        },
+        {
+          "id": "v117-kernel-core-multiversion",
+          "reason": "KERNEL_SINGLE_VERSION"
+        },
+        {
+          "id": "v122-dnf-arch-qualified",
+          "reason": "MULTILIB_NOT_INSTALLABLE"
+        },
+        {
+          "id": "v122-dnf-arch-qualified-remove",
+          "reason": "MULTILIB_NOT_INSTALLABLE"
+        },
+        {
+          "id": "v122-selinux-boolean-unsupported",
+          "reason": "SELINUX_PRESENT"
+        },
+        {
+          "id": "v122-recommends-apt",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-package-trust-apt",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-apt-plan",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-apt-apply",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-mismatch",
+          "reason": "NOT_APT_HOST"
+        }
+      ],
+      "verdict": "PASS",
+      "log": {
+        "path": "logs/rhel10.log",
+        "sha256": "0e4f38269cf5d4b0a5275554632515473c92f776d52bf6c2b2bc6e00304f99ed"
+      }
+    },
+    {
+      "label": "alma9",
+      "os_name": "AlmaLinux",
+      "os_version": "9.9",
+      "arch": "x86_64",
+      "image": "alma9-base.vhdx",
+      "started_at": "2026-12-24T01:22:59Z",
+      "finished_at": "2026-12-24T01:31:17Z",
+      "artifact_sha256": "51de76084c1f9314f0e6aa9496c7582dc42b3132648d5e2d92c1ab3397605f75",
+      "executable_sha256": "97f967bacd11ec9febe3438b24c6be2591f570d7c8714867b8f581b3eabfa03b",
+      "version_output": "sinter 1.22.0",
+      "environment": {
+        "execution": "native",
+        "driver": "ssh"
+      },
+      "checks": {
+        "total": 154,
+        "passed": 146,
+        "failed": 0,
+        "skipped": 0,
+        "not_applicable": 8
+      },
+      "not_applicable_checks": [
+        {
+          "id": "v117-kernel-core-multiversion",
+          "reason": "KERNEL_SINGLE_VERSION"
+        },
+        {
+          "id": "v122-selinux-boolean-unsupported",
+          "reason": "SELINUX_PRESENT"
+        },
+        {
+          "id": "v122-crypto-policy-el10-weaker",
+          "reason": "NOT_EL10_CRYPTO_CASE"
+        },
+        {
+          "id": "v122-recommends-apt",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-package-trust-apt",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-apt-plan",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-apt-apply",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-mismatch",
+          "reason": "NOT_APT_HOST"
+        }
+      ],
+      "verdict": "PASS",
+      "log": {
+        "path": "logs/alma9.log",
+        "sha256": "60e5c63141a9cbc5ff2996c14ab8e73e568dff93dfc87dedff35386c5f6d2da7"
+      }
+    },
+    {
+      "label": "alma10",
+      "os_name": "AlmaLinux",
+      "os_version": "10.3",
+      "arch": "x86_64",
+      "image": "alma10-base.vhdx",
+      "started_at": "2026-12-24T01:33:45Z",
+      "finished_at": "2026-12-24T01:41:48Z",
+      "artifact_sha256": "51de76084c1f9314f0e6aa9496c7582dc42b3132648d5e2d92c1ab3397605f75",
+      "executable_sha256": "97f967bacd11ec9febe3438b24c6be2591f570d7c8714867b8f581b3eabfa03b",
+      "version_output": "sinter 1.22.0",
+      "environment": {
+        "execution": "native",
+        "driver": "ssh"
+      },
+      "checks": {
+        "total": 154,
+        "passed": 145,
+        "failed": 0,
+        "skipped": 0,
+        "not_applicable": 9
+      },
+      "not_applicable_checks": [
+        {
+          "id": "v116-dnf-module",
+          "reason": "NO_MODULE_STREAMS"
+        },
+        {
+          "id": "v122-dnf-arch-qualified",
+          "reason": "MULTILIB_NOT_INSTALLABLE"
+        },
+        {
+          "id": "v122-dnf-arch-qualified-remove",
+          "reason": "MULTILIB_NOT_INSTALLABLE"
+        },
+        {
+          "id": "v122-selinux-boolean-unsupported",
+          "reason": "SELINUX_PRESENT"
+        },
+        {
+          "id": "v122-recommends-apt",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-package-trust-apt",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-apt-plan",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-apt-apply",
+          "reason": "NOT_APT_HOST"
+        },
+        {
+          "id": "v122-pkg-side-effect-mismatch",
+          "reason": "NOT_APT_HOST"
+        }
+      ],
+      "verdict": "PASS",
+      "log": {
+        "path": "logs/alma10.log",
+        "sha256": "2e50dfd5c574be542d3d06742b38f134e663862bfb1deeb84a2d0fdca7bfb98b"
+      }
+    }
+  ],
+  "totals": {
+    "targets": 8,
+    "total": 1232,
+    "passed": 1136,
+    "failed": 0,
+    "skipped": 0,
+    "not_applicable": 96
+  },
+  "verdict": "GO",
+  "evidence_bundle": "sinter-v1.22.0-acceptance-evidence.tar.gz",
+  "sanitization": {
+    "allowed_literals": [
+      "apt"
+    ]
+  }
+}

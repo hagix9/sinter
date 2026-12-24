@@ -206,7 +206,7 @@ drift次元として報告します。
 | `hostname` | 拒否 | `hostnamectl`はD-Bus経由でsystemd-hostnamedに問い合わせ、そのサービスを起動しうる（bus activation） |
 | `kernel_module` | 拒否 | `modprobe -n`が何も変更しないことが、すべての対応OSで証明されていない |
 | `tuned` | 拒否 | `tuned-adm`はTuneDデーモンと通信し、`tuned-adm verify`（audit）に副作用がないことが未測定 |
-| `selinux_boolean` | 拒否（v1.22.0 の開発ライン） | MCP 向けのレビューが未了。観測で SELinux のポリシーストアを読み、すべての対応ターゲットでは未測定 |
+| `selinux_boolean` | 拒否（v1.22.0 で追加） | MCP 向けのレビューが未了。観測で SELinux のポリシーストアを読み、すべての対応ターゲットでは未測定 |
 | Resource Pluginのtype | 拒否 | `plugins:`は拒否。MCPにはplugin rootがない |
 
 受け付けるtypeのMCP経由での実ホスト測定はまだ行っていません。根拠は

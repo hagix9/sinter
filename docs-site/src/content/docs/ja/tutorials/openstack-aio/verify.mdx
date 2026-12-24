@@ -275,7 +275,7 @@ sed -i '/ sinter-openstack$/d' ~/.ssh/authorized_keys
 | 仮想マシン | CirrOS 0.6.3 が KVM で `ACTIVE`、ping と SSH が成功（再起動後も） |
 
 これらは 2026-10-17 の受入で、当時の Sinter（`3643945`）を使って得た結果です。
-まだ検証していないこと: このチュートリアルが現在取り出す Sinter（v1.22.0 の開発中、`--accept-risk package-trust` 付き）での実行、
+まだ検証していないこと: このチュートリアルが現在取り出す Sinter（v1.22.0 のソース、`--accept-risk package-trust` 付き）での実行、
 controller と compute を別のホストに分けた構成、SELinux Enforcing、署名付きのリポジトリ、
 外部から届く仮想マシン（floating IP）、アップグレード、リリース版のバイナリ、外部のリポジトリが後日も同じ結果になるか。
 

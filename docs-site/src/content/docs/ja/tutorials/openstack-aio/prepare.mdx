@@ -92,7 +92,7 @@ git log -1 --format='%H %s'
 34725f20a346820959dddcbd6d83293a61be60f3 feat: Sinter v1.22.0
 ```
 
-この commit は Sinter v1.22.0 の開発中のソースです。レシピは許可 `accept_risk: [package-trust]` を宣言し（手順 4）、Sinter は `--accept-risk` オプションを持ちます。
+この commit は、バージョン番号を上げる直前の Sinter v1.22.0 のソースです。レシピは許可 `accept_risk: [package-trust]` を宣言し（手順 4）、Sinter は `--accept-risk` オプションを持ちます。
 受入では `git clone` の代わりに、受入対象のレシピ（`0558b7b`）を含むソースを tar で転送しました。その製品のソース（`src/` など）は、より古い `3643945` でした（[1. 完成イメージと構成](/ja/tutorials/openstack-aio/overview/)の版の表を参照）。`tmux` は、長時間のコマンドを SSH の切断から守るために使います（受入では別の方法を使いました）。`attr`（`getfattr`）は、ビルダー自身に `builder.yaml` を適用するための Sinter の要件です。`openssl` は手順 4 の秘密の生成に使います（どちらも受入のイメージには入っていました）。
 
 ## 2-5. Sinter をインストールする
@@ -119,7 +119,7 @@ sinter 1.21.1
 accept-risk-ok
 ```
 
-開発中のソースなので、バージョン番号はまだ `1.21.1` と表示されます（番号は v1.22.0 のリリース時に変わります）。
+この commit のソースでは、バージョン番号はまだ `1.21.1` と表示されます（1.22.0 に変えたのは、これより後の commit です）。
 大事なのは `accept-risk-ok` です。手順 4 で使う `--accept-risk` オプションを、この Sinter が知っていることを表します。
 
 </TabItem>

@@ -6,7 +6,7 @@ description: Set one SELinux boolean, at runtime and persistently, with setseboo
 **Purpose:** declare the value of one SELinux boolean (for example
 `httpd_can_network_connect`), now and, by default, across reboots.
 
-New in the v1.22.0 development line (not released).
+New in v1.22.0.
 
 ## Synopsis
 

@@ -48,7 +48,7 @@ them (findings F-1 and A-1, re-checks S-1 to S-5):
 - the `dnf_repository` type (its `baseurl`, `mirrorlist`, `metalink` and
   `gpgkey` can point the package manager at another repository and key;
   packages from it run scripts as root);
-- the `selinux_boolean` type (v1.22.0 development line: a boolean can weaken
+- the `selinux_boolean` type (new in v1.22.0: a boolean can weaken
   SELinux confinement, and the type has not been reviewed for the approval
   path);
 - a `path` built from variables whose value, once the variables are applied,

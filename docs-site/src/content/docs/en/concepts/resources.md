@@ -11,7 +11,7 @@ for local Linux accounts [`group`](/en/reference/resources/group/) and
 [`user`](/en/reference/resources/user/), and
 [`postgresql_role`](/en/reference/resources/postgresql_role/) for a local
 PostgreSQL server, and, new in v1.16.0,
-[`file_merge`](/en/reference/resources/file_merge/), [`dnf_repository`](/en/reference/resources/dnf_repository/), [`dnf_module`](/en/reference/resources/dnf_module/), [`crypto_policy`](/en/reference/resources/crypto_policy/), [`sysctl`](/en/reference/resources/sysctl/), [`hostname`](/en/reference/resources/hostname/), [`tuned`](/en/reference/resources/tuned/), [`timezone`](/en/reference/resources/timezone/), [`locale`](/en/reference/resources/locale/) and [`kernel_module`](/en/reference/resources/kernel_module/); the v1.22.0 development line adds [`selinux_boolean`](/en/reference/resources/selinux_boolean/) (not released). From v1.9.0 a recipe can also enable data-only
+[`file_merge`](/en/reference/resources/file_merge/), [`dnf_repository`](/en/reference/resources/dnf_repository/), [`dnf_module`](/en/reference/resources/dnf_module/), [`crypto_policy`](/en/reference/resources/crypto_policy/), [`sysctl`](/en/reference/resources/sysctl/), [`hostname`](/en/reference/resources/hostname/), [`tuned`](/en/reference/resources/tuned/), [`timezone`](/en/reference/resources/timezone/), [`locale`](/en/reference/resources/locale/) and [`kernel_module`](/en/reference/resources/kernel_module/); v1.22.0 adds [`selinux_boolean`](/en/reference/resources/selinux_boolean/). From v1.9.0 a recipe can also enable data-only
 [Resource Plugins](/en/reference/resource-plugins/), which add types named
 `<plugin>.<name>`.
 

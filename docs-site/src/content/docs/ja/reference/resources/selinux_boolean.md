@@ -6,7 +6,7 @@ description: SELinux の boolean を 1 つ、実行時と永続の両方で sets
 **目的:** SELinux の boolean 1 つ（たとえば `httpd_can_network_connect`）の値
 を、今の値と、既定では再起動後の値の両方で宣言します。
 
-v1.22.0 の開発ラインで追加（未公開）。
+v1.22.0 で追加。
 
 ## 書式
 

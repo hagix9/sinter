@@ -1,9 +1,9 @@
 ---
 title: リソースリファレンス
-description: v1.21.1 に実装されているすべての組み込み Sinter リソースタイプ。
+description: v1.22.0 に実装されているすべての組み込み Sinter リソースタイプ。
 ---
 
-Sinter v1.21.1 は 23 の組み込みリソースタイプを実装しています。v1.22.0 の開発ラインで 24 番目の `selinux_boolean` を追加しました（未公開）（`postgresql_role` は v1.5.1 で追加、`systemd_timer` と `nm_connection` は v1.15.0 で追加、`file_merge`、`dnf_repository`、`dnf_module`、`crypto_policy`、`sysctl`、`hostname`、`tuned`、`timezone`、`locale`、`kernel_module` は v1.16.0 で追加、`ini_file` と `dnf_repository` のオプションは v1.19.0 で追加）。[Resource Plugins](/ja/reference/resource-plugins/) で追加することもできます。以下の
+Sinter v1.22.0 は 24 の組み込みリソースタイプを実装しています（`selinux_boolean` は v1.22.0 で追加、`postgresql_role` は v1.5.1 で追加、`systemd_timer` と `nm_connection` は v1.15.0 で追加、`file_merge`、`dnf_repository`、`dnf_module`、`crypto_policy`、`sysctl`、`hostname`、`tuned`、`timezone`、`locale`、`kernel_module` は v1.16.0 で追加、`ini_file` と `dnf_repository` のオプションは v1.19.0 で追加）。[Resource Plugins](/ja/reference/resource-plugins/) で追加することもできます。以下の
 パラメータはサポートされる完全なセットであり、未知の `with`
 フィールドはスキーマエラーです。
 
@@ -29,7 +29,7 @@ Sinter v1.21.1 は 23 の組み込みリソースタイプを実装していま�
 | [hostname](/ja/reference/resources/hostname/) | 静的ホスト名（v1.16.0 から） | `name` |
 | [tuned](/ja/reference/resources/tuned/) | 選択中の TuneD プロファイル（v1.16.0 から） | `profile` / `recommended` / `state: off`、`verify` |
 | [timezone](/ja/reference/resources/timezone/) | システムのタイムゾーン（v1.16.0 から） | `name` |
-| [selinux_boolean](/ja/reference/resources/selinux_boolean/) | SELinux の boolean 1 つ: 実行時の値と永続の値（v1.22.0 の開発ライン、未公開） | `name`、`value`、`persist` |
+| [selinux_boolean](/ja/reference/resources/selinux_boolean/) | SELinux の boolean 1 つ: 実行時の値と永続の値（v1.22.0 で追加） | `name`、`value`、`persist` |
 | [locale](/ja/reference/resources/locale/) | システムの既定ロケール（v1.16.0 から） | `lang`、`lc` |
 | [kernel_module](/ja/reference/resources/kernel_module/) | 今と起動時に読み込むカーネルモジュール、または blacklist（v1.16.0 から） | `name`、`state`、`runtime`、`persist` |
 | [postgresql_role](/ja/reference/resources/postgresql_role/) | ローカルの PostgreSQL サーバーのロール（v1.5.1 から） | `name`、`state`、`login`、`superuser`、…、`connection_limit`、`password_verifier` |

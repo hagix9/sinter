@@ -7,10 +7,9 @@ RHEL 9 and RHEL 10 x86_64 are supported, acceptance-tested managed targets.
 Both use the **dnf** package backend.
 
 **Acceptance references:** RHEL 9.9 x86_64 and RHEL 10.3 x86_64 passed the
-v1.21.1 full-scope release acceptance on the frozen release artifact: RHEL 9.9
-had 111 passed + 1 not applicable (single installed `kernel-core` version) and
-RHEL 10.3 had 110 passed + 2 not applicable (no DNF module streams; single
-installed `kernel-core` version), with 0 failed, 0 skipped and 0 not run on
+v1.22.0 full-scope release acceptance (154 checks each) on the frozen release
+artifact: RHEL 9.9 had 146 passed + 8 not applicable and RHEL 10.3 had
+144 passed + 10 not applicable, with 0 failed, 0 skipped and 0 not run on
 both. Not applicable is never counted as passed; the not-applicable checks
 are recorded with their reasons and proof lines in the acceptance manifest.
 This confirms RHEL 9.9 and RHEL 10.3 x86_64 only; other RHEL 9/10 minor
@@ -99,6 +98,6 @@ The corrected recipe of v1.21.0 was measured with the v1.21.0 release artifact o
 x86_64, together with the other supported targets: the journal is on disk right after `apply`.
 
 - Only x86_64 is validated; do not assume aarch64 support.
-- RHEL 9.9 and 10.3 are the v1.21.1 acceptance references — other RHEL 9/10 minors share the
+- RHEL 9.9 and 10.3 are the v1.22.0 acceptance references — other RHEL 9/10 minors share the
   same interfaces but are not individually verified.
 - Hashed `known_hosts` entries are not supported (same as all targets).

@@ -47,7 +47,7 @@ Sinter v1.17.0 は、次のフィールドと値を tunnel 経由で拒否しま
 - `dnf_repository` の type（`baseurl`、`mirrorlist`、`metalink`、`gpgkey` で
   パッケージマネージャを別のリポジトリと鍵に向けられ、そのパッケージが root で
   スクリプトを実行します）
-- `selinux_boolean` の type（v1.22.0 の開発ライン。boolean は SELinux の制限を
+- `selinux_boolean` の type（v1.22.0 で追加。boolean は SELinux の制限を
   弱められ、承認の経路のためのレビューを受けていません）
 - 変数で組み立てた `path` で、変数を適用した後の値が常に拒否されるパス
   （`.ssh` ディレクトリなど）や、パスの allow-list の外になるもの。v1.17.0 は

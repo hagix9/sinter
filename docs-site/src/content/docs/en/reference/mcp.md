@@ -205,7 +205,7 @@ commands actually sent (against a scripted target, not a real host).
 | `hostname` | refused | `hostnamectl` asks systemd-hostnamed over D-Bus, which can start that service (bus activation) |
 | `kernel_module` | refused | that `modprobe -n` changes nothing is not proven on every supported OS |
 | `tuned` | refused | `tuned-adm` talks to the TuneD daemon and `tuned-adm verify` (audit) is not measured to be free of side effects |
-| `selinux_boolean` | refused (v1.22.0 development line) | not reviewed for MCP yet: its observation reads the SELinux policy store and is not measured on every supported target |
+| `selinux_boolean` | refused (new in v1.22.0) | not reviewed for MCP yet: its observation reads the SELinux policy store and is not measured on every supported target |
 | Resource Plugin types | refused | `plugins:` is refused; MCP has no plugin root |
 
 The offered types are not yet measured through MCP on real hosts; the

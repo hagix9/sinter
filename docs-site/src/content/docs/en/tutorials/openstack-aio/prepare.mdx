@@ -92,7 +92,7 @@ git log -1 --format='%H %s'
 34725f20a346820959dddcbd6d83293a61be60f3 feat: Sinter v1.22.0
 ```
 
-This commit is the Sinter v1.22.0 development source: the recipes declare the allowance `accept_risk: [package-trust]` (step 4) and Sinter has the option `--accept-risk`.
+This commit is the Sinter v1.22.0 source just before the version number was raised: the recipes declare the allowance `accept_risk: [package-trust]` (step 4) and Sinter has the option `--accept-risk`.
 Instead of `git clone`, the acceptance copied a tar of the source with the accepted recipe (`0558b7b`); its product source (`src/` and so on) was the earlier `3643945` (see the version table in [1. Result and topology](/en/tutorials/openstack-aio/overview/)). `tmux` keeps long commands running if SSH disconnects (the acceptance used another method). `attr` (`getfattr`) is a Sinter requirement for applying `builder.yaml` to the builder itself; `openssl` generates the secrets in step 4 (the acceptance image had both).
 
 ## 2-5. Install Sinter
@@ -119,7 +119,7 @@ sinter 1.21.1
 accept-risk-ok
 ```
 
-The development source still reports the version number `1.21.1` (the number changes when v1.22.0 is released).
+The source of this commit still reports the version number `1.21.1`: the number was raised to 1.22.0 in a later commit.
 What matters is `accept-risk-ok`: this Sinter knows the option `--accept-risk` that step 4 uses.
 
 </TabItem>
