@@ -448,6 +448,17 @@ fn check_mcp_manifest_authority(doc: &Document) -> Result<(), ToolError> {
                 .to_string(),
         });
     }
+    // v1.23.0: a check looks at processes and listeners and may contact
+    // another host; no MCP profile says where it may, so it stays CLI-only.
+    if !doc.checks.is_empty() {
+        return Err(ToolError {
+            category: "invalid_manifest",
+            kind: Some("schema"),
+            message: "checks are not available over MCP or the Tunnel (CLI-only); \
+                      keep them in a recipe audited with sinter audit"
+                .to_string(),
+        });
+    }
     // v1.18.0 F3 (design §10.6, OD-F2 (a)): a probe's `read` (content) and
     // `digest` (sha256) are CLI-only; over MCP and the Tunnel they are
     // refused before anything is loaded or contacted. Where probes may look
@@ -1026,6 +1037,11 @@ fn tool_audit_host(args: &Value, reg: &TargetRegistry) -> Result<Value, ToolErro
             "errors": s.errors,
         },
     });
+    // Only Sinter's own findings can be here: declared checks are refused.
+    if let Some((list, counts)) = crate::output::audit_checks_json(&report) {
+        out["checks"] = list;
+        out["check_summary"] = counts;
+    }
     // v1.22.0 P2D-F04: as in a plan, never the SSH address.
     if !report.target_notices.is_empty() {
         out["target_notices"] = Value::Array(

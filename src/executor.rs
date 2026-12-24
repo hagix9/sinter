@@ -4838,6 +4838,22 @@ impl FakeExecutor {
     }
 
     fn exec_fake_one(&mut self, req: &ExecRequest) -> Output {
+        // v1.23.0: the scripted answer of an audit check. Without one, a
+        // service last changed state long after every scripted file.
+        let line = format!("{} {}", req.program, req.args.join(" "));
+        let since = "/usr/bin/systemctl show --property=ActiveState,ActiveEnterTimestamp,";
+        let scripted = match self.target.manager.net.answers.get(&line) {
+            Some(a) => Some(a.clone()),
+            None if line.starts_with(since) => Some((
+                0,
+                "ActiveState=active\nActiveEnterTimestamp=Thu 2099-01-01 00:00:00 UTC\nStateChangeTimestamp=Thu 2099-01-01 00:00:00 UTC\n".to_string(),
+                String::new(),
+            )),
+            None => None,
+        };
+        if let Some((code, stdout, stderr)) = scripted {
+            return Self::exited(code, stdout, stderr);
+        }
         // `setpriv --reuid U --regid G ... -- prog args`: serve `prog` as U:G.
         if req.program.rsplit('/').next() == Some("setpriv") {
             let a = &req.args;

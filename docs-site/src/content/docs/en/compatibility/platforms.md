@@ -158,6 +158,9 @@ machines against Enterprise Linux 9 and Ubuntu 24.04, not with the release artif
   architectures are not supported.
 - **Several hosts** are applied one after the other; there is no built-in parallel, batch
   or canary mode. See [Apply to Several Hosts in Stages](/en/guides/staged-apply/).
+- **Two applies to one host** are not kept apart: `sinter apply` takes no lock on the host. Run
+  them one after the other, whoever starts them. See
+  [One apply per host at a time](/en/reference/cli/#one-apply-per-host-at-a-time).
 - **Official recipe `journald-storage.yaml`** is for the plain CLI only: MCP and the
   tunnel refuse it, and `sinter approve` cannot approve it. If `/var/log/journal` is
   deleted by hand after a finished run, `audit` does not report it before the next

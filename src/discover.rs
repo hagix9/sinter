@@ -1554,6 +1554,7 @@ pub fn empty_model() -> crate::model::Model {
         register_producers: BTreeMap::new(),
         backups: Vec::new(),
         backup_stores: BTreeMap::new(),
+        backup_timestamps: BTreeMap::new(),
         backup_resources: BTreeMap::new(),
         backups_skipped: Vec::new(),
         secret_writes: Vec::new(),
@@ -1563,6 +1564,7 @@ pub fn empty_model() -> crate::model::Model {
         var_schemas: Default::default(),
         var_files: Vec::new(),
         probes: Vec::new(),
+        checks: Vec::new(),
     }
 }
 

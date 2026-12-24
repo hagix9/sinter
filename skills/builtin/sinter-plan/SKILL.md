@@ -33,13 +33,13 @@ were output.
 
 Starts with `== Sinter PLAN ==` and a `target facts:` line (hostname, OS,
 family, version, architecture). Each resource prints one line, for example
-`CHANGED  motd [file] known/normal`, then a diff or reason.
+`WILL CHANGE  motd [file] known/normal` (since v1.23.0; `CHANGED` before), then a diff or reason.
 
 | Status | Meaning in a plan |
 |---|---|
 | `ok` | Already in the desired state. |
-| `CHANGED` | Would be changed. Not an error. |
-| `POSSIBLE` | A change may happen but cannot be confirmed. |
+| `WILL CHANGE` | Would be changed (since v1.23.0; `CHANGED` before). Not an error. |
+| `POSSIBLE` | It may change; not known before apply (often `?` before it was added in v1.23.0). |
 | `FAILED` | The resource cannot be planned; later resources are blocked. |
 | `INDET` | Outcome unknown (mainly an apply status). |
 | `skip` | Its `when` was false. |
@@ -52,7 +52,7 @@ family, version, architecture). Each resource prints one line, for example
 - `pending handlers` lists every notified handler: plan never runs one.
 - `manager reloads (systemd daemon-reload):` lists the reloads an apply
   would perform. A service depending on a not-yet-applied unit change shows
-  `?` "deferred/unknown until manager synchronization at apply"; that is not
+  `POSSIBLE` (since v1.23.0; `?` before) "deferred/unknown until manager synchronization at apply"; that is not
   "unchanged" and not a failure.
 - `needs root:` notes (shown by default since v1.5.2) mark changes only root
   can make when neither a root login nor `--sudo` is used. Apply will fail

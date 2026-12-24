@@ -25,9 +25,11 @@ use std::io::IsTerminal;
 pub enum Tone {
     /// Success / compliant / completed (green).
     Good,
-    /// Needs attention but is not a failure: drift, possible change,
-    /// blocked, unknown (yellow).
+    /// Needs attention but is not a failure: a change made or planned, drift,
+    /// a possible change, blocked, unknown (yellow).
     Warn,
+    /// A backup (cyan).
+    Info,
     /// Failure / error / indeterminate (red).
     Bad,
     /// Informational; never painted.
@@ -70,16 +72,15 @@ pub fn stderr_color() -> bool {
 pub fn tone_for(token: &str) -> Tone {
     match token {
         // resource / aggregate success
-        "ok" | "CHANGED" | "success" | "PASS" | "no_drift" | "BACKUP" | "backed_up" | "MATCH" => {
-            Tone::Good
-        }
+        "ok" | "success" | "PASS" | "no_drift" | "MATCH" => Tone::Good,
+        "BACKUP" | "backed_up" => Tone::Info,
         // attention, not failure
-        "POSSIBLE" | "blocked" | "BLOCKED" | "?" | "DRIFT" | "drift" | "WARN" | "not_run"
-        | "absent" | "SKIPPED_BY_USER" | "PARTIAL_APPLY" | "PARTIAL_PLAN" | "PARTIAL_AUDIT"
-        | "PARTIAL_VALIDATE" => Tone::Warn,
+        "CHANGED" | "WILL CHANGE" | "POSSIBLE" | "blocked" | "BLOCKED" | "?" | "DRIFT"
+        | "drift" | "NOT_CONFIRMED" | "WARN" | "not_run" | "absent" | "SKIPPED_BY_USER"
+        | "PARTIAL_APPLY" | "PARTIAL_PLAN" | "PARTIAL_AUDIT" | "PARTIAL_VALIDATE" => Tone::Warn,
         // failure
-        "FAILED" | "INDET" | "ERROR" | "plan_error" | "apply_failed" | "indeterminate"
-        | "error" | "sinter:" => Tone::Bad,
+        "FAILED" | "INDET" | "ERROR" | "UNHEALTHY" | "unhealthy" | "plan_error"
+        | "apply_failed" | "indeterminate" | "error" | "sinter:" => Tone::Bad,
         _ => Tone::Neutral,
     }
 }
@@ -92,6 +93,7 @@ pub fn paint(text: &str, tone: Tone, enabled: bool) -> String {
         Tone::Good => "32",
         Tone::Warn => "33",
         Tone::Bad => "31",
+        Tone::Info => "36",
         Tone::Neutral => return text.to_string(),
     };
     if !enabled {
@@ -144,9 +146,9 @@ mod tests {
             assert_eq!(status(token, false), token);
             assert!(status(token, true).starts_with("\x1b[33m"));
         }
-        for token in ["MATCH", "CHANGED", "BACKUP"] {
-            assert_eq!(tone_for(token), Tone::Good, "{token}");
-        }
+        assert_eq!(tone_for("MATCH"), Tone::Good);
+        assert_eq!(tone_for("BACKUP"), Tone::Info);
+        assert!(status("BACKUP", true).starts_with("\x1b[36m"));
         assert_eq!(tone_for("DRIFT"), Tone::Warn);
         for token in ["FAILED", "ERROR"] {
             assert_eq!(tone_for(token), Tone::Bad, "{token}");
@@ -184,10 +186,20 @@ mod tests {
 
     #[test]
     fn tones_for_status_tokens() {
-        for t in ["ok", "CHANGED", "success", "PASS", "no_drift"] {
+        for t in ["ok", "success", "PASS", "no_drift"] {
             assert_eq!(tone_for(t), Tone::Good, "{t}");
         }
-        for t in ["POSSIBLE", "DRIFT", "drift", "blocked", "WARN", "not_run"] {
+        // v1.23.0 P1-B: a change is never painted like "nothing to do".
+        for t in [
+            "CHANGED",
+            "WILL CHANGE",
+            "POSSIBLE",
+            "DRIFT",
+            "drift",
+            "blocked",
+            "WARN",
+            "not_run",
+        ] {
             assert_eq!(tone_for(t), Tone::Warn, "{t}");
         }
         for t in ["FAILED", "ERROR", "INDET", "apply_failed", "indeterminate"] {

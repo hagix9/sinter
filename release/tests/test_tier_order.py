@@ -220,6 +220,12 @@ class Verify(Case):
         rc, out = self.verify(self.rec, self.start(), self.appr, "--manifest-scope", "patch")
         self.assertEqual(rc, 1, out)
         self.assertIn("never lowered", out)
+        # v1.23.0: an approved target may not be missing from the manifest; an added one is fine
+        every = ",".join(TARGETS)
+        self.assertEqual(self.verify(self.rec, self.start(), self.appr, "--manifest-targets", every)[0], 0)
+        rc, out = self.verify(self.rec, self.start(), self.appr, "--manifest-targets", ",".join(TARGETS[:-1]))
+        self.assertEqual(rc, 1, out)
+        self.assertIn(TARGETS[-1], out)
 
     def test_an_owner_exception_covers_the_order_only(self):
         start = self.start()

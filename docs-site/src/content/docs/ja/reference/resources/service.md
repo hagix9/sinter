@@ -187,7 +187,7 @@ notify してください。マネージャの reload（`daemon-reload`）、
 `plan` は読み取り専用です。`daemon-reload`、enable/disable、
 start/stop/restart/reload を実行することはありません。plan 内の先行リソースが
 管理対象の systemd 入力を変更する場合、またはマネージャが現在そのユニットに
-`NeedDaemonReload=yes` を報告している場合、サービスは unknown（`?`、
+`NeedDaemonReload=yes` を報告している場合、サービスは unknown（`POSSIBLE`、v1.22.0 までは `?`。
 「deferred/unknown until manager synchronization at apply…」）として
 報告されます。「変更なし」でも失敗でもありません。apply が行う reload は、
 `manager_reloads` に別途一覧されます。

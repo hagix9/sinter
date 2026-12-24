@@ -134,6 +134,8 @@ plan performs observation only and produces a non-authoritative preview.
 
 apply re-observes every stateful resource immediately before deciding whether to mutate it.
 
+audit verifies the system against the recipe and changes nothing; its purpose is in §17.
+
 A v0.1 plan is not an approved or replayable execution artifact.
 
 v1.15.0 (planned, Owner decision D-4 of 2026-11-19): an approval may name the digest of a plan, so that apply stops when its fresh observation does not give the approved result. This does not make a plan approved or replayable: apply still decides from what it observes, and the approval can only stop a run, never widen it (DESIGN §43.4).
@@ -483,3 +485,17 @@ a plugin bypassing authorization: the trust file, the mutation permit, plan/audi
 Known limit. Sinter can enforce that only operations the Owner pinned and attested are run, and that audit and plan run only observe operations. It cannot prove that an operation attested as observe is really read-only on the host; a misclassified operation would change the host during audit. This is a documented residual risk (DESIGN §38.13), not a guarantee.
 
 History: 2026-11-01, Owner decision adopting E3-H with the conditions above, after a design comparison and a limited proof of concept (a prototype engine gained two resource types from data alone while its binary stayed byte-identical).
+
+17. Purpose of audit (Owner decision, 2026-12-24; permanent)
+
+audit is not a read-only variant of plan. It verifies that a system agrees with its declared configuration and that what was built is running as expected.
+
+It is meant to cover packages, files and their attributes, services, processes, ports and listening state, the network, DNS, HTTP responses, users and groups, kernel parameters, mounts, and the agreement between resources.
+
+It serves the check after an apply and, on its own, the acceptance of an existing server.
+
+Configuration and verification are not to be written twice.
+
+It stays read-only and safe, protects sensitive data, runs no arbitrary command, and never reports as good what it could not observe.
+
+This is a direction, not a list of present features: DESIGN §1.7 states what is implemented and what is a goal. Processes, ports, interfaces, mounts, DNS, TCP and HTTP are verified where the recipe declares a check.

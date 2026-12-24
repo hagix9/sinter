@@ -13,7 +13,8 @@ description: よくある Sinter の失敗とその意味。
 | 4 | plan 未完了 | plan を安全に生成できない |
 | 5 | apply 失敗 | リソースが失敗した |
 | 6 | apply indeterminate / audit の ERROR | apply: ディスパッチ後のタイムアウト、応答の喪失、シグナルの不確実性。audit: 1 件以上の ERROR — エラーは DRIFT より優先 |
-| 7 | audit の DRIFT | 1 件以上の DRIFT、ERROR なし |
+| 7 | audit の DRIFT または UNHEALTHY | 1 件以上の DRIFT か UNHEALTHY の check、ERROR なし |
+| 8 | audit の strict ポリシー | 監査できないリソースか、NOT_CONFIRMED の check がある（DRIFT、ERROR なし） |
 
 ## SSH / known_hosts
 

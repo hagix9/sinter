@@ -429,6 +429,9 @@ run per OS and stays **provisional** until a second full run agrees; the
 | Architecture-specific code | both architectures; native x86_64 if CPU-feature dependent (§8) |
 | `unknown` area or doubt | full scope |
 
+> From v1.23.0 (Owner ruling 2026-12-25) the standard Tier F targets are Rocky Linux 9/10 and
+> Ubuntu 24.04/26.04. The current rule is `RELEASE.md` §Acceptance tier; this design stays as written.
+
 ### 6.3 Full 8-OS triggers (full ≠ GCE)
 
 Major change of the common engine, platform detection, package management,

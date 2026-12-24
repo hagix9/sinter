@@ -52,9 +52,20 @@ pub fn render_audit(
     opts: &RenderOptions,
     out: &mut dyn Write,
 ) -> std::io::Result<()> {
+    render_audit_detail(report, opts, 0, out)
+}
+
+/// [`render_audit`] at a detail level (`--detail`, `--full-detail`, v1.23.0). Only the text
+/// form has levels: the JSON document is the same at each.
+pub fn render_audit_detail(
+    report: &AuditReport,
+    opts: &RenderOptions,
+    level: u8,
+    out: &mut dyn Write,
+) -> std::io::Result<()> {
     match opts.format {
         OutputFormat::Text => {
-            for line in report.render_text().lines() {
+            for line in report.render_detail(level).lines() {
                 // Color is applied strictly after sanitization and only to a
                 // leading Sinter status token (or the aggregate status value).
                 let clean = sanitize_line(line);
@@ -132,12 +143,52 @@ pub fn audit_report_json(report: &AuditReport) -> serde_json::Value {
             doc["probe_records"] = f.probes.records_json();
         }
     }
+    if let Some((list, counts)) = audit_checks_json(report) {
+        doc["checks"] = list;
+        doc["check_summary"] = counts;
+    }
     // v1.22.0 P2D-F04: only when a program some resources need is missing.
     if !report.target_notices.is_empty() {
         doc["target_notices"] =
             serde_json::Value::Array(report.target_notices.iter().map(|n| n.to_json()).collect());
     }
     doc
+}
+
+/// The checks of an audit and their counts (v1.23.0). `None` without any: the
+/// document is then what it was before.
+pub(crate) fn audit_checks_json(
+    report: &AuditReport,
+) -> Option<(serde_json::Value, serde_json::Value)> {
+    use crate::checks::CheckStatus as S;
+    use serde_json::json;
+    if report.checks.is_empty() {
+        return None;
+    }
+    let list = report
+        .checks
+        .iter()
+        .map(|c| {
+            json!({
+                "name": c.name,
+                "type": c.kind,
+                "declared": c.declared,
+                "status": c.status.json(),
+                "subject": c.subject,
+                "expected": c.expected,
+                "observed": c.observed,
+                "reason": c.reason,
+            })
+        })
+        .collect();
+    let counts = json!({
+        "total": report.checks.len(),
+        "pass": report.count_checks(S::Pass),
+        "unhealthy": report.count_checks(S::Unhealthy),
+        "not_confirmed": report.count_checks(S::NotConfirmed),
+        "errors": report.count_checks(S::Error),
+    });
+    Some((list, counts))
 }
 
 /// A plan note that says the change needs root privilege the run does not
@@ -211,7 +262,14 @@ fn render_text(
     }
 
     for r in &report.resources {
-        let status = style::status(human_status(r), opts.color);
+        let status = match human_status(r) {
+            // A plan changes nothing: its word says what apply would do.
+            "CHANGED" if header == "PLAN" => "WILL CHANGE",
+            // It cannot tell: a command, or a value known only later.
+            "?" if header == "PLAN" => "POSSIBLE",
+            s => s,
+        };
+        let status = style::status(status, opts.color);
         let reason = if r.sensitive {
             r.reason.as_ref().map(|_| "<redacted>".to_string())
         } else {
@@ -322,7 +380,12 @@ fn render_text(
         writeln!(out)?;
         writeln!(
             out,
-            "pending handlers (not run): {}",
+            "pending handlers ({}): {}",
+            if header == "PLAN" {
+                "apply will run them"
+            } else {
+                "not run, and the next apply does not run them unless the resource changes again: do what they do by hand"
+            },
             report
                 .handlers_pending
                 .iter()
@@ -376,7 +439,10 @@ fn render_text(
     let possible = report
         .resources
         .iter()
-        .filter(|r| r.change == Change::Possible)
+        .filter(|r| {
+            // A plan counts here what its lines call POSSIBLE.
+            r.change == Change::Possible || (header == "PLAN" && human_status(r) == "?")
+        })
         .count();
     let failed = report.resources.iter().filter(|r| r.is_failure()).count();
     let indeterminate = report
@@ -434,6 +500,26 @@ fn render_backup_text(
             (crate::backup::BackupStatus::BackedUp, Some(k), Some(d)) => {
                 format!("[{}] -> {}", k, sanitize_line(d))
             }
+            (crate::backup::BackupStatus::Updated, k, Some(d)) => format!(
+                "[{}] UPDATED -> {}{}",
+                k.unwrap_or("?"),
+                sanitize_line(d),
+                e.previous
+                    .as_deref()
+                    .map(|p| format!(" (the last one is now {})", sanitize_line(p)))
+                    .unwrap_or_default()
+            ),
+            (crate::backup::BackupStatus::Unchanged, k, Some(d)) => format!(
+                "[{}] UNCHANGED, the same as {}",
+                k.unwrap_or("?"),
+                sanitize_line(d)
+            ),
+            (crate::backup::BackupStatus::Planned, _, Some(d)) => {
+                format!(
+                    "[planned] -> {} (kept only if it changed)",
+                    sanitize_line(d)
+                )
+            }
             (crate::backup::BackupStatus::Absent, _, _) => {
                 "[absent] nothing to back up".to_string()
             }
@@ -477,6 +563,12 @@ pub fn backup_json(b: &crate::backup::BackupReport) -> serde_json::Value {
             // without exclusions keep their shape.
             if e.status == crate::backup::BackupStatus::Skipped {
                 v["reason"] = serde_json::Value::from(crate::skips::REASON);
+            }
+            // Only the per-host layouts (v1.23.0) set these.
+            for (k, x) in [("previous", &e.previous), ("note", &e.note)] {
+                if let Some(x) = x {
+                    v[k] = serde_json::Value::from(x.as_str());
+                }
             }
             v
         }).collect::<Vec<_>>(),

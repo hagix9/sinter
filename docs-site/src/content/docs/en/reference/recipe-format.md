@@ -201,6 +201,20 @@ default store is. `plan` lists each path with its store: read it before running 
 recipe. Do not use a directory a service reads as a store: a service that includes every entry of
 a directory can fail on the run directory it finds there.
 
+*From v1.23.0.* `timestamp: true` keeps a dated directory per run below the
+host's name, `timestamp: false` keeps each state once, with the newest copy
+under the original name. Without it the layout is as before. A recipe's value
+goes before the project file's; an included file has its own. See
+[A directory per host, and each state kept once](/en/reference/cli/#a-directory-per-host-and-each-state-kept-once).
+
+```yaml
+backup:
+  directory: /data/backups/sinter
+  timestamp: false
+  paths:
+    - /etc/ssh/sshd_config
+```
+
 A path may also say which resources it is for:
 
 ```yaml
@@ -363,6 +377,62 @@ resources:
   probes only inside the target profile's `probe_paths` (empty by default)
   and only in a `when`, refuse `read` and `digest`, and never return a probe
   value; the canned `sinter_plan` refuses probes.
+
+## checks (*v1.23.0+*)
+
+What `sinter audit` looks at in the running system, beside the resources. `plan`
+and `apply` read the declaration and do nothing with it. A check never runs a
+command of yours and never changes anything.
+
+```yaml
+version: 1
+resources:
+  - { id: nginx, type: service, with: { name: nginx, state: running, enabled: true } }
+checks:
+  web_port:    { type: port, port: 8443, service: nginx }
+  web_process: { type: process, program: /usr/sbin/nginx }
+  data:        { type: mount, path: /data, fstype: xfs, options: [rw] }
+  uplink:      { type: interface, name: eth0, address: 192.0.2.10 }
+  db_name:     { type: dns, name: db.example.com, addresses: [192.0.2.20] }
+  db:          { type: tcp, host: db.example.com, port: 5432, timeout_seconds: 3 }
+  health:      { type: http, url: "https://app.example.com:8443/health", status: 200 }
+```
+
+| Type | Fields | `PASS` when |
+|---|---|---|
+| `port` | `port`; `protocol` (`tcp`, the default, or `udp`), `address`, `service` | something listens on it; with `service`, only processes of that unit do |
+| `process` | `program` (absolute path) | a process runs that file |
+| `mount` | `path`; `fstype`, `options` | it is a mount point with that type and all those options, of the mount or of its file system; `rw` fails when the kernel made the file system read-only |
+| `interface` | `name`; `address` | it is up and has the address |
+| `dns` | `name`; `addresses`, `timeout_seconds` | the target resolves it, to at least those addresses |
+| `tcp` | `host`, `port`; `timeout_seconds` | the target can connect; nothing is sent |
+| `http` | `url`; `status` (200), `timeout_seconds` | one GET from the target gets that status |
+
+- Every value is known when the recipe is loaded: variables may form it, facts,
+  registers and sensitive values may not. At most 64 checks; `timeout_seconds` is
+  1 to 60 (10 when left out). No check starts after 180 seconds of checking.
+- Nothing is assumed: only the port, address and URL you write are looked at.
+- `dns`, `tcp` and `http` send traffic from the target, once each, to the named
+  destination only. `http` follows no redirect, uses no proxy, always verifies the
+  certificate, keeps neither the body nor the headers, and shows a query as `?...`.
+  A URL with a user name or password is refused. A GET is sent: name a URL whose
+  GET changes nothing.
+- `port` with `service`, and `process`, need `--sudo` or root to see the processes
+  of other accounts. Without it they are `NOT_CONFIRMED`.
+- `UNHEALTHY` needs an observation that worked. A program that failed, or an answer
+  that may be incomplete, gives `NOT_CONFIRMED`. `dns` cannot tell a name that does
+  not exist from a name server that failed: both mean that the target does not
+  resolve it. Addresses of a family (IPv4 or IPv6) that the target itself does not
+  use are left out by its resolver, and give `NOT_CONFIRMED`.
+- `process` also counts a process in a container on the target that runs a file of
+  the same path.
+- Programs used on the target: `ss`, `systemctl`, `find`, `readlink`, `ip`, `cat`,
+  `head`, `getent`, `timeout`, `bash`, `curl`. A missing one makes the check
+  `NOT_CONFIRMED`; Sinter does not install it.
+- Only the top-level recipe may declare checks. MCP and the Tunnel refuse a recipe
+  that has them.
+
+What the results mean: [Reading audit output](/en/reference/cli/#reading-audit-output).
 
 ## plugins
 
@@ -864,7 +934,7 @@ resources:
   Unknown in plan (`apply_time_value`): only apply knows whether it succeeds.
   Every field of a resource whose plan is unknown (a `command` plan does not
   run) or failed is Unknown as well. A condition that depends on such a value
-  makes the resource unknown (`?`) in plan; apply decides it with the real
+  makes the resource unknown (`POSSIBLE`) in plan; apply decides it with the real
   result.
 - The values of a sensitive resource are sensitive. Audit has no resource
   results: a `when` that reads one makes the resource `not_auditable`.
@@ -987,7 +1057,7 @@ resources:
   block or a satisfied guard. `result.*`, the `status` of a resource that
   runs and command output are Unknown (`apply_time_value`,
   `register_not_run`). A resource that needs an Unknown value is unknown
-  (`?`) in plan; a template body whose rendering is Unknown now makes the
+  (`POSSIBLE`) in plan; a template body whose rendering is Unknown now makes the
   resource unknown instead of failing the plan. **Audit** knows only
   `observed.*`; a resource that needs another field is `not_auditable`.
   Plan and audit never run a command for a register.

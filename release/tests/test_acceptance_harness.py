@@ -464,14 +464,14 @@ def screen(checker, text, name, today):
 # and the `postgres` account. Without an applicable exception the checker
 # reports exactly these (category, literal) pairs and nothing else.
 PGDG = {("hostname", "download.postgresql.org"), ("username", "postgres")}
-# The one recorded exception (Owner instruction #62, 2026-12-09); the v1.16.0
-# record (expires 2026-12-31) is not revived.
-V1180_PGDG = {
+# The one recorded exception (v1.23.0 only); the v1.16.0 and v1.18.0 records
+# are not revived.
+V1230_PGDG = {
     "path": "harness/acceptance-target.sh",
     "literals": (("hostname", "download.postgresql.org"), ("username", "postgres")),
-    "reason": "v1.18.0 acceptance: kit 14 PostgreSQL bundle (PGDG) on RHEL-family targets",
-    "approval": "Owner instruction #62, 2026-12-09",
-    "expiry": "expires 2027-01-31 (UTC, checked here); removed at the completion of the v1.18.0 "
+    "reason": "v1.23.0 acceptance: PostgreSQL bundle (PGDG) on RHEL-family targets",
+    "approval": "Owner instruction v1.23.0 Phase 4 section 1.2, 2026-12-25",
+    "expiry": "expires 2027-01-31 (UTC, checked here); removed at the completion of the v1.23.0 "
               "publication (release task, ACCEPTANCE_EVIDENCE.md step 17d)",
     "expires": "2027-01-31"}
 
@@ -485,7 +485,7 @@ class PublishableHarness(unittest.TestCase):
 
     def test_bundled_harness_files_pass_the_checker_scan(self):
         # today (UTC): after 2027-01-31 acceptance-target.sh fails here on purpose, because the
-        # exception has lapsed and must have been removed with the v1.18.0 publication
+        # exception has lapsed and must have been removed with the v1.23.0 publication
         checker = load_checker()
         for name in self.BUNDLED:
             with self.subTest(file=name):
@@ -493,10 +493,10 @@ class PublishableHarness(unittest.TestCase):
                 checker.scan(read(os.path.join(HARNESS, name)), f"harness/{name}", set(), set(), errors)
                 self.assertEqual(errors, [])
 
-    def test_only_the_v1180_pgdg_exception_is_recorded(self):
+    def test_only_the_v1230_pgdg_exception_is_recorded(self):
         checker = load_checker()
-        self.assertEqual(checker.SCREENING_EXCEPTIONS, (V1180_PGDG,))
-        self.assertFalse(any(e["expires"] == "2026-12-31" or "v1.16.0" in e["reason"]
+        self.assertEqual(checker.SCREENING_EXCEPTIONS, (V1230_PGDG,))
+        self.assertFalse(any(e["expires"] == "2026-12-31" or "v1.16.0" in e["reason"] or "v1.18.0" in e["reason"]
                              for e in checker.SCREENING_EXCEPTIONS))
         text = read(os.path.join(HARNESS, "acceptance-target.sh"))
         for day in (datetime.date(2026, 12, 9), datetime.date(2027, 1, 31)):   # through the last day (UTC)

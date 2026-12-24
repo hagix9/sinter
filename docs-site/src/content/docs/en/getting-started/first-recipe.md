@@ -73,7 +73,7 @@ also changes) the actual state of `/etc/sinter-motd` on a specific machine.
 
 ```sh
 sinter validate recipe.yaml
-sinter plan --host web01.example.com recipe.yaml
+sinter plan --host web01.example.com --sudo recipe.yaml
 sinter apply --host web01.example.com --sudo recipe.yaml
 ```
 
@@ -111,8 +111,7 @@ To restart a service only when a resource changes, add a handler — see
 
 ## Two more resources to try
 
-Sinter implements seven resource types — the
-[Resource Reference](/en/reference/resources/) lists them all. Two
+The [Resource Reference](/en/reference/resources/) lists every resource type. Two
 small variations on this recipe exercise two more of them.
 
 ### Inline content with `file`

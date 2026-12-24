@@ -104,8 +104,10 @@ fn poll_wait_refuses_delivery_after_revocation() {
     let revoked_flag = Arc::new(AtomicBool::new(false));
     let flag = revoked_flag.clone();
 
+    // The hold only has to outlast the revoke and the submit below (a slow disk
+    // sync can take longer than 400 ms); the submit wakes the poll, so a pass is quick.
     let handle = std::thread::spawn(move || {
-        core2.poll_wait(&ctl2, Duration::from_millis(400), move || {
+        core2.poll_wait(&ctl2, Duration::from_secs(30), move || {
             if flag.load(Ordering::SeqCst) {
                 // Mimic ensure_active observing Revoked.
                 Err(TransportError::new(

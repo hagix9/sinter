@@ -398,26 +398,29 @@ impl Engine {
 
     fn take_mount(&mut self, s: &ProbeSpec) -> ProbeStatus {
         let path = s.path.clone().unwrap_or_default();
+        match self.mount_table() {
+            Ok(entries) => ProbeStatus::Ok(super::mount_fields(&entries, &path)),
+            Err(c) => ProbeStatus::Unavailable(c),
+        }
+    }
+
+    /// The mount table of the target, or why it is not known.
+    pub(crate) fn mount_table(
+        &mut self,
+    ) -> std::result::Result<Vec<super::MountEntry>, &'static str> {
         let out = match self
             .fs
             .f3_observe(ProbeQuery::MountInfo(MOUNTINFO_MAX_BYTES + 1))
         {
             Ok(o) => o,
-            Err(e) => return ProbeStatus::Unavailable(cause_of(&e)),
+            Err(e) => return Err(cause_of(&e)),
         };
-        if let Err(c) = clean(&out) {
-            return ProbeStatus::Unavailable(c);
-        }
+        clean(&out)?;
         if out.stdout.len() > MOUNTINFO_MAX_BYTES {
-            return ProbeStatus::Unavailable(cause::TOO_LARGE);
+            return Err(cause::TOO_LARGE);
         }
-        let Ok(text) = std::str::from_utf8(&out.stdout) else {
-            return ProbeStatus::Unavailable(cause::NOT_UTF8);
-        };
-        match super::parse_mountinfo(text) {
-            Ok(entries) => ProbeStatus::Ok(super::mount_fields(&entries, &path)),
-            Err(c) => ProbeStatus::Unavailable(c),
-        }
+        let text = std::str::from_utf8(&out.stdout).map_err(|_| cause::NOT_UTF8)?;
+        super::parse_mountinfo(text)
     }
 
     fn take_free_space(&mut self, s: &ProbeSpec) -> ProbeStatus {

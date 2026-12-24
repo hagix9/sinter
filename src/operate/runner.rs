@@ -1088,6 +1088,7 @@ impl Runner {
             }
             .with_stop(stop.clone())
             .with_backup_run_id(runs::run_id_of(digest))
+            .with_backup_host(h.host.clone())
             .with_risk(crate::risk::engine::RiskContext {
                 host: h.host.clone(),
                 expect_host_key: Some(host_key),

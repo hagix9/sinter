@@ -24,7 +24,7 @@ before any cloud call.
 | `SINTER_EXP_ART`, `SINTER_EXP_EXE` | step-6 tarball / executable SHA-256 |
 | `SINTER_EXP_VER` | expected `sinter --version` line |
 | `SINTER_SANITIZE_PATTERNS` | optional: a local, untracked `<regex><TAB><replacement>` file with extra identifiers to mask in published logs |
-| `SINTER_ACCEPTANCE_SCOPE`, `SINTER_P5_TARGETS` | collector only (from v1.15.0): the approved tier, `full` (default), `representative` (Tier R, v1.17.0) or `patch`, and the comma-separated target set. `full` and `representative` need exactly the eight labels (or none given); `patch` needs `ubuntu2404`, `rocky9` and one of `ubuntu2604`, `rocky10`, `rhel10`, `alma10`. Anything else stops with exit 64 |
+| `SINTER_ACCEPTANCE_SCOPE`, `SINTER_P5_TARGETS` | collector only (from v1.15.0): the approved tier, `full` (default), `representative` (Tier R, v1.17.0) or `patch`, and the comma-separated target set. `full` without a list needs all eight labels; from v1.23.0 the approved Tier F list is given and holds at least `ubuntu2404`, `ubuntu2604`, `rocky9`, `rocky10`. `representative` needs exactly the eight labels (or none given); `patch` needs `ubuntu2404`, `rocky9` and one of `ubuntu2604`, `rocky10`, `rhel10`, `alma10`. Anything else stops with exit 64 |
 
 `GCLOUD` may name a different `gcloud` executable (the tests use a fake one).
 
@@ -63,7 +63,8 @@ Every run writes `runs/<run-id>/` (`driver.log`, `run.json`, `result`, the
 raw log and a `scripts/` copy with its SHA-256 sums) and appends to
 `INDEX.tsv`; a used run directory is never reused. `collect-evidence.py`
 gathers the PASS runs; GO requires a verified PASS for every label of the
-approved target set (Tier F: all eight; Tier R: all eight, AlmaLinux/RHEL as
+approved target set (Tier F: Rocky Linux 9/10 and Ubuntu 24.04/26.04 plus any
+added target, from v1.23.0; Tier R: all eight, AlmaLinux/RHEL as
 `PASS_PROFILE` of their own pinned profile; the set comes only from
 `SINTER_ACCEPTANCE_SCOPE` and `SINTER_P5_TARGETS`, never from the runs found)
 and an Owner approval signed with `approve.py` (with the same
@@ -87,7 +88,8 @@ v1.15.0, 104 from v1.16.0 RC 2, 105 from RC 3 with `v116-secrets-keygen`, 112 fr
 (OD-P2B-2): three checks replaced by seven `v122-*` checks, below; 119 with the three
 `v122-dnf-arch-qualified*` checks of the DNF `NAME.ARCH` regression fix, below; 154 with the
 13 checks of the v1.22.0 configuration groups, sections `v122-kb-*`, and the 22 checks of the
-groups W, T, L, package side effects and target dependency guidance, below). From RC 3 the
+groups W, T, L, package side effects and target dependency guidance, below; 158 with the four
+`v123-*` checks of v1.23.0, below). From RC 3 the
 changed v1.16.0 checks (`v116-bundle-nested`, `v116-locale`, `v116-tuned-verify`, `v116-pg-plan`,
 `v116-secrets-keygen`) add `   DIAG` lines on a FAIL: the command, its exit code, the JSON results
 (or the start of a non-JSON stdout) and stderr, each capped; a private key is never printed. Each prints one `== check <id> ok|FAIL` line, or
@@ -195,11 +197,10 @@ Screening exceptions for the embedded bundle (`SCREENING_EXCEPTIONS` in
 `release/check_acceptance_manifest.py`, applied by the release checker's scan
 and so by the publishable-harness test): one record, the exact literals
 `download.postgresql.org` (hostname) and `postgres` (account name) in the
-bundle path `harness/acceptance-target.sh` only; reason "v1.18.0 acceptance:
-kit 14 PostgreSQL bundle (PGDG) on RHEL-family targets"; approval "Owner
-instruction #62, 2026-12-09". Two ends, kept apart: the code checks only the
+bundle path `harness/acceptance-target.sh` only; reason "v1.23.0 acceptance:
+PostgreSQL bundle (PGDG) on RHEL-family targets"; approval "Owner instruction v1.23.0 Phase 4 section 1.2, 2026-12-25". Two ends, kept apart: the code checks only the
 date, so after 2027-01-31 (UTC) the scan reports the findings again by
-itself; and the record is removed at the completion of the v1.18.0
+itself; and the record is removed at the completion of the v1.23.0
 publication as a release task (`release/ACCEPTANCE_EVIDENCE.md` step 17d),
 even before that date. It is not `sanitization.allowed_literals` (which
 applies to every file of a bundle) and covers no other file, category or
@@ -550,6 +551,22 @@ the disposable VM; everything else is put back. Expected time 6-15 min (an estim
 the V0 parts, not measured as a whole); bound: 60 min of commands (`KB_BUDGET=3600`)
 plus restores.
 
+### v1.23.0 running state, detail levels, backup history (`v123-kb-running`)
+
+Four checks on every target, never NOT_APPLICABLE, after the `v122-kb-*` sections and with their
+helpers. Block `v123-audit-running` (a disposable unit `sinter-acc-web.service` that serves one page on
+the loopback address; nothing else is contacted, `sinter-acc.invalid` is a name that never resolves):
+
+- `v123-audit-running-state`: the seven check types as declared, not as declared and without root; exit 0,
+  7, 0 and (strict) 8; a check that passed is only counted; plan and apply ignore them; the unit, its files
+  and its times are the same afterwards; a URL's query is not shown.
+- `v123-audit-detail-levels`: `-d` is `--detail`, `-dd` is `--full-detail`; the same exit codes; JSON unchanged;
+  `--format junit` is well-formed XML with the counts of the JSON document and the same exit code.
+- `v123-audit-loaded-config`: a file newer than the service it notifies is `NOT_CONFIRMED` (strict 8), and
+  no longer after a restart. The check also records the known limit: the next apply does not restart it.
+
+Block `v123-backup-history`: `backup.timestamp: false` keeps each state once.
+
 ### v1.22.0 groups W, T, L, package side effects, target dependency (Phase 2-D-R1)
 
 22 checks in six sections after `v122-multiarch-checks`: `v122-kita-common`
@@ -643,6 +660,7 @@ run there, holds six checks). Profile version 4 (v1.22.0 DNF `NAME.ARCH`): 55 an
 `v122-dnf-multiarch`, which runs on every label. Profile version 5 (v1.22.0 Phase
 2-D-R1): 90 and 93, with the 13 checks of the eight `v122-kb-*` blocks and the 22 checks
 of the five blocks of the groups W, T, L, side effects and target dependency, which run on
+every label. Profile version 6 (v1.23.0): 94 and 97, with the four `v123-*` checks, which run on
 every label. `raw-verdict.py … <profiles.json> <name>` accepts such a log only
 when the profile line names that file's digest, the label is the profile's and
 the NOT_RUN set is exactly the profile's; its verdict is `PASS_PROFILE`, never

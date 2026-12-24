@@ -25,6 +25,8 @@ pub struct Document {
     /// The store a path of `backup_paths` names (DESIGN §40.6): its own, or the
     /// `backup.directory` of this document.
     pub backup_stores: BTreeMap<String, String>,
+    /// `backup.timestamp` (DESIGN §40.12).
+    pub backup_timestamp: Option<bool>,
     /// The resources a path of `backup_paths` is declared for
     /// (`resources: [id, ...]`, DESIGN §49.6). A path not here is backed up
     /// for the recipe as a whole.
@@ -40,6 +42,9 @@ pub struct Document {
     /// Declarative read-only probes (`probes`, v1.18.0 F3), from the entry
     /// recipe only. Empty when the key is absent.
     pub probes: Vec<crate::probes::ProbeDecl>,
+    /// Running-state checks of audit (`checks`, v1.23.0), from the entry
+    /// recipe only. Empty when the key is absent.
+    pub checks: Vec<crate::checks::CheckDecl>,
 }
 
 /// A recipe's explicit execution targets, by inventory host and group
@@ -313,6 +318,18 @@ pub fn document_from_value(root: Value, path: &Path, origin: &str) -> Result<Doc
         }
     }
 
+    let backup_timestamp = match map.get("backup").and_then(Value::as_map) {
+        Some(b) => match b.get("timestamp") {
+            None => None,
+            Some(Value::Bool(t)) => Some(*t),
+            Some(_) => {
+                return Err(SinterError::schema(format!(
+                    "{origin}: backup.timestamp must be true or false"
+                )))
+            }
+        },
+        None => None,
+    };
     let (backup_paths, backup_stores, backup_resources) = match map.get("backup") {
         None => (Vec::new(), BTreeMap::new(), BTreeMap::new()),
         Some(v) => parse_backup(v, origin)?,
@@ -340,6 +357,10 @@ pub fn document_from_value(root: Value, path: &Path, origin: &str) -> Result<Doc
         None => Vec::new(),
         Some(v) => crate::probes::parse_decls(v, origin)?,
     };
+    let checks = match map.get("checks") {
+        None => Vec::new(),
+        Some(v) => crate::checks::parse_decls(v, origin)?,
+    };
 
     Ok(Document {
         path: path.to_path_buf(),
@@ -350,11 +371,13 @@ pub fn document_from_value(root: Value, path: &Path, origin: &str) -> Result<Doc
         handlers,
         backup_paths,
         backup_stores,
+        backup_timestamp,
         backup_resources,
         targets,
         env,
         plugins,
         probes,
+        checks,
     })
 }
 

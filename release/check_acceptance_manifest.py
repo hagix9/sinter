@@ -12,7 +12,7 @@ Usage:
   check_acceptance_manifest.py --template release/acceptance-manifest.template.json
 
 Schema /2 (v1.15.0, docs/design/v1.15.0-release-and-acceptance.md §1.2, §2)
-adds acceptance_scope (full: exactly the eight targets; patch: the approved
+adds acceptance_scope (full: the eight targets, from v1.23.0 see below; patch: the approved
 required_targets, checked against a full GO reference manifest given with
 --full-reference, whose bytes must hash to full_reference.manifest_sha256),
 abi, required_targets, and NOT APPLICABLE checks. Under /2 a target passes
@@ -41,6 +41,13 @@ v1.17.0 (RELEASE.md §Acceptance tier) adds, still under /2:
     acknowledged by --owner-exceptions-sha256. The verdict is then
     GO_WITH_OWNER_EXCEPTIONS and the exit code 3, never GO / 0;
   - a patch manifest's reference may be a full or representative GO manifest.
+
+v1.23.0 (Owner ruling 2026-12-25, RELEASE.md §Acceptance tier): a full-scope
+manifest of version 1.23.0 or later requires at least FULL_REQUIRED (Rocky
+Linux 9/10, Ubuntu 24.04/26.04); AlmaLinux and RHEL are added when a change
+needs them. Every supported target outside required_targets is listed in
+not_required_targets with the fixed reason NOT_REQUIRED_REASON: it is NOT-RUN,
+never PASS and never NOT APPLICABLE. Earlier versions still need all eight.
 
 A real manifest passes only when all of the following hold (see
 release/ACCEPTANCE_EVIDENCE.md):
@@ -97,6 +104,12 @@ NEWER_TARGETS = ("ubuntu2604", "rocky10", "rhel10", "alma10")
 # verdict PASS_PROFILE). A compat target may carry a full run (more, never
 # less). The matrix is a reviewed change of this table, never manifest input.
 SCOPES = ("full", "representative", "patch")
+# Tier F from v1.23.0 (Owner ruling 2026-12-25): the standard required targets; the other supported targets
+# are added when needed and are otherwise listed as NOT-RUN with exactly this reason.
+FULL_REQUIRED = ("ubuntu2404", "ubuntu2604", "rocky9", "rocky10")
+FULL_REQUIRED_FROM = (1, 23, 0)
+NOT_REQUIRED_REASON = ("NOT-RUN: supported, not a standard acceptance target of this release "
+                       "(Owner ruling 2026-12-25)")
 REPRESENTATIVE_LEVELS = {
     "ubuntu2404": "full", "ubuntu2604": "full", "rocky9": "full", "rocky10": "full",
     "alma9": "compat", "alma10": "compat", "rhel9": "compat", "rhel10": "compat",
@@ -447,20 +460,21 @@ def _is_finding(kind, value, labels):
 # Two different ends, kept apart:
 #   * `expires` is the only thing this code checks: after that UTC date the
 #     scan reports the literals again by itself (fail closed);
-#   * "removed at the completion of the v1.18.0 publication" is a release
+#   * "removed at the completion of the v1.23.0 publication" is a release
 #     task, not a check: the record is deleted in the first commit on main
 #     after release step 17 (release/ACCEPTANCE_EVIDENCE.md, step 17d), even
 #     if `expires` has not been reached.
 # The v1.16.0 exception (same literals, "at the latest 2026-12-31") lapsed
-# with the v1.16.0 publication and is not revived: this is a new record with
-# its own approval (v1.18.0 OD-PREP removed the old one).
+# with the v1.16.0 publication, the v1.18.0 one with the v1.18.0 publication
+# (its record was left here by mistake until v1.22.0): neither is revived. This
+# is a new record for v1.23.0 only, with its own approval.
 SCREENING_EXCEPTIONS = (
     {
         "path": "harness/acceptance-target.sh",   # release/acceptance-harness/acceptance-target.sh
         "literals": (("hostname", "download.postgresql.org"), ("username", "postgres")),
-        "reason": "v1.18.0 acceptance: kit 14 PostgreSQL bundle (PGDG) on RHEL-family targets",
-        "approval": "Owner instruction #62, 2026-12-09",
-        "expiry": "expires 2027-01-31 (UTC, checked here); removed at the completion of the v1.18.0 "
+        "reason": "v1.23.0 acceptance: PostgreSQL bundle (PGDG) on RHEL-family targets",
+        "approval": "Owner instruction v1.23.0 Phase 4 section 1.2, 2026-12-25",
+        "expiry": "expires 2027-01-31 (UTC, checked here); removed at the completion of the v1.23.0 "
                   "publication (release task, ACCEPTANCE_EVIDENCE.md step 17d)",
         "expires": "2027-01-31",
     },
@@ -795,6 +809,29 @@ def check(doc, template, errors, refs):
     return facts
 
 
+def four_target_rule(doc):
+    """True when the manifest's version is under the Tier F rule of v1.23.0
+    (fails closed to the earlier rule, all eight targets)."""
+    c = doc.get("candidate")
+    v = c.get("version") if isinstance(c, dict) else None
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", v) if isinstance(v, str) else None
+    return bool(m) and tuple(int(x) for x in m.groups()) >= FULL_REQUIRED_FROM
+
+
+def check_not_required(doc, req_set, new_rule, errors):
+    """$.not_required_targets: a full-scope manifest names every supported
+    target it does not require, each as NOT-RUN with the fixed reason."""
+    given = doc.get("not_required_targets")
+    want = [{"label": x, "reason": NOT_REQUIRED_REASON} for x in REQUIRED_TARGETS if x not in req_set]
+    if not new_rule or not want:
+        if given is not None:
+            errors.append("$.not_required_targets: only a full-scope manifest from v1.23.0 that leaves out a "
+                          "supported target names it")
+    elif given != want:
+        errors.append("$.not_required_targets: must list exactly the supported targets outside required_targets "
+                      "(NOT-RUN, with the fixed reason): " + ", ".join(x["label"] for x in want))
+
+
 def check_scope_v2(doc, template, errors, facts):
     """acceptance_scope, required_targets, abi and (patch) full_reference of a
     /2 manifest. Returns the required target set."""
@@ -811,8 +848,13 @@ def check_scope_v2(doc, template, errors, facts):
         unknown = sorted(req_set - set(REQUIRED_TARGETS))
         if unknown:
             errors.append(f"$.required_targets: unknown target(s) {unknown}")
-        if scope in ("full", "representative") and req_set != set(REQUIRED_TARGETS):
+        new_rule = scope == "full" and four_target_rule(doc)
+        if new_rule:
+            if not set(FULL_REQUIRED) <= req_set:
+                errors.append("$.required_targets: full scope requires at least " + ", ".join(FULL_REQUIRED))
+        elif scope in ("full", "representative") and req_set != set(REQUIRED_TARGETS):
             errors.append(f"$.required_targets: {scope} scope requires exactly the eight supported targets")
+        check_not_required(doc, req_set, new_rule, errors)
         if scope == "patch":
             if req_set == set(REQUIRED_TARGETS):
                 errors.append("$.required_targets: a patch scope never names all eight targets (that is full scope)")

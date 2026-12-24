@@ -443,6 +443,22 @@ impl Store {
         approver: &str,
         confirm: impl FnOnce(&J) -> Result<bool>,
     ) -> Result<J> {
+        self.approve_by(request, expires, approver, |r| {
+            Ok(confirm(r)?.then_some(crate::approval_mode::Mode::Strict))
+        })
+    }
+
+    /// [`Store::approve`]; `confirm` returns the approval mode the approver
+    /// answered in, `None` for no approval. The mode is written into the
+    /// record (under its MAC) and the ledger, so an audit can tell a typed
+    /// approval from an automatic one (v1.23.0).
+    pub fn approve_by(
+        &self,
+        request: &Path,
+        expires: u64,
+        approver: &str,
+        confirm: impl FnOnce(&J) -> Result<Option<crate::approval_mode::Mode>>,
+    ) -> Result<J> {
         if expires == 0 || expires > MAX_EXPIRY_SECS {
             return Err(err("an approval expires after 1 second to 24 hours"));
         }
@@ -509,9 +525,9 @@ impl Store {
             return Err(err(format!("{m}; it was not approved")));
         }
         let request_digest = sha256_hex(canonical(&req).as_bytes());
-        if !confirm(&req)? {
+        let Some(mode) = confirm(&req)? else {
             return Err(err("not approved"));
-        }
+        };
         let marker = self.root.join("approvals/by-request").join(&request_digest);
         write_exclusive(&marker, b"").map_err(|_| {
             err("this request has already been approved; make a new plan to approve again")
@@ -542,6 +558,7 @@ impl Store {
             "approved_at": now,
             "expires_at": now + expires,
             "approver": approver,
+            "approval_mode": mode.label(),
         });
         // The variables the plan resolved (DESIGN §43.4): always bound,
         // checked above (LOW-3 stage 1).
@@ -557,7 +574,7 @@ impl Store {
         write_exclusive(&self.record_path(&id)?, text.as_bytes())?;
         self.ledger(
             "approved",
-            json!({"approval_id": id, "host": rec["host"], "request_digest": request_digest, "content_digest": content_digest}),
+            json!({"approval_id": id, "host": rec["host"], "request_digest": request_digest, "content_digest": content_digest, "approval_mode": mode.label()}),
         )?;
         Ok(rec)
     }

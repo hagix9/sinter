@@ -116,6 +116,10 @@ For inspect-before-run and manual downloads, see
 Limits of a single release, and what was not run for it, are in its
 [release notes](https://github.com/hagix9/sinter/releases).
 
+- **One apply per host at a time:** `sinter apply` does not lock the host. Run applies to one
+  host one after the other, whoever starts them (terminals, CI jobs, orchestrators,
+  `sinter runner`), and do not repeat one automatically after a lost connection or exit 6.
+  See [One apply per host at a time](https://sinter.fulltrust.co.jp/en/reference/cli/#one-apply-per-host-at-a-time).
 - **Platform:** the released artifact is Linux x86_64 only. aarch64 binaries
   are not released.
 - **Encrypted collection** (`discover --secrets`) and the `password_locked` /
@@ -166,7 +170,10 @@ sinter audit --host host.example recipe.yaml
   target currently matches the recipe. It reports `PASS`/`DRIFT`/
   `NOT_AUDITABLE`/`NOT_APPLICABLE`/`ERROR` per resource — `command`
   resources are always `NOT_AUDITABLE` and never executed — and exits 7 on
-  drift or 6 on observation errors.
+  drift or 6 on observation errors. Since v1.23.0 a recipe may declare `checks:` of the running
+  state (listening ports, processes, mounts, interfaces, DNS, TCP, HTTP) that only `audit` verifies;
+  `--detail` (`-d`) and `--full-detail` (`-dd`) show the same results with what was observed,
+  and `--format junit` writes them as JUnit XML for CI systems.
 
 Local targets are used when `--host` is omitted. SSH and passwordless `sudo -n`
 are supported with `--host … --sudo`. From v1.1.0, if `ssh <host>` works,
@@ -227,6 +234,10 @@ sinter apply nginx.yaml --inventory hosts.yaml
 - A host in the inventory is never a target by itself: with `--inventory`, a
   recipe without `targets` is an error, and hosts no recipe selects are never
   contacted.
+- Since v1.23.0: `plan`, `apply` and `audit` end with a summary per host and the list of what changed;
+  `sinter approve` can ask for a 4-character code or `y` instead of 16 digits (your own setting; dangerous
+  requests always need a code); `backup.timestamp: false` keeps each state of a file once, per host, with the
+  newest copy under its own name.
 - `--limit web01` (or `web01,web02`, `group:web`, `'web-*'`) runs only those of
   the selected hosts; the rest are never contacted.
 - Since v1.10.0: a project file, `sinter.yaml` in the current directory or
@@ -341,8 +352,8 @@ Details: [CLI reference](https://sinter.fulltrust.co.jp/en/reference/cli/).
 | 4 | plan could not be completed safely |
 | 5 | apply failed |
 | 6 | apply became indeterminate; audit recorded one or more ERROR results (errors dominate DRIFT) |
-| 7 | audit detected DRIFT with no ERROR results |
-| 8 | strict audit policy found NOT_AUDITABLE, with no DRIFT or ERROR |
+| 7 | audit detected DRIFT, or a check that is UNHEALTHY, with no ERROR results |
+| 8 | strict audit policy found NOT_AUDITABLE or NOT_CONFIRMED, with no DRIFT or ERROR |
 
 ## Recipe model
 

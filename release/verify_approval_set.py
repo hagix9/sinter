@@ -117,6 +117,9 @@ META = "APPROVAL-SET-META.json"
 CR = "collector-record/"
 LABELS = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10", "rhel9", "rhel10", "alma9", "alma10"]
 ALL_LABELS = list(LABELS)
+# Tier F from v1.23.0 (Owner ruling 2026-12-25; as in check_acceptance_manifest.py)
+FULL_REQUIRED = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10"]
+FULL_REQUIRED_FROM = (1, 23, 0)
 # The labels that ran: LABELS without the NOT-RUN targets of an Owner
 # exceptions decision (schema /4). The scope of a /2 manifest (None for /1).
 RUN_LABELS = list(LABELS)
@@ -366,8 +369,14 @@ def verify(a):
         SCOPE = man.get("acceptance_scope")
         if SCOPE not in ("full", "patch", "representative"):
             raise Fail("C: manifest acceptance_scope is not full, patch or representative")
-        if SCOPE in ("full", "representative") and sorted(rt) != sorted(ALL_LABELS):
+        new_rule = SCOPE == "full" and four_target_rule(c.get("version"))
+        if new_rule and not set(FULL_REQUIRED) <= set(rt):
+            raise Fail("C: a full-scope manifest must require at least " + ", ".join(FULL_REQUIRED))
+        if not new_rule and SCOPE in ("full", "representative") and sorted(rt) != sorted(ALL_LABELS):
             raise Fail(f"C: a {SCOPE}-scope manifest must require the eight targets")
+        left_out = [x for x in ALL_LABELS if x not in rt] if new_rule else []
+        if [x.get("label") if isinstance(x, dict) else None for x in man.get("not_required_targets") or []] != left_out:
+            raise Fail("C: manifest not_required_targets must name exactly the supported targets that are not required")
         LABELS = [x for x in ALL_LABELS if x in rt]
         not_run = manifest_not_run(man, LABELS)
         RUN_LABELS = [x for x in LABELS if x not in not_run]
@@ -598,6 +607,11 @@ def verify(a):
 
 
 # ---- schema /4: Tier R and Owner exceptions (v1.17.0) ------------------------
+def four_target_rule(version):
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version) if isinstance(version, str) else None
+    return bool(m) and tuple(int(x) for x in m.groups()) >= FULL_REQUIRED_FROM
+
+
 def manifest_not_run(man, labels):
     """{label: reason} of the manifest's NOT-RUN targets (empty without them).
     Anything malformed fails closed before the labels are used further."""
@@ -884,7 +898,9 @@ def reproduce(v, a, root, meta, col, collector):
                 os.remove(os.path.join(ev, n))
         env = minimal_env(SINTER_RC_COMMIT=rc, SINTER_EXP_ART=meta["artifact"]["sha256"],
                           SINTER_EXP_VER="sinter " + meta["version"])
-        if LABELS != ALL_LABELS:
+        if LABELS != ALL_LABELS and SCOPE == "full":
+            env.update(SINTER_ACCEPTANCE_SCOPE="full", SINTER_P5_TARGETS=",".join(LABELS))
+        elif LABELS != ALL_LABELS:
             # a patch-scope set (manifest /2): the collector gates on the
             # approved target set, never on the runs it finds
             env.update(SINTER_ACCEPTANCE_SCOPE="patch", SINTER_P5_TARGETS=",".join(LABELS))

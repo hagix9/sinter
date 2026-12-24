@@ -1,11 +1,14 @@
 pub mod accounts;
 pub mod allowance;
+#[cfg(unix)]
+pub mod approval_mode;
 pub mod approval_snapshot;
 pub mod approved_plan;
 pub mod audit;
 pub mod backup;
 pub mod bundle;
 pub mod canonical;
+pub mod checks;
 pub mod collect;
 pub mod collect_class;
 pub mod collect_format;
@@ -34,6 +37,7 @@ pub mod fakesys;
 pub mod filemerge;
 pub(crate) mod filemerge_engine;
 pub mod fsbackup;
+pub mod fsdedup;
 pub mod fsstage;
 pub mod fsvtree;
 pub mod hostname;
@@ -44,6 +48,7 @@ pub mod inifile;
 pub mod inventory;
 pub mod inventory_detect;
 pub mod ir;
+pub mod junit;
 pub mod kmod;
 pub(crate) mod kmod_engine;
 pub mod locale;
@@ -98,6 +103,7 @@ pub mod sshconfig;
 #[cfg(unix)]
 pub mod sshsig;
 pub mod style;
+pub mod summary;
 pub mod sysctl;
 pub(crate) mod sysctl_engine;
 pub mod target_deps;

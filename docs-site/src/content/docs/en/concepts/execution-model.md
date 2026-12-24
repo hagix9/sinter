@@ -29,7 +29,7 @@ authority.
 If an earlier resource in the plan changes a systemd manager input (a unit
 file, drop-in, alias link or `system.conf`), or the manager already reports
 `NeedDaemonReload=yes`, later `service` resources are reported as unknown
-(`?`, deferred until manager synchronization at apply) rather than "unchanged"
+(`POSSIBLE`, up to v1.22.0 `?`; deferred until manager synchronization at apply) rather than "unchanged"
 or failed. The reloads an apply would perform are listed separately under
 `manager_reloads`.
 
@@ -89,7 +89,7 @@ reports each resource as `PASS`, `DRIFT`, `NOT_AUDITABLE`,
   it is active and enabled as desired. `NeedDaemonReload=no` is a limited
   observation, not proof that the loaded definition equals the file on disk.
 - Exit codes encode the verdict: `0` when nothing drifted and no observation
-  errors occurred, `7` on drift, `6` when any observation errored — errors
+  errors occurred, `7` on drift or an `UNHEALTHY` check, `6` when any observation errored — errors
   dominate drift. An exit-0 audit may still contain `NOT_AUDITABLE` or
   `NOT_APPLICABLE` resources, so check the summary rather than assuming
   every resource was verified.

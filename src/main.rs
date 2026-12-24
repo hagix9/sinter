@@ -14,10 +14,11 @@ use sinter::inventory::{
     Resolution,
 };
 use sinter::inventory_detect::{detect_inventory, detect_inventory_here};
+use sinter::junit;
 use sinter::model::Model;
 use sinter::output::{
-    audit_report_json, render_apply, render_audit, render_plan, run_report_json, OutputFormat,
-    RenderOptions,
+    audit_report_json, render_apply, render_audit_detail, render_plan, run_report_json,
+    OutputFormat, RenderOptions,
 };
 use sinter::progress::{ProgressSink, RunKind, RunOutcome};
 use sinter::progress_plain::stderr_plain_consumer_factory;
@@ -34,6 +35,7 @@ use sinter::project::{
 use sinter::skips::{SkipPlan, SkipRequest, UnitView};
 use sinter::sshconfig::TargetRequest;
 use sinter::style;
+use sinter::summary;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -65,8 +67,16 @@ enum Command {
     /// Nothing is contacted and ssh is not run.
     Validate(ValidateArgs),
     /// Preview changes against a target without mutating it.
+    ///
+    /// Shows what apply would change (WILL CHANGE), what it may change
+    /// (POSSIBLE) and a summary per host. Set SINTER_PROGRESS=plain to get
+    /// progress lines where stderr is not a terminal (CI, tee).
     Plan(TargetArgs),
     /// Apply a recipe to a target.
+    ///
+    /// Ends with a summary per host and the list of changed resources. Set
+    /// SINTER_PROGRESS=plain to get progress lines where stderr is not a
+    /// terminal (CI, tee).
     Apply(TargetArgs),
     /// Audit whether a target already satisfies a recipe. Read-only.
     Audit(AuditArgs),
@@ -113,7 +123,9 @@ enum Command {
     /// Approve an approval request on this terminal (DESIGN §43.4).
     ///
     /// Shows every resource of the request and asks for the first 16 hex
-    /// digits of its content digest. Needs a terminal on stdin and stdout.
+    /// digits of its content digest, or in the way the approval mode names
+    /// (--mode, or `[approval] mode = "short"` in
+    /// ~/.config/sinter/config.toml). Needs a terminal on stdin and stdout.
     /// Writes one approval record (one per request) into the approval store
     /// and prints its id for `sinter apply --approval`. Contacts no host.
     Approve(ApproveArgs),
@@ -334,6 +346,14 @@ struct ApproveArgs {
     /// Tunnel apply: list requests and cancel wishes.
     #[arg(long, conflicts_with = "request")]
     list: bool,
+    /// Local approval: how this approval is asked for. strict: type the first
+    /// 16 hex digits of the content digest. short: type a 4-character code
+    /// shown on its own line. confirm: answer y. auto: no question. Without
+    /// it, `[approval] mode` of ~/.config/sinter/config.toml, else strict. A
+    /// request that can cut the management connection, or that accepts a risk,
+    /// asks for at least the short code. Never used for tunnel approvals.
+    #[arg(long, value_name = "MODE", value_parser = sinter::approval_mode::Mode::NAMES, conflicts_with_all = ["show", "sign", "cosign", "list"])]
+    mode: Option<String>,
     /// The approver's SSH key (an sk-* FIDO2 key by default policy).
     #[arg(long, value_name = "FILE")]
     key: Option<PathBuf>,
@@ -1479,6 +1499,7 @@ struct Resolved {
     inventory_from_project: bool,
     default_target: bool,
     backup_dir: Option<String>,
+    backup_timestamp: Option<bool>,
     strict_vars: bool,
     /// `defaults.user` / `defaults.port` of the project file (v1.19.0): used
     /// for a target when neither the command line nor its inventory entry
@@ -1812,6 +1833,7 @@ fn apply_project(
     let recipe = found.path;
     exec.resolved.strict_vars = project.strict_vars;
     exec.resolved.backup_dir = project.backup_directory.clone();
+    exec.resolved.backup_timestamp = project.backup_timestamp;
     apply_connection_defaults(&mut exec, &project.defaults);
     let cli_inventory = exec.inventory.is_some();
     // v1.18.0 V1 (DESIGN §19.6): with `environments`, `--env` is required and
@@ -2482,6 +2504,12 @@ struct ValidateArgs {
 struct TargetArgs {
     #[arg(skip)]
     audit_strict: bool,
+    #[arg(skip)]
+    audit_detail: u8,
+    /// audit `--format junit`: a JSON run whose document is written as JUnit
+    /// XML (`sinter::junit`), so nothing else about the run differs.
+    #[arg(skip)]
+    junit: bool,
     /// Recipe file (with its extension: .yaml, .yml, .toml), bundle file, or
     /// the name of a bundle directory (holding bundle.yaml, .yml or .toml). A
     /// name is looked for in the current directory and, with a project file's
@@ -2509,8 +2537,9 @@ struct TargetArgs {
     /// Verbose output.
     #[arg(long)]
     verbose: bool,
-    /// Output format: text or json (a project file's defaults.format, if
-    /// set, replaces the default).
+    /// Output format: text or json; audit also takes junit (JUnit XML for CI
+    /// systems). A project file's defaults.format, if set, replaces the
+    /// default.
     #[arg(long, default_value = "text")]
     format: String,
     /// `--format` was given on the command line (a project default yields).
@@ -2552,9 +2581,38 @@ struct TargetArgs {
 struct AuditArgs {
     #[command(flatten)]
     target: TargetArgs,
-    /// Fail with exit 8 when the audit contains non-auditable resources.
+    /// strict: exit 8 when the audit contains resources that cannot be audited
     #[arg(long, value_parser = ["default", "strict"], default_value = "default")]
     audit_policy: String,
+    /// show every result with what was observed, one line each. The checks,
+    /// the verdict and the exit code are the same; text output only
+    #[arg(short = 'd', long, action = clap::ArgAction::Count)]
+    detail: u8,
+    /// also show what was expected and the evidence (same as -dd). It wins
+    /// over --detail when both are given
+    #[arg(long)]
+    full_detail: bool,
+}
+
+impl AuditArgs {
+    /// Hand what only audit has to the run.
+    fn settle(&mut self) {
+        self.target.audit_strict = self.audit_policy == "strict";
+        self.target.audit_detail = self.level();
+        if self.target.format == "junit" {
+            self.target.junit = true;
+            self.target.format = "json".into();
+        }
+    }
+
+    /// 0, 1 (`-d`) or 2 (`-dd`, `--full-detail`); more is the same as 2.
+    fn level(&self) -> u8 {
+        if self.full_detail {
+            2
+        } else {
+            self.detail.min(2)
+        }
+    }
 }
 
 /// Parse the command line, and note which options were given on it, so that a
@@ -2629,8 +2687,24 @@ fn run(cli: Cli) -> Result<u8, SinterError> {
         Command::Plan(a) => run_phase(Phase::Plan, &a),
         Command::Apply(a) => run_phase(Phase::Apply, &a),
         Command::Audit(mut a) => {
-            a.target.audit_strict = a.audit_policy == "strict";
-            run_phase(Phase::Audit, &a.target)
+            a.settle();
+            let done = run_phase(Phase::Audit, &a.target);
+            if let (Err(e), true) = (&done, a.target.junit) {
+                // Nothing was written yet. An empty file could be taken for
+                // "no findings", so the error is the result.
+                let t = &a.target;
+                let one = t.selector.is_empty() && t.exec.inventory.is_none();
+                print_junit(
+                    &[junit::Execution {
+                        recipe: &t.recipe.file_stem().unwrap_or_default().to_string_lossy(),
+                        host: if one { one_target_name(&t.exec) } else { "all" },
+                        exit_code: Some(e.kind.exit_code() as u8),
+                        doc: &execution_error_json(e),
+                    }],
+                    t,
+                );
+            }
+            done
         }
         Command::Vars(VarsArgs {
             command: VarsCommand::Explain(a),
@@ -4647,6 +4721,14 @@ impl Phase {
         }
     }
 
+    fn summary(self) -> summary::Command {
+        match self {
+            Phase::Plan => summary::Command::Plan,
+            Phase::Apply => summary::Command::Apply,
+            Phase::Audit => summary::Command::Audit,
+        }
+    }
+
     fn kind(self) -> RunKind {
         match self {
             Phase::Plan => RunKind::Plan,
@@ -4706,7 +4788,7 @@ impl Outcome {
     fn policy_exit_code(&self, strict: bool) -> u8 {
         let code = self.exit_code();
         match self {
-            Outcome::Audit(report) if strict && code == 0 && report.summary.not_auditable > 0 => 8,
+            Outcome::Audit(report) if strict && code == 0 && report.unconfirmed() > 0 => 8,
             _ => code,
         }
     }
@@ -4719,6 +4801,14 @@ impl Outcome {
         }
     }
 
+    /// This execution in the closing summary (v1.23.0 P1-B).
+    fn entry(&self, phase: Phase, host: &str, names: &summary::Names) -> summary::Entry {
+        match self {
+            Outcome::Run(r) => summary::Entry::of_run(host, phase.summary(), names, r),
+            Outcome::Audit(r) => summary::Entry::of_audit(host, names, r),
+        }
+    }
+
     fn label(&self) -> &'static str {
         match self {
             Outcome::Run(r) => aggregate_label(r.status),
@@ -4726,7 +4816,13 @@ impl Outcome {
         }
     }
 
-    fn render(&self, phase: Phase, ro: &RenderOptions, strict: bool) -> Result<(), SinterError> {
+    fn render(
+        &self,
+        phase: Phase,
+        ro: &RenderOptions,
+        strict: bool,
+        detail: u8,
+    ) -> Result<(), SinterError> {
         let stdout = std::io::stdout();
         let mut lock = stdout.lock();
         if strict && matches!(self, Outcome::Audit(_)) && ro.format == OutputFormat::Json {
@@ -4737,7 +4833,7 @@ impl Outcome {
             return writeln!(lock).map_err(io_error);
         }
         match (self, phase) {
-            (Outcome::Audit(r), _) => render_audit(r, ro, &mut lock),
+            (Outcome::Audit(r), _) => render_audit_detail(r, ro, detail, &mut lock),
             (Outcome::Run(r), Phase::Apply) => render_apply(r, ro, &mut lock),
             (Outcome::Run(r), _) => render_plan(r, ro, &mut lock),
         }
@@ -4748,7 +4844,7 @@ impl Outcome {
                 writeln!(
                     lock,
                     "audit policy: strict; {} not_auditable; exit {}",
-                    report.summary.not_auditable,
+                    report.unconfirmed(),
                     self.policy_exit_code(true)
                 )
                 .map_err(io_error)?;
@@ -4764,7 +4860,7 @@ impl Outcome {
                 let mut json = audit_report_json(r);
                 if strict {
                     json["audit_policy"] = serde_json::json!({
-                        "mode": "strict", "not_auditable_total": r.summary.not_auditable,
+                        "mode": "strict", "not_auditable_total": r.unconfirmed(),
                         "effective_exit_code": self.policy_exit_code(true)
                     });
                 }
@@ -4813,6 +4909,8 @@ fn run_phase(phase: Phase, a: &TargetArgs) -> Result<u8, SinterError> {
     let progress = ProgressOptions::new(mode).with_consumer_factory(consumer_factory_for(mode));
     let a = TargetArgs {
         audit_strict: a.audit_strict,
+        audit_detail: a.audit_detail,
+        junit: a.junit,
         recipe,
         selector: selector.into_iter().collect(),
         exec,
@@ -4948,12 +5046,28 @@ fn run_one_target(
                 None => model,
             };
             let session = progress.begin(unit_info(phase, u));
+            let names = summary::names(&model.resources);
+            let mut host = None;
             let executed = single_target(a, Some(&session)).and_then(|target| {
+                host = Some(target.name.clone());
                 risk_gate(phase, a, &[(target.name.clone(), model.clone())])?;
                 execute(phase, model, &target, a, None, session.sink(), None)
             });
             session.end(run_outcome_of(&executed));
-            let outcome = executed?;
+            let text = ro.format == OutputFormat::Text;
+            let host = host.unwrap_or_default();
+            let outcome = match executed {
+                Ok(o) => o,
+                Err(e) => {
+                    // A failed backup: say what was saved and what was not. Any
+                    // other error leaves stdout empty, as it always did.
+                    if text && !host.is_empty() && e.backup.is_some() {
+                        let entry = summary::Entry::of_error(&host, &e);
+                        print!("\n{}", summary::render(phase.summary(), &[entry], ro.color));
+                    }
+                    return Err(e);
+                }
+            };
             let extras = resolved_json(&a.recipe, &a.exec).is_some()
                 || a.exec.uses_v1_vars()
                 || a.exec.skips().is_some()
@@ -4962,14 +5076,28 @@ fn run_one_target(
                     .vars_warnings
                     .get()
                     .is_some_and(|w| !w.is_empty());
-            if extras && ro.format == OutputFormat::Json {
+            if a.junit {
+                print_junit(
+                    &[junit::Execution {
+                        recipe: &u.label,
+                        host: &host,
+                        exit_code: Some(outcome.policy_exit_code(a.audit_strict)),
+                        doc: &serde_json::json!({ "result": outcome.json(phase, a.audit_strict) }),
+                    }],
+                    a,
+                );
+            } else if extras && ro.format == OutputFormat::Json {
                 let mut doc = outcome.json(phase, a.audit_strict);
                 add_run_extras(&mut doc, &a.recipe, &a.exec);
                 println!("{}", serde_json::to_string_pretty(&doc).unwrap());
             } else {
-                outcome.render(phase, ro, a.audit_strict)?;
+                outcome.render(phase, ro, a.audit_strict, a.audit_detail)?;
                 if let (Some(s), OutputFormat::Text) = (a.exec.skips(), ro.format) {
                     println!("{}", s.summary_line(phase.name(), ro.color));
+                }
+                if text {
+                    let entry = outcome.entry(phase, &host, &names);
+                    print!("\n{}", summary::render(phase.summary(), &[entry], ro.color));
                 }
             }
             Ok(outcome.policy_exit_code(a.audit_strict))
@@ -6413,6 +6541,7 @@ fn run_executions(
     }
     let run_id = sinter::backup::new_run_id();
     let mut results: Vec<ExecResult> = Vec::new();
+    let mut entries: Vec<summary::Entry> = Vec::new();
     let mut stopped_by: Option<String> = None;
     // Plan of a bundle (DESIGN §49.1): what the earlier recipes planned for a
     // host is handed to the plan of the next recipe for that same host, so a
@@ -6428,7 +6557,9 @@ fn run_executions(
             None => model,
         };
         let backup_view = BackupView::of(&model);
+        let names = summary::names(&model.resources);
         if let Some(culprit) = &stopped_by {
+            entries.push(summary::Entry::not_run(&ex.target.name));
             results.push(ExecResult {
                 unit: ex.unit,
                 target: ex.target,
@@ -6503,10 +6634,14 @@ fn run_executions(
         }
         session.end(run_outcome_of(&executed));
         let backup = backup_record(phase, &backup_view, Some(&executed));
+        entries.push(match &executed {
+            Ok(o) => o.entry(phase, &ex.target.name, &names),
+            Err(e) => summary::Entry::of_error(&ex.target.name, e),
+        });
         let (code, label, json) = match executed {
             Ok(outcome) => {
                 if text {
-                    outcome.render(phase, ro, a.audit_strict)?;
+                    outcome.render(phase, ro, a.audit_strict, a.audit_detail)?;
                 }
                 (
                     outcome.policy_exit_code(a.audit_strict),
@@ -6528,11 +6663,7 @@ fn run_executions(
                         sanitize_line(&e.message)
                     );
                 }
-                (
-                    e.kind.exit_code() as u8,
-                    "error",
-                    serde_json::json!({ "error": { "kind": kind_label(e.kind), "message": e.message } }),
-                )
+                (e.kind.exit_code() as u8, "error", execution_error_json(&e))
             }
         };
         if text {
@@ -6592,6 +6723,20 @@ fn run_executions(
         if let Some(s) = a.exec.skips() {
             println!("{}", s.summary_line(phase.name(), ro.color));
         }
+        if !entries.is_empty() {
+            print!("\n{}", summary::render(phase.summary(), &entries, ro.color));
+        }
+    } else if a.junit {
+        let executions: Vec<junit::Execution> = results
+            .iter()
+            .map(|r| junit::Execution {
+                recipe: &units[r.unit].label,
+                host: &r.target.name,
+                exit_code: r.exit_code,
+                doc: &r.json,
+            })
+            .collect();
+        print_junit(&executions, a);
     } else {
         let executions: Vec<serde_json::Value> = results
             .iter()
@@ -6846,7 +6991,10 @@ fn execute(
     if let Some(id) = backup_run_id {
         engine = engine.with_backup_run_id(id.to_string());
     }
-    engine = engine.with_backup_store(a.exec.backup_store());
+    engine = engine
+        .with_backup_store(a.exec.backup_store())
+        .with_backup_timestamp(a.exec.resolved.backup_timestamp)
+        .with_backup_host(host.to_string());
     if let (Phase::Plan, Some((carry, label))) = (phase, plan_carry) {
         engine = engine.with_plan_carry(carry, label);
     }
@@ -6942,12 +7090,17 @@ fn execute(
                 })
             })
             .collect();
-        let p = st.write_request(
-            dir,
-            host,
-            content,
-            serde_json::json!({"risk": summary, "path": log.path}),
-        )?;
+        let mut request_summary = serde_json::json!({"risk": summary, "path": log.path});
+        // v1.23.0: the risks this run accepts, so the approver sees them (ids
+        // and rule names only); a request without any keeps its shape.
+        if !report.allowances.is_empty() {
+            request_summary["allowances"] = report
+                .allowances
+                .iter()
+                .map(|x| serde_json::json!({"id": x.resource, "rule": x.rule.id()}))
+                .collect();
+        }
+        let p = st.write_request(dir, host, content, request_summary)?;
         eprintln!("approval request written: {}", p.display());
     }
     Ok(outcome)
@@ -7243,9 +7396,17 @@ fn approve_command(a: ApproveArgs) -> Result<u8, SinterError> {
     if expires == 0 || expires > 1440 {
         return Err(SinterError::schema("--expires is 1 to 1440 minutes"));
     }
+    // Before the request is shown: a settings file that cannot be trusted
+    // stops here, it never means another mode.
+    use sinter::approval_mode as am;
+    let settings = am::settings_path(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    );
+    let (wanted, from) = am::resolve(a.mode.as_deref(), settings.as_deref())?;
     let store = sinter::risk::approval::Store::default_location()?;
     let approver = std::env::var("USER").unwrap_or_else(|_| "unknown".into());
-    let rec = store.approve(&request, expires * 60, &approver, |req| {
+    let rec = store.approve_by(&request, expires * 60, &approver, |req| {
         let content = &req["content"];
         println!(
             "host: {}",
@@ -7315,14 +7476,56 @@ fn approve_command(a: ApproveArgs) -> Result<u8, SinterError> {
         }
         let digest = req["content_digest"].as_str().unwrap_or("");
         println!("content digest: {}", sanitize_line(digest));
-        print!("{}", confirmation_line("content digest", digest));
-        print!("type the confirmation value (the first 16 hex digits of the content digest) to approve: ");
+        if let Some(rs) = req["summary"]["allowances"].as_array() {
+            for r in rs {
+                println!(
+                    "accepted risk: {} {}",
+                    sanitize_line(r["id"].as_str().unwrap_or("?")),
+                    sanitize_line(r["rule"].as_str().unwrap_or("?"))
+                );
+            }
+        }
+        let mode = wanted.for_request(am::needs_code(req));
+        println!(
+            "approval mode: {} ({}){}",
+            mode.label(),
+            sanitize_line(&from),
+            if mode == wanted {
+                String::new()
+            } else {
+                format!(
+                    "; {} is not used for a request that can cut the management connection or accepts a risk",
+                    wanted.label()
+                )
+            }
+        );
+        let mut code = String::new();
+        match mode {
+            am::Mode::Strict => {
+                print!("{}", confirmation_line("content digest", digest));
+                print!("type the confirmation value (the first 16 hex digits of the content digest) to approve: ");
+            }
+            am::Mode::Short => {
+                code = am::short_code()?;
+                print!("\n    approval code:  {code}\n\ntype the 4 characters of the approval code to approve: ");
+            }
+            am::Mode::Confirm => print!("approve this plan? [y/N]: "),
+            am::Mode::Auto => {
+                println!("approved without a question (approval mode auto)");
+                return Ok(Some(mode));
+            }
+        }
         std::io::Write::flush(&mut std::io::stdout()).ok();
         let mut line = String::new();
         std::io::stdin()
             .read_line(&mut line)
             .map_err(|e| SinterError::schema(format!("cannot read the answer: {}", e)))?;
-        Ok(confirms(&line, digest))
+        let yes = match mode {
+            am::Mode::Short => am::code_matches(&line, &code),
+            am::Mode::Confirm => am::is_yes(&line),
+            _ => confirms(&line, digest),
+        };
+        Ok(yes.then_some(mode))
     })?;
     println!("approved: {}", rec["approval_id"].as_str().unwrap_or("?"));
     Ok(0)
@@ -8072,6 +8275,20 @@ fn kind_label(kind: ErrorKind) -> &'static str {
     }
 }
 
+/// The error of one execution in JSON documents.
+fn execution_error_json(e: &SinterError) -> serde_json::Value {
+    serde_json::json!({ "error": { "kind": kind_label(e.kind), "message": e.message } })
+}
+
+/// The one document of `audit --format junit`.
+fn print_junit(executions: &[junit::Execution], a: &TargetArgs) {
+    let excluded = a.exec.skips().map(|s| s.summary_line("audit", false));
+    print!(
+        "{}",
+        junit::render(executions, a.audit_strict, excluded.as_deref())
+    );
+}
+
 fn parse_format(s: &str) -> Result<OutputFormat, SinterError> {
     match s {
         "text" => Ok(OutputFormat::Text),
@@ -8189,11 +8406,15 @@ mod tests {
                     details: vec![],
                     loop_index: None,
                     reason: None,
+                    name: None,
+                    seen: None,
+                    want: None,
                 })
                 .collect();
             let summary = AuditSummary::from_results(&resources);
             let outcome = Outcome::Audit(AuditReport {
                 target_notices: Vec::new(),
+                checks: Vec::new(),
                 resources,
                 summary,
                 commands: vec![],
@@ -8213,6 +8434,35 @@ mod tests {
         assert!(
             severity(6) > severity(7) && severity(7) > severity(8) && severity(8) > severity(0)
         );
+    }
+
+    #[test]
+    fn detail_is_audit_only_and_has_two_levels() {
+        for (given, want) in [
+            (&[][..], 0),
+            (&["--detail"], 1),
+            (&["-d"], 1),
+            (&["--full-detail"], 2),
+            (&["-dd"], 2),
+            (&["-d", "-d"], 2),
+            (&["--detail", "--detail"], 2),
+            (&["-ddd"], 2),
+            // The fuller one wins, in either order.
+            (&["--detail", "--full-detail"], 2),
+            (&["--full-detail", "-d"], 2),
+        ] {
+            let mut line = vec!["sinter", "audit", "r.yaml"];
+            line.extend(given);
+            match Cli::try_parse_from(&line).unwrap().command {
+                Command::Audit(a) => assert_eq!(a.level(), want, "{line:?}"),
+                _ => panic!("not audit"),
+            }
+        }
+        for command in ["plan", "apply", "validate"] {
+            for o in ["--detail", "-d", "-dd", "--full-detail"] {
+                assert!(Cli::try_parse_from(["sinter", command, "r.yaml", o]).is_err());
+            }
+        }
     }
 
     #[test]
@@ -8392,7 +8642,7 @@ mod tests {
         match Cli::try_parse_from(full).unwrap().command {
             Command::Plan(a) | Command::Apply(a) => a,
             Command::Audit(mut a) => {
-                a.target.audit_strict = a.audit_policy == "strict";
+                a.settle();
                 a.target
             }
             _ => unreachable!(),
@@ -9581,6 +9831,44 @@ mod tests {
         );
     }
 
+    /// Two hosts as JUnit XML: one suite each, only the document on stdout,
+    /// and the exit code of the other formats.
+    #[test]
+    fn audit_junit_multi_host_is_one_document_with_the_same_exit_code() {
+        let dir = fixture();
+        let recipe = write(&dir, "multi.yaml", "version: 1\ntargets:\n  groups: [web]\nresources:\n  - id: c\n    type: command\n    with:\n      program: /usr/bin/synthetic-audit-sentinel\n");
+        let inv = inventory(&dir);
+        for (mode, code, tag) in [("default", 0, "skipped"), ("strict", 8, "failure")] {
+            let run = |format: &str| {
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "tests::audit_policy_capture_child",
+                        "--nocapture",
+                    ])
+                    .env("SINTER_POLICY_TEST_RECIPE", &recipe)
+                    .env("SINTER_POLICY_TEST_MODE", mode)
+                    .env("SINTER_POLICY_TEST_FORMAT", format)
+                    .env("SINTER_POLICY_TEST_INVENTORY", &inv)
+                    .output()
+                    .unwrap()
+            };
+            let (x, j) = (run("junit"), run("json"));
+            assert_eq!(x.status.code(), Some(code));
+            assert_eq!(j.status.code(), Some(code));
+            assert_eq!(x.stderr, j.stderr);
+            let out = String::from_utf8(x.stdout).unwrap();
+            // The test harness writes its own line before the document.
+            let doc = &out[out.find("<?xml").unwrap()..];
+            assert!(doc.ends_with("</testsuites>\n"), "{doc}");
+            assert_eq!(doc.matches("<testsuite ").count(), 2);
+            assert_eq!(doc.matches(&format!("<{tag} ")).count(), 2, "{doc}");
+            assert!(doc.contains(&format!(
+                "<property name=\"sinter.exit_code\" value=\"{code}\"/>"
+            )));
+        }
+    }
+
     #[test]
     fn strict_audit_multi_host_text_reports_policy_failures() {
         let dir = fixture();
@@ -10362,6 +10650,7 @@ resources:
     #[test]
     fn approve_needs_a_terminal() {
         let e = approve_command(ApproveArgs {
+            mode: None,
             request: Some(std::path::PathBuf::from("/nonexistent")),
             expires: Some(30),
             show: None,
@@ -10379,6 +10668,7 @@ resources:
     fn tunnel_approval_options_are_separate_from_local_approval() {
         // --key and --store belong to tunnel approvals only.
         let e = approve_command(ApproveArgs {
+            mode: None,
             request: Some(std::path::PathBuf::from("/nonexistent")),
             expires: None,
             show: None,

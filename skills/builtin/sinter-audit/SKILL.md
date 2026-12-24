@@ -34,6 +34,17 @@ Resources are listed in dependency order (dependencies first).
 | `NOT_APPLICABLE` | `not_applicable` | The resource's `when` was false. |
 | `ERROR` | `error` | A required observation failed. Never counted as drift. |
 
+The recipe may declare `checks:` of the running state (`port`, `process`,
+`mount`, `interface`, `dns`, `tcp`, `http`; v1.23.0+, CLI only). They have their
+own results: `PASS` (only counted by default), `UNHEALTHY` (exit 7, not drift),
+`NOT_CONFIRMED` (could not be established; never report it as good) and `ERROR`
+(exit 6). `NOT_CONFIRMED <service>
+[loaded_config]` needs no declaration: a managed file is newer than the last
+start or reload of the service it notifies, so the service may run its earlier
+configuration. Say so; whether to restart is the operator's decision. `--detail`
+(`-d`) and `--full-detail` (`-dd`) show more of the same results. For Jenkins and
+other CI systems `--format junit` writes them as JUnit XML (v1.23.0+).
+
 The run ends with `summary:` (total, compliant, drifted, not_auditable,
 not_applicable, errors) and `status:` (`no_drift`, `drift`,
 `indeterminate`).
@@ -44,7 +55,7 @@ not_applicable, errors) and `status:` (`no_drift`, `drift`,
 |---|---|---|
 | 0 | `no_drift` | No drift and no observation error. **Not** "everything verified". |
 | 6 | `indeterminate` | One or more `ERROR` results (errors dominate drift). |
-| 7 | `drift` | Drift and no observation error. |
+| 7 | `drift`, `unhealthy` | Drift or an unhealthy check, and no observation error. |
 | 8 | `no_drift` | Only with `--audit-policy strict`: at least one not-auditable resource (v1.8.0+). |
 
 Always mention `NOT_AUDITABLE` resources when reporting exit 0: they were not

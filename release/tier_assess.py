@@ -40,8 +40,18 @@ is requested, P is not possible, and no full 8-OS trigger (acceptance-model.md
     fewer than three minor or major releases, this one included, were
     published after it (tags vX.Y.0): at least every third minor release is
     Tier F.
-Otherwise the result is Tier F (all eight targets, every check). The tool
-never lowers a tier: Tier R is never the result of an F request.
+Otherwise the result is Tier F. The tool never lowers a tier: Tier R is never
+the result of an F request.
+
+v1.23.0 (Owner ruling 2026-12-25): the standard Tier F targets are Rocky Linux
+9/10 and Ubuntu 24.04/26.04, every check. AlmaLinux and RHEL stay supported and
+are added by additional_targets {"labels": [...], "evidence": "..."}. All eight
+are required when an OS question (os_or_image_change,
+representative_compat_difference) is not answered "no" with evidence and no
+additional target is named for it, when audit_requests_full is not answered
+"no" with evidence, or when Tier R was requested and a full 8-OS trigger
+refused it. The record names the supported targets left out
+(not_required_targets).
 
 Usage:
   tier_assess.py --repo DIR --last-tag vX.Y.Z --source-candidate SHA
@@ -66,6 +76,7 @@ import sys
 
 LABELS = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10", "rhel9", "rhel10", "alma9", "alma10"]
 NEWER = ["ubuntu2604", "rocky10", "rhel10", "alma10"]
+FULL_REQUIRED = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10"]   # Tier F from v1.23.0
 MAX_DAYS = 60
 MAX_RELEASES = 2
 
@@ -260,8 +271,10 @@ def decide(facts, answers, request):
         tier = "R"
     else:
         tier = "F"
-    if tier in ("F", "R"):
+    if tier == "R" or (tier == "F" and request == "R"):
         targets = list(LABELS)
+    elif tier == "F":
+        targets = full_targets(answers)
     else:
         newer = answers.get("first_available_newer")
         if newer not in NEWER:
@@ -272,6 +285,24 @@ def decide(facts, answers, request):
         want = {"ubuntu2404", "rocky9", newer, *t3}
         targets = [x for x in LABELS if x in want]
     return tier, reasons, targets, full8
+
+
+def full_targets(answers):
+    """The Tier F targets (Owner ruling 2026-12-25): the standard four plus the
+    named additional targets; all eight when a question is open (fail closed)."""
+    def no(group, name):
+        x = (answers.get(group) or {}).get(name) or {}
+        return x.get("answer") == "no" and bool(x.get("evidence"))
+    add = answers.get("additional_targets") or {}
+    labels = add.get("labels") or []
+    if not isinstance(labels, list) or not all(x in LABELS for x in labels):
+        raise Bad("answers.additional_targets names an unknown target")
+    if labels and not add.get("evidence"):
+        raise Bad("answers.additional_targets needs evidence (which change needs these targets)")
+    os_open = not (no("triggers", "os_or_image_change") and no("full8_triggers", "representative_compat_difference"))
+    if not no("full8_triggers", "audit_requests_full") or (os_open and not set(labels) - set(FULL_REQUIRED)):
+        return list(LABELS)
+    return [x for x in LABELS if x in FULL_REQUIRED or x in labels]
 
 
 def full8_reasons(facts, answers):
@@ -412,6 +443,8 @@ def main(argv):
             d8 = json.loads(raw8.decode("utf-8"))
             if d8.get("schema") != "sinter-acceptance-manifest/2" or d8.get("acceptance_scope") != "full" or d8.get("verdict") != "GO":
                 raise Bad("--full8-manifest is not a full-scope (8-OS) /2 GO manifest")
+            if set(d8.get("required_targets", LABELS)) != set(LABELS):
+                raise Bad("--full8-manifest did not run all eight targets")
             v8 = d8["candidate"]["version"]
             if not re.fullmatch(r"\d+\.\d+\.\d+", v8):
                 raise Bad("--full8-manifest has no X.Y.Z version")
@@ -458,6 +491,7 @@ def main(argv):
     recorded_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     result = {"schema": "sinter-tier-assessment/1", "requested": a.request, "tier": tier, "recorded_at": recorded_at,
               "acceptance_scope": scope, "required_targets": targets, "target_levels": levels,
+              "not_required_targets": [x for x in LABELS if x not in targets],
               "reasons_for_tier_f": [] if tier in ("P", "R") else reasons + [r for r in full8_why if r not in reasons],
               "reasons_against_tier_p": [] if tier == "P" else reasons,
               "full8_reasons": full8_why, "facts": facts, "answers": answers}
@@ -469,6 +503,7 @@ def main(argv):
           f"- Requested: Tier {a.request}; result: **Tier {tier}** (scope {result['acceptance_scope']})",
           f"- Recorded at: {recorded_at} (UTC; the builder may start only after the Owner approved this record)",
           f"- Required targets: {', '.join(targets)}",
+          f"- Supported, not required, NOT-RUN: {', '.join(x for x in LABELS if x not in targets) or 'none'}",
           f"- Target levels: {json.dumps(levels, sort_keys=True)}",
           f"- Impact selection: {json.dumps(facts['impact'], sort_keys=True) if facts['impact'] else 'not recorded'}",
           f"- Last full 8-OS release: {json.dumps(facts['full8'], sort_keys=True) if facts['full8'] else 'not given'}",

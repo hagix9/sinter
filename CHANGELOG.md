@@ -4,6 +4,31 @@ All notable changes to Sinter are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `sinter approve` can ask in four ways: `strict` (type 16 hex digits, the default, unchanged), `short` (type a 4-character code shown on its own line), `confirm` (`y`) and `auto` (no question). Chosen with `--mode` or in the approver's own `~/.config/sinter/config.toml` (`[approval] mode`), never by a recipe, project file, inventory, target or plugin. Requests that can cut the management connection or accept a risk always need at least the 4-character code. What an approval binds, its checks at `apply`, its expiry, single use and the ledger are unchanged; the ledger also records the mode. Tunnel approvals are not affected.
+- `plan`, `apply` and `audit` end with a summary in text output: a table per host, lists of what changed, will change, may change, drifted, failed or was not reached, a `BACKUP SUMMARY`, and one overall result. JSON output and MCP are unchanged by it.
+- `backup.timestamp` (recipe or project file): `true` keeps a dated directory per run below a directory named after the host; `false` keeps each state once below that directory, the newest copy under the original name and older ones with a date. Without it the layout is the one of v1.22.0. Existing backups are never moved or deleted. Older copies are never replaced; a failed or interrupted copy leaves the last good one.
+
+- `checks:`, declared expectations of the running system that `sinter audit` verifies: `port` (listening, optionally by a given service), `process`, `mount`, `interface`, `dns`, `tcp` and `http`. Fixed read-only observations; no command of the recipe, no assumed port, traffic only to the declared destination. Results are `PASS`, `UNHEALTHY` (exit 7, told apart from drift in text and JSON), `NOT_CONFIRMED` (exit 0, or 8 with the strict policy) and `ERROR` (exit 6). A check that passed is only counted unless a detail level is asked for. Not available over MCP or the Tunnel.
+- `sinter audit` reports `NOT_CONFIRMED <service> [loaded_config]` when a managed file was written after the last start or reload of the service it notifies: the service may still run its earlier configuration, for example after an apply that stopped before its handlers. With `--audit-policy strict` such a host now exits 8. **Known limit:** this only tells you. A handler that was lost is still not run by the next `apply`, which succeeds; restart or reload the service yourself. The times are no proof, so some cases are missed and some are reported without need (listed under "Reading audit output").
+- `sinter audit --format junit` writes the result as JUnit XML for CI systems such as Jenkins: a suite per recipe and host, a case per resource and check. Verdicts and exit codes are those of the other formats, and nothing more is observed or shown than with JSON.
+- `sinter audit --detail` (`-d`) shows one line per result with what was observed, `--full-detail` (`-dd`) also what was expected and the evidence. Without it the output is as before.
+
+### Changed
+
+- Text output: a plan prints `WILL CHANGE` (before: `CHANGED`) and `POSSIBLE` (before: `?`), and its `summary:` line counts them as possible; `CHANGED` and `WILL CHANGE` are yellow (before: green); `BACKUP` is cyan. Scripts that read the text of a plan must be adapted; JSON is unchanged.
+- A plan that changes a file's content says when the mode, owner or group changes too (before, only the content was shown).
+- `pending handlers` says whether `apply` will run them (plan) or whether they were left out by an apply that stopped, and that the next apply does not make up for those.
+- Release acceptance: the standard targets are now Rocky Linux 9 and 10 and Ubuntu 24.04 and 26.04, with every check. AlmaLinux 9 and 10 and RHEL 9 and 10 stay supported; they are added when a change, a defect or a compatibility concern needs them, and are otherwise reported as not run, never as passed. No check was removed or relaxed.
+- `sinter audit` text ends with a note on what an audit does not check (whether a service has loaded its present configuration, listens or answers, unless a check says so).
+
+### Fixed
+
+- A failed service handler or `service` resource says why: the exit status and first error line of `systemctl`, a missing or masked unit, or the state afterwards, and where to look on the target. Before, a handler said only that it failed. Sensitive ones stay redacted.
+- Docs: `sinter apply` takes no lock on the host, so applies to one host must run one after the other, wherever they start; after a lost connection or exit 6 check the host before anything else, and do not repeat the apply automatically. This was true of every earlier version and is now said beside `apply`.
+- Docs: the getting-started pages use `--sudo` in `plan` as in `apply`, no longer state a wrong number of resource types, and the troubleshooting page lists exit code 8.
+
 ## [1.22.0] - 2026-12-24
 
 Recipes that use `allow_weaker` or `allow_writable_parents` must be changed (see Removed); others keep working.

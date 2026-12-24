@@ -134,6 +134,29 @@ runs `systemctl daemon-reload` on the system manager before the service or
 handler that needs it, and at the end of a successful apply; see
 [service](/en/reference/resources/service/#automatic-manager-synchronization).
 
+### One apply per host at a time
+
+**`sinter apply` does not lock the host.** Nothing in Sinter stops a second apply, started from the
+same or another machine, from changing the same host while the first is running. The result can be
+a mixture of two recipes, or a handler that runs in the middle of the other apply.
+
+- **Run applies to one host one after the other.** Count every place that starts one: terminals,
+  Jenkins and other CI jobs, orchestrators such as TasukiFlow, scheduled jobs and
+  `sinter runner`. Let one place be in charge of each host, or give its jobs a queue per host.
+- **One host can have several names.** A host name, an IP address, an SSH alias and names in
+  different inventories may all be the same machine. Queue by the machine, not by the name.
+- **The other protections do not cover this.** `sinter runner` has a
+  [host lock](/en/guides/tunnel-apply/#starting-and-stopping-the-runner), but only between runners
+  that share its lock directory, and only per pinned host key; `sinter apply` ignores it. An
+  approval cannot be used twice, but two different approvals can run at once.
+- **After a lost connection, a killed `sinter` or exit 6 (indeterminate), a command may still be
+  running on the host.** Check on the host that no package operation, service change or other
+  command of that apply is left before anything else changes it.
+- **Do not repeat such an apply automatically.** Look at the host, run `plan` again, then decide.
+  A plan or approval from before does not describe the host any more.
+
+Applies to different hosts do not disturb each other and may run at the same time.
+
 ### --accept-risk (*v1.22.0+*)
 
 ```sh
@@ -206,7 +229,7 @@ the approval cannot be used again, also not after you installed the program.
 ## audit
 
 ```sh
-sinter audit <RECIPE> [target options] [--format text|json] [--audit-policy default|strict]
+sinter audit <RECIPE> [target options] [--format text|json|junit] [-d|--detail | -dd|--full-detail] [--audit-policy default|strict]
 ```
 
 Verifies whether the target already satisfies the recipe. Audit is strictly
@@ -237,6 +260,54 @@ by digest (never shown). The result is compliant or drift with the note
 A symbolic link or a file with several hard links there, a file of another
 account, a larger file, a failed read and a writable directory higher up are
 still errors.
+
+### What an audit does and does not tell you
+
+`plan` answers "what would `apply` do", `audit` answers "is the host as the
+recipe says": also on an existing server that Sinter never configured. Neither
+changes anything. Today an audit covers the declared configuration and part of
+the running state; its text ends with a note on what it leaves out.
+
+| Question | Where it is answered |
+|----------|----------------------|
+| Is the package installed, the file as declared? | `package`, `file`, `template`: audit |
+| Is the service running and enabled at boot? | `service` with `state` and `enabled`: audit |
+| Is a new configuration valid? | `validate` of `file`, `template`, `file_merge`, `ini_file`: **apply only**, before the file is put in place |
+| Has the service loaded the present file? | `nginx.site` and `apache.vhost`: yes, their `runtime` line. Others: a file newer than the last start or reload of the service it notifies is reported as `NOT_CONFIRMED` (*v1.23.0+*) |
+| Is the port open, by the right process? Is a process, mount, interface there? | [`checks`](/en/reference/recipe-format/#checks-v1230): `port`, `process`, `mount`, `interface` (*v1.23.0+*). Sinter never assumes a standard port |
+| Does the name resolve, does it answer? | [`checks`](/en/reference/recipe-format/#checks-v1230): `dns`, `tcp`, `http` (*v1.23.0+*). Right after a change: a `command` handler after a change, or a program of yours between two hosts: [Apply to several hosts in stages](/en/guides/staged-apply/#check-the-health-in-the-recipe) |
+
+A web server on a port of your own, with the check after a change:
+
+```yaml
+version: 1
+resources:
+  - { id: httpd_package, type: package, with: { name: httpd, state: present } }
+  - id: vhost
+    type: file
+    depends_on: [httpd_package]
+    with:
+      path: /etc/httpd/conf.d/app.conf
+      content: "Listen 8088\n<VirtualHost *:8088>\n  DocumentRoot /var/www/html\n</VirtualHost>\n"
+      owner: root
+      group: root
+      mode: "0644"
+      validate: { program: /usr/sbin/httpd, args: ["-t", "-c", "Include {{ staged }}"], timeout_seconds: 60 }
+    notify: [reload_httpd, check_http]
+  - { id: httpd_service, type: service, depends_on: [vhost], with: { name: httpd, state: running, enabled: true } }
+handlers:
+  - { id: reload_httpd, service: httpd, action: reload }
+  - id: check_http
+    type: command
+    with:
+      program: /usr/bin/curl
+      args: ["-fsS", "--max-time", "3", "--retry", "5", "--retry-delay", "1", "--retry-connrefused", "-o", "/dev/null", "http://127.0.0.1:8088/"]
+      timeout_seconds: 60
+```
+
+The handlers run only when the file changed, in the order they are declared;
+an audit runs neither. With SELinux enforcing, a port other than the standard
+ones must be allowed first.
 
 ## Connection-risk approvals (approve, approvals)
 
@@ -331,6 +402,54 @@ Approvals live under `$XDG_STATE_HOME/sinter` (else `~/.local/state/sinter`),
 private to the controller account. They protect against mistakes, stale
 reviews and replay, not against a process running as the same account.
 Recovery after a cut connection is never guaranteed.
+
+### How `sinter approve` asks
+
+*From v1.23.0.* You choose how much you type. The setting is yours, on the
+machine you approve on:
+
+```toml
+# ~/.config/sinter/config.toml   ($XDG_CONFIG_HOME/sinter/config.toml)
+[approval]
+mode = "short"
+```
+
+| Mode | What you do |
+|------|-------------|
+| `strict` | Type the first 16 hex digits of the content digest. **The default**, as before. |
+| `short` | Type a 4-character code. It is shown alone on its own line, so you do not look for it in a digest; upper and lower case are the same. |
+| `confirm` | Answer `y`. Anything else, also just Enter, is no. |
+| `auto` | Nothing: the request is shown and approved. |
+
+`sinter approve <request> --mode short` uses a mode once and goes before the
+file. With `short` the screen ends like this:
+
+```text
+content digest: 0123456789abcdef…(64 hex digits)
+approval mode: short (--mode)
+
+    approval code:  K7RD
+
+type the 4 characters of the approval code to approve:
+```
+
+- **What no mode changes.** The request is shown in full. The approval holds
+  the full digest and is bound to the host, the plan, the variables and the
+  files; it expires, works once, is checked again by `apply --approval`, and
+  is written to the ledger with the mode that was used. A terminal is needed
+  in every mode, also for `auto`.
+- **Dangerous requests always need a code.** When a request holds a resource
+  that can cut the management connection (class R or C), or accepts a risk
+  (`accept_risk` with `--accept-risk`), `confirm` and `auto` are not used:
+  Sinter asks for the 4-character code and says why. `strict` stays strict.
+- **Only you set it.** A recipe, `sinter.yaml`, an inventory, a target, a
+  plugin or an MCP client cannot; a project file with such a key is refused.
+  The settings file must be a regular file of your own that nobody else can
+  write, in such a directory. If it is not, or holds an unknown key or mode,
+  `sinter approve` stops; it never falls back to an easier mode.
+- **Not affected:** tunnel approvals (`--sign`, `--cosign`), `--accept-risk`,
+  `sinter plugin install` and other confirmations. An ordinary `apply` that
+  needs no approval asks nothing, as before.
 
 ## discover (since v1.15.0)
 
@@ -666,7 +785,7 @@ except `--vars-file`, `--limit`, `--plugin-root` and the `--inventory` and `--ho
 | `--plugin-root <DIR>` | `$XDG_CONFIG_HOME/sinter/plugins`, else `~/.config/sinter/plugins` | Resource Plugin root on the controller, read only when a recipe enables plugins (from v1.9.0). See [Resource Plugins](/en/reference/resource-plugins/). |
 | `--sudo` | off | Run target-side operations via `sudo -n -u root`. A target user that is already root runs directly, without sudo. A `user` resource with `password_hash` needs root (a root login or `--sudo`). |
 | `--verbose` | off | Verbose output. |
-| `--format` | `text` | `text` or `json`. |
+| `--format` | `text` | `text` or `json`; `audit` also takes [`junit`](#audit-results-in-ci-junit-xml). |
 
 The short forms `-H`, `-p`, `-u` and `-i` are available from v1.10.0.
 The long options stay. `--inventory`, `--limit`, `--sudo` and `--format` have no
@@ -1440,6 +1559,7 @@ vars_files:                # lowest precedence first
   - ./vars/production.yaml
 backup:
   directory: /var/backups/sinter   # a path on each target
+  timestamp: false         # optional: a directory per host (v1.23.0)
 default_target: "@web"     # optional
 allow_implicit_apply: false
 strict_vars: false
@@ -1667,13 +1787,89 @@ resources:
 - Backup content never appears in output. Sinter never restores, rotates or
   deletes backups: a backup is not a rollback.
 
+### A directory per host, and each state kept once
+
+*From v1.23.0.* `backup.timestamp` chooses how a store is laid out. The copies
+stay on the managed host in every case; nothing is collected on the
+controller.
+
+| `timestamp` | A copy of `/etc/ssh/sshd_config` of host `web01` |
+|---|---|
+| not written | `<store>/<run-id>/etc/ssh/sshd_config`, as before |
+| `true` | `<store>/web01/<run-id>/etc/ssh/sshd_config`: a dated directory per run, under the host's name |
+| `false` | `<store>/web01/etc/ssh/sshd_config`: each state once |
+
+```yaml
+backup:
+  directory: /data/backups/sinter
+  timestamp: false
+  paths:
+    - /etc/ssh/sshd_config
+```
+
+With `timestamp: false`:
+
+- The copy under the original name is **always the newest one**. When the
+  file has changed, the copy that was the newest gets a date (UTC, when it was
+  replaced) and stays:
+
+  ```text
+  /data/backups/sinter/web01/etc/ssh/sshd_config                    newest
+  /data/backups/sinter/web01/etc/ssh/sshd_config.20261224-190000Z   older
+  ```
+
+- When nothing has changed, no copy is added, however often you run `apply`.
+- Compared are type, content, size, mode, owner, group, ACL and other extended
+  attributes, the modification time of files, the targets of links, and which
+  entries a directory has. The access time, and the modification time of a
+  directory itself, do not count. The comparison runs on the managed host.
+- When Sinter cannot tell that two copies are the same, it keeps both and
+  says so. This needs `getfattr` (package `attr`) on the host; without it each
+  run keeps a copy.
+- Older copies are never deleted or overwritten. Two within one second get
+  `-2`, `-3` and so on.
+- A copy counts only when it is complete. If a copy fails, or the run is
+  killed, the newest good one stays where it was and `apply` stops before the
+  first change. A source that no longer exists leaves its copies alone.
+- Two runs at the same time wait for each other, and an earlier copy never
+  replaces a later one.
+
+The host's name is the inventory name, else the `--host` value, or `localhost`.
+A name that is not a plain file name (letters, digits, `.`, `_`, `-`) is
+replaced by a safe one with a short digest. The directory remembers the machine
+it belongs to (`.sinter-host`), so another machine of the same name is refused
+instead of mixed in; a clone with the same `machine-id` cannot be told apart.
+Names beginning with `.sinter-` in that directory are Sinter's own.
+
+A path whose copy would have the name of another copy is refused, for example
+when `/etc/app` was backed up as a directory and now `/etc/app/x` is declared.
+Use another `directory` for it. **Existing backups are never moved, changed or
+deleted**, also when you change `timestamp`.
+
+`plan` shows the place without making anything, and the summary at the end
+lists what happened:
+
+| Word | Meaning |
+|------|---------|
+| `BACKED UP` | The first copy (with a directory per run: a copy). |
+| `UPDATED` | A new copy; the one before has a date now, shown under `Previous backup`. |
+| `UNCHANGED` | The same as the newest copy; nothing added. |
+| `ABSENT` | The path does not exist. |
+| `FAILED` / `SKIPPED` | Not copied; see the message. |
+
+Sinter does not delete old copies. To make room, look at what is there and
+remove what you do not need yourself. To go back to a copy, compare it with the
+present file first, and put its content into the recipe (or copy it by hand with
+`cp -a`, then `restorecon` where SELinux is used) and restart the service.
+
 ## Terminal colors
 
 *Available from Sinter v1.1.0.*
 
-Text output colors status words (`ok`/`CHANGED`/`PASS`/`success` green,
-`POSSIBLE`/`DRIFT`/`blocked` yellow, `FAILED`/`ERROR`/`INDET` and error
-messages red) only when the stream is a terminal. Pipes, redirects and CI
+Text output colors status words (`ok`/`PASS`/`success` green,
+`CHANGED`/`WILL CHANGE`/`POSSIBLE`/`DRIFT`/`blocked` yellow,
+`FAILED`/`ERROR`/`INDET` and error messages red, `BACKUP` cyan; up to v1.22.0
+`CHANGED` was green) only when the stream is a terminal. Pipes, redirects and CI
 logs get plain text; `NO_COLOR` (any non-empty value) and `TERM=dumb` turn
 color off. `--format json` output never contains color codes.
 
@@ -1990,19 +2186,58 @@ CHANGED  motd [template] known/normal
 | Status | Meaning |
 |--------|---------|
 | `ok` | Resource already matched the desired state — nothing was mutated. |
-| `CHANGED` | Resource was mutated (or, in `plan`, would be mutated). |
-| `POSSIBLE` | A change may have occurred but could not be confirmed. |
+| `CHANGED` | Resource was changed (`apply`). |
+| `WILL CHANGE` | `apply` would change it (`plan`; up to v1.22.0 a plan printed `CHANGED`). |
+| `POSSIBLE` | In `plan`: it may change; Sinter cannot tell before `apply` (for example a `command`, which `plan` never runs). In `apply`: a change may have occurred but could not be confirmed. |
 | `FAILED` | Resource failed — remaining resources are blocked (fail-fast). |
 | `INDET` | Mutation outcome is unknown (e.g. timeout after dispatch); never auto-retried. |
 | `skip` | Resource's `when` condition evaluated to false. |
 | `guard` | A `creates`/`removes` guard already satisfied — command not run. |
 | `blocked` | Resource was not run because an earlier resource failed/was indeterminate, or a dependency was not satisfied. |
-| `?` | Result is unknown (e.g. a `command` resource in `plan`, which never executes commands). |
+| `?` | Result is unknown (`apply`; up to v1.22.0 also in `plan`, where it is `POSSIBLE` now). |
 
 The `known/` prefix shows whether the resource's current state was fully
 observed (`known`) or is partly unknown (`unknown`). Handlers, when they run,
 are listed at the end under `handlers:`; handlers queued but not executed
-appear under `pending handlers`.
+appear under `pending handlers`: in a `plan` those `apply` will run, in an
+`apply` that stopped those that did not run. **The next `apply` does not make up
+for the latter**: the file they belong to already matches then, so nothing
+notifies them. Do by hand what they do (for example `systemctl reload nginx`).
+
+When a file's content changes together with its mode, owner or group, the line
+of the `plan` says so too: `also changes: mode 0600 -> 0644`.
+
+### The summary at the end
+
+*From v1.23.0.* `plan`, `apply` and `audit` end with a summary per host, the
+list of what changed (or will, may, or drifted, or failed) and one result:
+
+```text
+== Sinter APPLY SUMMARY ==
+HOST     OK  CHANGED  FAILED  RESULT
+web01    15        3       0  SUCCESS
+web02    18        0       0  SUCCESS
+
+CHANGED RESOURCES (3)
+web01
+  file: /etc/nginx/nginx.conf
+  package: nginx
+  service: nginx
+
+RESULT: SUCCESS
+Hosts: 2 / OK: 33 / Changed: 3 / Failed: 0
+```
+
+- A `plan` says `WILL CHANGE` and `RESULT: PLANNED (nothing was changed)`; an
+  `audit` says `DRIFT` or `NO DRIFT`. Neither changes anything.
+- `POSSIBLE`, `UNVERIFIED`, `SKIPPED` and `NOT RUN` get a column of their own
+  when there are any, and are never counted as `OK` or `CHANGED`.
+- After a failure the lists show what was already changed, what failed and
+  which hosts were not reached (`NOT RUN`, with `-` instead of numbers).
+- `BACKUP SUMMARY` comes first when the recipe declares backups.
+- A sensitive resource appears with its id only.
+- Color repeats the words; nothing is lost without it. JSON output and the MCP
+  server are unchanged by the summary.
 
 When a `daemon-reload` was planned, run, or skipped, the output also has a
 `manager reloads (systemd daemon-reload):` section: one entry per reload with
@@ -2010,7 +2245,7 @@ its trigger (`pending_input`, `observed_stale`, `package_discovery`), the
 resources that caused it, the consumer (service resource or handler) it
 precedes, and its result. A reload is a manager operation, not a restart. In
 `plan`, a service that depends on a not-yet-applied systemd input (or that
-currently reports `NeedDaemonReload=yes`) shows `?` with a reason starting
+currently reports `NeedDaemonReload=yes`) shows `POSSIBLE` with a reason starting
 "deferred/unknown until manager synchronization at apply…"; that is not
 "unchanged" and not a failure.
 
@@ -2019,7 +2254,7 @@ Quick answers:
 - **Did Sinter change anything?** Look for `CHANGED` lines; a converged run
   shows only `ok` (plus `skip`/`guard`).
 - **Did plan only observe?** `plan` prints the same statuses but performs no
-  mutation — a pending change appears as `CHANGED` in the plan output while
+  mutation — a pending change appears as `WILL CHANGE` in the plan output while
   the target stays untouched.
 - **Was something skipped or blocked?** `skip` means your own `when` chose it;
   `blocked` means an earlier problem prevented it.
@@ -2054,7 +2289,69 @@ Content-related drift detail is conservatively redacted: audit reports
 
 The run ends with a `summary:` line (total, compliant, drifted,
 not_auditable, not_applicable, errors) and a `status:` line
-(`no_drift`, `drift`, or `indeterminate`).
+(`no_drift`, `drift`, `unhealthy`, or `indeterminate`).
+
+The running state has results of its own (*v1.23.0+*), after the resources and
+counted on a `checks:` line, never as drift. By default a check that passed is
+only counted there; one that did not is shown with what was expected and observed:
+
+| Status | Meaning |
+|--------|---------|
+| `PASS` | A declared [check](/en/reference/recipe-format/#checks-v1230) found what it expects. |
+| `UNHEALTHY` | It found something else. Exit 7, like drift; `status: unhealthy` when nothing drifted. |
+| `NOT_CONFIRMED` | It could not be established: no permission, a missing program, an answer that failed or may be incomplete. Exit 0, or 8 with `--audit-policy strict`. |
+| `ERROR` | The observation could not be made at all, for example because the connection was lost. Exit 6. |
+
+`NOT_CONFIRMED <service> [loaded_config]` needs no declaration. A file, template,
+`file_merge` or `ini_file` notifies a `service` handler, the service runs, and the
+file was written after the service last started (`restart`) or last changed state
+(`reload`). This happens when an apply stopped between the file and the handler:
+the next apply finds the file right and does not run the handler, so the service
+keeps its earlier configuration. Restart or reload it, or find out that it was
+done another way. Audit never restarts or reloads, and Sinter does not run the
+lost handler later by itself. Times are not proof, so know the limits:
+
+- **Shown although the service is up to date:** the process was told directly
+  (`kill -HUP`), the program watches its files, or the file was written again
+  with the same content or its time was changed.
+- **Not shown although the service is not up to date:** the changed file is not
+  one of the four types above or not in the recipe (an included file), it has no
+  `notify`, its handler is a command, both happened within the same second, or
+  the program refused or ignored the reload.
+
+When it is shown, look at the service (`systemctl status`, its log), test its
+configuration, and reload or restart it when that is safe. For `nginx.site` and
+`apache.vhost` audit establishes what is loaded.
+
+### How much audit shows
+
+| Level | Long | Short | Shows |
+|---|---|---|---|
+| Normal | none | none | Resources one line each; drift, and checks that did not pass, with expected and observed; the counts |
+| Brief detail | `--detail` | `-d` | Every result, also a check that passed, on one line with what was observed |
+| Full detail | `--full-detail` | `-dd` | Every result with expected, observed and the evidence |
+
+The checks, the verdict and the exit code are the same at each level, and nothing
+more is observed for them. When several are given the fuller one wins; more than
+`-dd` is the same as `-dd`. JSON and JUnit XML have no levels. `--verbose` is something else and
+does not change them. (*v1.23.0+*)
+
+```text
+PASS           package nginx           installed 1.28.0-1.el10.x86_64
+PASS           service nginx           active, enabled
+DRIFT          file    /etc/nginx.conf mode=0644 (expected 0600)
+PASS           port    8443/tcp        listening (nginx)
+UNHEALTHY      http    https://app.example.com:8443/health  HTTP 503 (expected HTTP 200)
+```
+
+```text
+PASS           port    8443/tcp
+               Check    : web_port
+               Expected : listening, by nginx
+               Observed : listening (nginx)
+               Address  : 0.0.0.0:8443
+               PID      : 1428
+```
 
 Exit code `0` means "no detected drift and no observation errors" — it does
 **not** mean every resource was verified. `NOT_AUDITABLE` stays visible in
@@ -2092,8 +2389,89 @@ Sensitive resources never print raw values: drift details render as
 | 4 | Plan could not be completed safely (from v1.18.0 this includes a plan whose `when` failed for one resource: that resource is `failed`, the rest is still planned) |
 | 5 | Apply failed |
 | 6 | Indeterminate — apply became indeterminate, or audit recorded one or more `ERROR` results (errors dominate drift) |
-| 7 | Audit detected drift with no observation errors |
+| 7 | Audit detected drift, or a check that is `UNHEALTHY`, with no observation errors |
 | 8 | Strict audit policy found at least one not-auditable resource, with no drift or error |
+
+### Audit results in CI (JUnit XML)
+
+`sinter audit --format junit` writes the result as JUnit XML, which Jenkins,
+GitLab CI and other CI systems read as test results (*v1.23.0+*). Only `audit`
+takes this format, and a project file cannot make it the default.
+
+```sh
+sinter audit site.yaml --inventory hosts.yaml --format junit > audit-results.xml
+```
+
+One test suite is one recipe on one host, one test case one resource or check.
+
+| Result | JUnit | With `--audit-policy strict` |
+|---|---|---|
+| `PASS` | success | success |
+| `DRIFT`, `UNHEALTHY` | `failure` | `failure` |
+| `ERROR`, a host that could not be audited | `error` | `error` |
+| `NOT_AUDITABLE`, `NOT_CONFIRMED` | `skipped` | `failure` |
+| `NOT_APPLICABLE` | `skipped` | `skipped` |
+
+- The observations, the verdicts and the [exit code](#exit-codes) are those of the
+  other formats. The document holds nothing that `--format json` does not show;
+  values of sensitive resources stay `[redacted]`. `--detail` and `--full-detail`
+  change nothing in it.
+- Standard output is the XML document only; messages go to standard error. An
+  audit that ends with an error (a wrong recipe, a host it cannot reach) still
+  writes a document, with an `error`. A wrong option on the command line writes
+  none.
+- The class name of a case is `<host>.<recipe>`, its name `<type> <id>` or
+  `check <type> <name>`, so a CI system can follow one result over several runs.
+  A dot in the recipe name is written `_`. The `loaded_config` notice exists only
+  while there is something to report.
+- No times are written, because Sinter does not measure them per result.
+- What `--skip-recipe` and `--skip-resource` leave out is not in the results; the
+  suite property `sinter.excluded` says so.
+
+A Jenkins pipeline. `post { always { … } }` collects the results also when Sinter
+exits non-zero:
+
+```groovy
+pipeline {
+  agent any
+  stages {
+    stage('Audit') {
+      steps {
+        sh 'sinter audit site.yaml --inventory hosts.yaml --audit-policy strict --format junit > audit-results.xml'
+      }
+      post {
+        always { junit 'audit-results.xml' }
+      }
+    }
+  }
+}
+```
+
+Two things decide the build here. A non-zero exit code of Sinter fails the `sh`
+step and so the build. The `junit` step marks a build with failed tests as
+unstable; it does not know the exit code. To have drift only mark the build
+unstable, and let everything else fail it, take the exit code yourself:
+
+```groovy
+script {
+  int code = sh(returnStatus: true,
+    script: 'sinter audit site.yaml --inventory hosts.yaml --format junit > audit-results.xml')
+  junit 'audit-results.xml'
+  if (!(code in [0, 7, 8])) { error "sinter audit: exit ${code}" }
+}
+```
+
+GitLab CI:
+
+```yaml
+audit:
+  script:
+    - sinter audit site.yaml --inventory hosts.yaml --format junit > audit-results.xml
+  artifacts:
+    when: always
+    reports:
+      junit: audit-results.xml
+```
 
 ## JSON output contract
 
@@ -2201,9 +2579,11 @@ In `plan`, entries have `phase` `planned`, `execution` `not_run` and
 | Field | Type | Values |
 |-------|------|--------|
 | `mode` | string | `"audit"` |
-| `status` | string | `no_drift` (exit 0 by default; exit 8 is possible with strict policy), `drift` (exit 7), `indeterminate` (exit 6) |
+| `status` | string | `no_drift` (exit 0 by default; exit 8 is possible with strict policy), `drift` (exit 7), `unhealthy` (exit 7, *v1.23.0+*, only with `checks`), `indeterminate` (exit 6) |
 | `summary` | object | Integers `total`, `compliant`, `drifted`, `not_auditable`, `not_applicable`, `errors`. |
 | `resources` | array | One object per resource, in dependency/execution order. |
+| `checks` | array | *v1.23.0+*, only when there is one: `name`, `type`, `declared` (boolean; `false` for `loaded_config`), `status` (`pass`, `unhealthy`, `not_confirmed`, `error`), `subject`, `expected`, `observed`, `reason` (string or null). |
+| `check_summary` | object | With `checks`: integers `total`, `pass`, `unhealthy`, `not_confirmed`, `errors`. |
 
 Resource object (`audit`): `id` (string), `type` (string), `loop_index`
 (integer or null), `origin` (string, informational text), `status` (string:
@@ -2223,7 +2603,7 @@ Present only when the recipe declares `backup`:
 |-------|------|--------|
 | `backup.run_id` | string or null | Run id (`apply`); `null` in `plan`. |
 | `backup.directory` | string or null | Run directory on the target (`apply`); `null` in `plan`. |
-| `backup.entries` | array | One object per declared path, in declaration order: `path` (string), `status` (`planned`, `backed_up`, `absent`), `kind` (`file`, `directory`, `symlink`, or null), `destination` (string or null). |
+| `backup.entries` | array | One object per declared path, in declaration order: `path` (string), `status` (`planned`, `backed_up`, `absent`; with `timestamp: false`, from v1.23.0, also `updated` and `unchanged`), `kind` (`file`, `directory`, `symlink`, or null), `destination` (string or null); from v1.23.0, only when set, `previous` (the dated name of the copy that was the newest) and `note`. |
 
 ### Inventory and bundles
 
@@ -2328,7 +2708,7 @@ always gives this aggregate document, with `selector` (the items) instead of
 
 ### Strict audit policy for CI
 
-Audit keeps its default behavior unless `--audit-policy strict` is specified. In strict mode, an audit with one or more `not_auditable` resources exits 8 when there is no drift or observation error. Error still takes precedence (exit 6), followed by drift (exit 7). `not_applicable` alone does not fail the policy. A `not_auditable` resource remains unobserved; this option never runs command resources or handlers and does not turn them into compliant results. Scoped waivers are not supported.
+Audit keeps its default behavior unless `--audit-policy strict` is specified. In strict mode, an audit with one or more `not_auditable` resources exits 8 when there is no drift or observation error. Error still takes precedence (exit 6), followed by drift (exit 7). A `NOT_CONFIRMED` check counts as not auditable here (*v1.23.0+*). `not_applicable` alone does not fail the policy. A `not_auditable` resource remains unobserved; this option never runs command resources or handlers and does not turn them into compliant results. Scoped waivers are not supported.
 
 For example, in a CI job with an already configured target:
 

@@ -248,7 +248,8 @@ def tier_order_check(a, man):
         die("a sinter-acceptance-manifest/2 needs the tier decision order: --tier-record, --tier-approval and "
             "--build-start (release/tier_order.py; RELEASE.md step 2)")
     argv = ["verify", "--tier-record", a.tier_record, "--build-start", a.build_start,
-            "--rc-commit", str(man["candidate"].get("source_commit")), "--manifest-scope", man["acceptance_scope"]]
+            "--rc-commit", str(man["candidate"].get("source_commit")), "--manifest-scope", man["acceptance_scope"],
+            "--manifest-targets", ",".join(man.get("required_targets") or [])]
     if a.tier_approval:
         argv += ["--tier-approval", a.tier_approval]
     if a.tier_order_exception:

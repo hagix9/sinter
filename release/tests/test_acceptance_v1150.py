@@ -251,7 +251,7 @@ class HarnessStatic(unittest.TestCase):
                                 os.path.join(HARNESS, "acceptance-target.sh"), out], capture_output=True, text=True)
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertEqual(rd(out), rd(IDS_PATH))
-        self.assertEqual(len(IDS), 154)  # + 22 of test_acceptance_v122_kita.py, + 13 of the v122-kb-* sections (test_acceptance_v122_groups.py), + 3 v122-dnf-arch-qualified* (test_acceptance_v122_multiarch.py); 76 of v1.15.0, the 29 v116-* checks of v1.16.0 (test_acceptance_v1160.py), the 7 v117-* of v1.17.0 (test_acceptance_v117.py) and v1.22.0 OD-P2B-2 (3 replaced by 7 v122-*)
+        self.assertEqual(len(IDS), 158)  # + 4 v123-*, + 22 of test_acceptance_v122_kita.py, + 13 of the v122-kb-* sections (test_acceptance_v122_groups.py), + 3 v122-dnf-arch-qualified* (test_acceptance_v122_multiarch.py); 76 of v1.15.0, the 29 v116-* checks of v1.16.0 (test_acceptance_v1160.py), the 7 v117-* of v1.17.0 (test_acceptance_v117.py) and v1.22.0 OD-P2B-2 (3 replaced by 7 v122-*)
         for c in NEW_CHECKS + FW03_CHECKS:
             self.assertIn(c, IDS)
 
@@ -422,11 +422,15 @@ class CollectorScope(unittest.TestCase):
         self.assertEqual(self.labels("full", ""), LABELS)
         self.assertEqual(self.labels("full", ",".join(reversed(LABELS))), LABELS)
 
+    def test_full_with_the_approved_list_of_v1230(self):
+        self.assertEqual(self.labels("full", "rocky10,rocky9,ubuntu2604,ubuntu2404"), LABELS[:4])
+        self.assertEqual(self.labels("full", ",".join(LABELS[:4] + ["alma10"])), LABELS[:4] + ["alma10"])
+
     def test_patch_set(self):
         self.assertEqual(self.labels("patch", "rocky9,ubuntu2404,rhel10"), ["ubuntu2404", "rocky9", "rhel10"])
 
     def test_refusals(self):
-        for scope, targets in (("full", "ubuntu2404,rocky9,ubuntu2604"), ("full", ",".join(LABELS[:7])),
+        for scope, targets in (("full", "ubuntu2404,rocky9,ubuntu2604"), ("full", ",".join(LABELS[1:])),
                                ("patch", ""), ("patch", "ubuntu2404,ubuntu2604"), ("patch", "rocky9,rocky10"),
                                ("patch", "ubuntu2404,rocky9,rhel9"), ("patch", "ubuntu2404,rocky9,rocky10,rocky10"),
                                ("patch", "ubuntu2404,rocky9,debian12"), ("patch", ",".join(LABELS)),
@@ -517,6 +521,7 @@ class V2Evidence(tcam.Evidence):
 
 
 PATCH = ["ubuntu2404", "ubuntu2604", "rocky9"]
+NOT_REQUIRED = "NOT-RUN: supported, not a standard acceptance target of this release (Owner ruling 2026-12-25)"
 
 
 class V2Base(tcam.Base):
@@ -600,7 +605,49 @@ class ManifestV2(V2Base):
     def test_full_scope_needs_the_eight_required_targets(self):
         def seven(doc):
             doc["required_targets"] = LABELS[:7]
-        self.assertReject(self.check_v2(seven), "full scope requires exactly the eight")
+        def old(doc):
+            seven(doc)
+            doc["candidate"]["version"] = "1.22.0"
+        self.assertReject(self.check_v2(old), "full scope requires exactly the eight")
+        # from v1.23.0 seven are possible, but the eighth is then named as NOT-RUN
+        self.assertReject(self.check_v2(seven), "$.not_required_targets: must list exactly", "alma10")
+
+    def four(self, mutate=None, version=None):
+        self.ev = V2Evidence(self.tmp, targets=LABELS[:4], na=("ubuntu2404", "ubuntu2604"))
+
+        def mut(doc):
+            doc["acceptance_scope"] = "full"
+            doc["not_required_targets"] = [{"label": x, "reason": NOT_REQUIRED} for x in LABELS[4:]]
+            if version:
+                doc["candidate"]["version"] = version
+            if mutate:
+                mutate(doc)
+        return self.check_v2(mut)
+
+    def test_the_four_standard_targets_of_v1230(self):
+        rc, out, err = self.four()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("(verdict GO)", out)
+
+    def test_a_left_out_target_is_never_hidden_or_reworded(self):
+        nr = "$.not_required_targets"
+        cases = {
+            "not listed": lambda d: d.pop("not_required_targets"),
+            "one missing": lambda d: d["not_required_targets"].pop(),
+            "called PASS": lambda d: d["not_required_targets"][0].update(reason="PASS"),
+            "not applicable": lambda d: d["not_required_targets"][0].update(reason="NOT APPLICABLE"),
+            "required and listed": lambda d: d["not_required_targets"].insert(0, {"label": "rocky9", "reason": NOT_REQUIRED}),
+        }
+        for name, mut in cases.items():
+            with self.subTest(name):
+                self.assertReject(self.four(mut), nr)
+
+    def test_a_standard_target_is_never_left_out_and_older_versions_need_eight(self):
+        for lb in LABELS[:4]:
+            with self.subTest(lb):
+                self.assertReject(self.four(lambda d, lb=lb: d["required_targets"].remove(lb)),
+                                  "full scope requires at least")
+        self.assertReject(self.four(version="1.22.0"), "full scope requires exactly the eight", "$.not_required_targets")
 
     def test_skipped_is_never_accepted(self):
         def sk(doc):
@@ -996,6 +1043,39 @@ class TierAssess(unittest.TestCase):
                 self.assertEqual(res["tier"], "F", name)
                 self.assertEqual(res["required_targets"], LABELS)
                 self.assertTrue(res["reasons_for_tier_f"], name)
+
+    def test_tier_f_targets_of_v1230(self):
+        """Owner ruling 2026-12-25: the standard four, more when needed, all eight when a question is open."""
+        def no(why="none in this diff"):
+            return {"answer": "no", "evidence": why}
+        yes = {"answer": "yes", "evidence": "a RHEL-only difference"}
+        closed = {"representative_compat_difference": no(), "audit_requests_full": no()}
+        rhel = {"labels": ["rhel9", "rhel10"], "evidence": "the RHEL-only difference"}
+        cases = {
+            "standard": (dict(full8_triggers=closed), LABELS[:4]),
+            "added": (dict(full8_triggers=closed, additional_targets=rhel), LABELS[:6]),
+            "difference with its targets": (dict(full8_triggers=dict(closed, representative_compat_difference=yes),
+                                                 additional_targets=rhel), LABELS[:6]),
+            "difference without targets": (dict(full8_triggers=dict(closed, representative_compat_difference=yes)), LABELS),
+            "difference with a standard target only": (dict(
+                full8_triggers=dict(closed, representative_compat_difference=yes),
+                additional_targets={"labels": ["rocky9"], "evidence": "x"}), LABELS),
+            "image change": (dict(full8_triggers=closed, triggers={"os_or_image_change": yes}), LABELS),
+            "answer without evidence": (dict(full8_triggers=dict(closed, representative_compat_difference={"answer": "no"})), LABELS),
+            "audit wants all": (dict(full8_triggers=dict(closed, audit_requests_full=yes), additional_targets=rhel), LABELS),
+            "nothing answered": (dict(full8_triggers={}), LABELS),
+        }
+        for name, (kw, want) in cases.items():
+            with self.subTest(name):
+                p, res, _ = self.assess(self.minor, request="F", answers=self.answers(**kw))
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual((res["tier"], res["required_targets"]), ("F", want))
+                self.assertEqual(res["not_required_targets"], [x for x in LABELS if x not in want])
+                self.assertEqual(set(res["target_levels"].values()), {"full"})
+        for bad in ({"labels": ["debian12"], "evidence": "x"}, {"labels": ["rhel9"]}, {"labels": "rhel9", "evidence": "x"}):
+            with self.subTest(bad=bad):
+                p, _, _ = self.assess(self.minor, request="F", answers=self.answers(full8_triggers=closed, additional_targets=bad))
+                self.assertEqual(p.returncode, 2)
 
     def test_static_dependency_answered_unreached_and_plain_dependency(self):
         ans = self.answers(static_dependencies={"openssl-sys": {"reached": "no", "evidence": "vendored, unused"}})

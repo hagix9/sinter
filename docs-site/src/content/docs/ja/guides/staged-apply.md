@@ -310,6 +310,8 @@ sinter apply network.yaml --inventory hosts.yaml --sudo web02 --approval <ID>
 
 - `sinter apply` はホストのロックを取りません。同じホストに対して 2 つの apply を同時に
   実行しないでください。ほかの人が apply している間は、スクリプトも実行しないでください。
+  [1 台のホストへの apply は 1 つずつ](/ja/reference/cli/#1-台のホストへの-apply-は-1-つずつ)を
+  参照してください。
 - [Tunnel apply](/ja/guides/tunnel-apply/) は `command` のリソースとハンドラを拒否するので、
   この正常性の確認をレシピに入れることはできません。最初の 1 台だけを依頼し、外から確認して
   から、残りを依頼してください。

@@ -42,6 +42,11 @@ backup:
   included files but must be unique; overlapping paths are refused.
 - Store precedence: the path's `directory`, the file's `backup.directory`,
   the project file's `backup.directory`, the default store.
+- `timestamp` (v1.23.0+, also in the project file): `true` stores below
+  `<store>/<host>/<run-id>/`; `false` stores each state once below
+  `<store>/<host>/`: the original name is always the newest copy, an older one
+  is `<name>.<YYYYMMDD-HHMMSSZ>`, and nothing is added when nothing changed.
+  Without it: `<store>/<run-id>/` as before. Existing copies are never moved.
 
 ## What apply does
 
@@ -86,7 +91,8 @@ backup:
 - Partial runs (v1.16.0+): a declared backup that nothing that runs can need
   is not taken and is reported `skipped` (`SKIPPED_BY_USER`).
 - JSON: `backup.run_id`, `backup.directory`, `backup.entries[]` (`path`,
-  `status` `planned` / `backed_up` / `absent` / `skipped`, `kind`,
+  `status` `planned` / `backed_up` / `updated` / `unchanged` (v1.23.0+) /
+  `absent` / `skipped`, `kind`,
   `destination`).
 
 ## Recovery procedure to describe

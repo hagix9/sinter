@@ -29,6 +29,7 @@
 //! non-compliance is `Drift`; an observation that could not determine the
 //! state is `Error`.
 
+use crate::checks::{CheckResult, CheckStatus};
 use crate::engine::Engine;
 use crate::error::{Result, SinterError};
 use crate::executor::CommandRecord;
@@ -60,6 +61,10 @@ pub enum AuditResourceStatus {
     /// reported as drift.
     Error,
 }
+
+/// What PASS does not say (v1.23.0): an audit compares the configuration with
+/// the recipe, it is not a health check.
+const SCOPE_NOTE: &str = "note: audit compares this host with the recipe; whether a service has loaded its present configuration, listens on its port or answers requests is checked only as far as the recipe declares it under checks:\n";
 
 impl AuditResourceStatus {
     pub fn label(self) -> &'static str {
@@ -125,6 +130,14 @@ pub struct AuditResourceResult {
     /// resources.
     pub reason: Option<String>,
     pub loop_index: Option<usize>,
+    /// What the resource manages (path, package, unit, account); `None` when
+    /// it is sensitive or has no single name. For `--detail` only.
+    pub name: Option<String>,
+    /// What was observed, in short, where the audit established it. Never set
+    /// for a sensitive resource. For `--detail` only.
+    pub seen: Option<String>,
+    /// What is declared, in the same terms as `seen`; for `--detail` only.
+    pub want: Option<String>,
 }
 
 impl AuditResourceResult {
@@ -138,6 +151,9 @@ impl AuditResourceResult {
             details: Vec::new(),
             reason: None,
             loop_index: res.loop_index,
+            name: None,
+            seen: None,
+            want: None,
         }
     }
 
@@ -203,9 +219,88 @@ pub struct AuditReport {
     /// v1.22.0 P2D-F04: the target lacks a program that observing some
     /// resources needs (at most one notice per missing program).
     pub target_notices: Vec<crate::target_deps::TargetNotice>,
+    /// The declared running-state checks, then what Sinter found itself
+    /// about services and their files (v1.23.0). Not resources: `summary`
+    /// does not count them.
+    pub checks: Vec<CheckResult>,
 }
 
+/// The width of the status column of the detail levels.
+const STATUS_WIDTH: usize = 14;
+
 impl AuditReport {
+    pub fn count_checks(&self, s: CheckStatus) -> usize {
+        self.checks.iter().filter(|c| c.status == s).count()
+    }
+
+    /// The report at a detail level (v1.23.0): 0 is [`Self::render_text`], 1
+    /// one line per target, 2 a block with what was expected and observed.
+    /// The levels show the same results; nothing is observed for them.
+    pub fn render_detail(&self, level: u8) -> String {
+        if level == 0 {
+            return self.render_text();
+        }
+        let mut rows: Vec<Row> = self.resources.iter().map(Row::of_resource).collect();
+        rows.extend(self.checks.iter().map(Row::of_check));
+        let width = |f: fn(&Row) -> &str, max: usize| {
+            rows.iter()
+                .map(|r| f(r).chars().count())
+                .max()
+                .unwrap_or(0)
+                .min(max)
+        };
+        let (kw, nw) = (width(|r| &r.kind, 16), width(|r| &r.name, 40));
+        let mut out = String::from("== Sinter AUDIT ==\n");
+        for n in &self.target_notices {
+            out.push_str(&format!("note: {}\n", n.text()));
+        }
+        for r in &rows {
+            let head = format!(
+                "{:<STATUS_WIDTH$} {:<kw$} {:<nw$}",
+                r.status, r.kind, r.name
+            );
+            if level == 1 {
+                let mut text = r.short.clone();
+                if let Some(why) = r.reason.as_deref().filter(|w| *w != text) {
+                    if !text.is_empty() {
+                        text.push_str("; ");
+                    }
+                    text.push_str(why);
+                }
+                out.push_str(format!("{head}  {}", one_line(&text)).trim_end());
+                out.push('\n');
+                continue;
+            }
+            out.push_str(head.trim_end());
+            out.push('\n');
+            for (k, v) in &r.block {
+                out.push_str(&format!("{:<STATUS_WIDTH$} {k:<9}: {}\n", "", one_line(v)));
+            }
+        }
+        self.closing(&mut out);
+        out
+    }
+
+    fn closing(&self, out: &mut String) {
+        let s = &self.summary;
+        out.push_str(&format!(
+            "summary: {} total, {} compliant, {} drifted, {} not_auditable, {} not_applicable, {} errors\n",
+            s.total, s.compliant, s.drifted, s.not_auditable, s.not_applicable, s.errors
+        ));
+        if !self.checks.is_empty() {
+            out.push_str(&format!(
+                "checks: {} total, {} pass, {} unhealthy, {} not_confirmed, {} errors\n",
+                self.checks.len(),
+                self.count_checks(CheckStatus::Pass),
+                self.count_checks(CheckStatus::Unhealthy),
+                self.count_checks(CheckStatus::NotConfirmed),
+                self.count_checks(CheckStatus::Error)
+            ));
+        }
+        out.push_str(&format!("status: {}\n", self.aggregate_label()));
+        out.push_str(SCOPE_NOTE);
+    }
+
     /// Deterministic human renderer backing `sinter audit --format text`.
     /// Sensitive resources never print raw values.
     pub fn render_text(&self) -> String {
@@ -228,24 +323,34 @@ impl AuditReport {
                 out.push_str(&format!("    reason: {}\n", reason));
             }
         }
-        let s = &self.summary;
-        out.push_str(&format!(
-            "summary: {} total, {} compliant, {} drifted, {} not_auditable, {} not_applicable, {} errors\n",
-            s.total, s.compliant, s.drifted, s.not_auditable, s.not_applicable, s.errors
-        ));
-        out.push_str(&format!("status: {}\n", self.aggregate_label()));
+        // A check that passed is only counted (Owner decision 2026-12-24).
+        for c in self.checks.iter().filter(|c| c.status != CheckStatus::Pass) {
+            out.push_str(&format!("{} {} [{}]\n", c.status.label(), c.name, c.kind));
+            out.push_str(&format!(
+                "    {}: observed={} desired={}\n",
+                c.subject, c.observed, c.expected
+            ));
+            if let Some(why) = &c.reason {
+                out.push_str(&format!("    reason: {}\n", why));
+            }
+        }
+        self.closing(&mut out);
         out
     }
 
     /// Aggregate label describing the audit outcome:
-    /// `no_drift` (no drift and no errors), `drift` (drift, no errors), or
+    /// `no_drift` (no drift and no errors), `drift` (drift, no errors),
+    /// `unhealthy` (no drift, but a declared check found the running state
+    /// not as declared; v1.23.0), or
     /// `indeterminate` (at least one observation error — a verdict computed
     /// from failed observations is untrustworthy, so errors dominate drift).
     pub fn aggregate_label(&self) -> &'static str {
-        if self.summary.errors > 0 {
+        if self.errors() > 0 {
             "indeterminate"
         } else if self.summary.drifted > 0 {
             "drift"
+        } else if self.count_checks(CheckStatus::Unhealthy) > 0 {
+            "unhealthy"
         } else {
             "no_drift"
         }
@@ -254,16 +359,116 @@ impl AuditReport {
     /// CLI exit code for this audit outcome. `0` means the audit completed
     /// with no detected drift and no observation errors — NOT_AUDITABLE and
     /// NOT_APPLICABLE resources do not affect it and stay visible in output.
-    /// `7` means drift with a fully determined result; `6`
+    /// `7` means drift, or a declared check that is `UNHEALTHY`, with a fully
+    /// determined result; `6`
     /// ([`ErrorKind::Indeterminate`](crate::error::ErrorKind)) means at least
     /// one observation error, which always dominates drift.
     pub fn exit_code(&self) -> u8 {
-        if self.summary.errors > 0 {
+        if self.errors() > 0 {
             crate::error::ErrorKind::Indeterminate.exit_code() as u8
-        } else if self.summary.drifted > 0 {
+        } else if self.summary.drifted > 0 || self.count_checks(CheckStatus::Unhealthy) > 0 {
             7
         } else {
             0
+        }
+    }
+
+    /// Observations of resources and checks that failed.
+    pub fn errors(&self) -> usize {
+        self.summary.errors + self.count_checks(CheckStatus::Error)
+    }
+
+    /// Whether anything stayed open: what strict refuses (exit 8).
+    pub fn unconfirmed(&self) -> usize {
+        self.summary.not_auditable + self.count_checks(CheckStatus::NotConfirmed)
+    }
+}
+
+/// One result as the detail levels show it.
+struct Row {
+    status: &'static str,
+    kind: String,
+    name: String,
+    /// Level 1.
+    short: String,
+    reason: Option<String>,
+    /// Level 2.
+    block: Vec<(&'static str, String)>,
+}
+
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+impl Row {
+    fn of_resource(r: &AuditResourceResult) -> Row {
+        let mut block = vec![("Resource", r.id.clone())];
+        let mut short = r.seen.clone().unwrap_or_default();
+        if r.status == AuditResourceStatus::Drift {
+            short = if r.sensitive {
+                "details redacted".to_string()
+            } else {
+                r.details
+                    .iter()
+                    .map(|d| format!("{}={} (expected {})", d.dimension, d.observed, d.desired))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            for d in r.details.iter().filter(|_| !r.sensitive) {
+                block.push(("Expected", format!("{}={}", d.dimension, d.desired)));
+                block.push(("Observed", format!("{}={}", d.dimension, d.observed)));
+            }
+        }
+        if let (Some(w), AuditResourceStatus::Compliant) = (&r.want, r.status) {
+            block.push(("Expected", w.clone()));
+        }
+        if let Some(s) = &r.seen {
+            block.push(("Observed", s.clone()));
+        }
+        if let Some(w) = &r.reason {
+            block.push(("Reason", w.clone()));
+        }
+        if r.sensitive {
+            block.push(("Note", "sensitive: values are not shown".to_string()));
+        }
+        // At level 1 the usual reason of a PASS only repeats the word.
+        let reason = r
+            .reason
+            .clone()
+            .filter(|_| r.status != AuditResourceStatus::Compliant || short.is_empty());
+        Row {
+            status: r.status.label(),
+            kind: r.type_.clone(),
+            name: r.name.clone().unwrap_or_else(|| r.id.clone()),
+            short,
+            reason,
+            block,
+        }
+    }
+
+    fn of_check(c: &CheckResult) -> Row {
+        let mut block = vec![
+            ("Expected", c.expected.clone()),
+            ("Observed", c.observed.clone()),
+        ];
+        block.extend(c.extra.iter().cloned());
+        if let Some(w) = &c.reason {
+            block.push(("Reason", w.clone()));
+        }
+        if c.declared {
+            block.insert(0, ("Check", c.name.clone()));
+        }
+        Row {
+            status: c.status.label(),
+            kind: c.kind.to_string(),
+            name: c.subject.clone(),
+            short: if c.status == CheckStatus::Pass {
+                c.observed.clone()
+            } else {
+                format!("{} (expected {})", c.observed, c.expected)
+            },
+            reason: c.reason.clone(),
+            block,
         }
     }
 }
@@ -361,7 +566,26 @@ fn run_audit_in_budget(mut engine: Engine) -> Result<AuditReport> {
         }
         engine.fs.clear_identity();
         let _ = engine.fs.take_writable_used();
-        let r = audit_resource(&mut engine, &res);
+        engine.audit_seen = None;
+        engine.audit_want = None;
+        let mut r = audit_resource(&mut engine, &res);
+        if !(r.sensitive || res.sensitive || res.derived_sensitive) {
+            r.name = [
+                &res.path,
+                &res.package_name,
+                &res.service_name,
+                &res.account_name,
+            ]
+            .into_iter()
+            .flatten()
+            .next()
+            .cloned();
+            r.want = engine.audit_want.take();
+            r.seen = engine.audit_seen.take().or_else(|| {
+                let p = res.path.as_ref()?;
+                engine.fs.audit_stats.get(p).map(seen_object)
+            });
+        }
         // v1.19.0 OD-4 (c): an audit result has no warning list; the same
         // fixed warning wording goes into its reason, names only when the
         // resource is not sensitive.
@@ -390,11 +614,14 @@ fn run_audit_in_budget(mut engine: Engine) -> Result<AuditReport> {
             StageOutcome::Completed
         },
     );
+    let mut checks = crate::checks::run(&mut engine);
+    checks.extend(crate::checks::stale_configuration(&mut engine));
     let summary = AuditSummary::from_results(&results);
     let commands = engine.fs.log();
     Ok(AuditReport {
         target_notices: engine.audit_target_notices(),
         resources: results,
+        checks,
         summary,
         commands,
         facts: Some(Box::new(engine.facts.clone())),
@@ -740,6 +967,42 @@ fn gated_obs<T>(
     }
 }
 
+/// The declared mode, owner and group; what is not declared is left out.
+fn wanted_object(m: &crate::resources::MetaSpec) -> String {
+    let mut v = vec!["as declared".to_string()];
+    if let (true, Some(x)) = (m.manage_mode, m.mode) {
+        v.push(format!("mode={x:04o}"));
+    }
+    if let (true, Some(x)) = (m.manage_owner, m.owner_uid) {
+        v.push(format!("owner={}", id_name(x)));
+    }
+    if let (true, Some(x)) = (m.manage_group, m.group_gid) {
+        v.push(format!("group={}", id_name(x)));
+    }
+    v.join(" ")
+}
+
+fn id_name(id: u32) -> String {
+    match id {
+        0 => "root".to_string(),
+        n => n.to_string(),
+    }
+}
+
+/// `file mode=0644 root:root`: what the `lstat` showed.
+fn seen_object(st: &crate::targetfs::Stat) -> String {
+    if st.kind == ObjKind::Absent {
+        return "absent".to_string();
+    }
+    format!(
+        "{} mode={:04o} {}:{}",
+        st.kind.describe(),
+        st.mode,
+        id_name(st.uid),
+        id_name(st.gid)
+    )
+}
+
 /// L-2 for the `lstat` of the path itself. Directly in a shared directory the
 /// observation is the entry gate's own `lstat` (FS2-A1): the metadata reported
 /// is that of the entry the gate judged, never of one that appeared after it.
@@ -970,6 +1233,7 @@ fn audit_file_impl(
         Err(r) => return *r,
     };
     compare_metadata(&stat, &meta, sensitive, &mut details);
+    engine.audit_want = Some(wanted_object(&meta));
 
     let note = match audit_manager_facet(engine, res, &path, sensitive, false, &mut details) {
         Ok(n) => n,
@@ -1187,6 +1451,7 @@ fn audit_directory(
         Err(r) => return *r,
     };
     compare_metadata(&stat, &meta, sensitive, &mut details);
+    engine.audit_want = Some(wanted_object(&meta));
     let facet = match audit_selinux_facet(engine, res, &path, sensitive, &mut details) {
         Ok(f) => f,
         Err(r) => return *r,
@@ -1374,6 +1639,10 @@ fn audit_package(
     };
     let want_installed = state == "present";
     let is_installed = matches!(observed, PackageState::Installed);
+    engine.audit_want = Some(state.clone());
+    if engine.audit_seen.is_none() {
+        engine.audit_seen = Some(if is_installed { "installed" } else { "absent" }.to_string());
+    }
     if want_installed == is_installed {
         let mut r = AuditResourceResult::base(res, AuditResourceStatus::Compliant, sensitive);
         r.reason = Some("package already in desired state".to_string());
@@ -1449,6 +1718,26 @@ fn audit_service(
             name.clone()
         }
     };
+
+    engine.audit_want = Some(
+        [
+            want_state.clone(),
+            want_enabled.map(|b| if b { "enabled" } else { "not enabled" }.to_string()),
+            want_masked.map(|b| if b { "masked" } else { "not masked" }.to_string()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", "),
+    )
+    .filter(|w| !w.is_empty());
+    engine.audit_seen = Some(if obs.load_state == "not-found" {
+        "no such unit".to_string()
+    } else if obs.unit_file_state.is_empty() {
+        obs.active_state.clone()
+    } else {
+        format!("{}, {}", obs.active_state, obs.unit_file_state)
+    });
 
     // Missing/static/masked units are compliance facts, not repair-feasibility
     // errors (RA-03). A declared state/enablement that cannot hold is DRIFT.

@@ -178,7 +178,7 @@ re-observes; if the unit is still not found, the resource fails (no retry).
 `plan` is read-only: it never runs `daemon-reload`, enable/disable or
 start/stop/restart/reload. If an earlier resource in the plan changes managed
 systemd input — or the manager currently reports `NeedDaemonReload=yes` for the
-unit — the service is reported as unknown (`?`, "deferred/unknown until manager
+unit — the service is reported as unknown (`POSSIBLE`, up to v1.22.0 `?`; "deferred/unknown until manager
 synchronization at apply…"), not as unchanged and not as a failure. The reload
 that apply would perform is listed separately in `manager_reloads`.
 

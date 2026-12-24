@@ -125,6 +125,31 @@ alias リンク、`system.conf`）に触れた場合、またはユニットが
 [service](/ja/reference/resources/service/#マネージャの自動同期)を参照して
 ください。
 
+### 1 台のホストへの apply は 1 つずつ
+
+**`sinter apply` は、対象ホストをロックしません。** 1 つの apply の実行中に、同じ管理端末や別の
+管理端末から同じホストへの apply を始めても、Sinter は止めません。2 つのレシピの設定が混ざる、
+もう一方の apply の途中でハンドラが動く、といった結果になることがあります。
+
+- **1 台のホストへの apply は、順番に 1 つずつ実行してください。** apply を始める場所をすべて
+  数えます。管理端末、Jenkins などの CI のジョブ、TasukiFlow などのオーケストレーター、定期実行の
+  ジョブ、`sinter runner` です。ホストごとに実行元を 1 つに決めるか、ホストごとの待ち行列で
+  直列にします。
+- **1 台のホストが、いくつもの名前を持つことがあります。** ホスト名、IP アドレス、SSH の別名、
+  別のインベントリでの名前が、同じマシンを指すことがあります。名前ではなく、マシンごとに
+  直列にしてください。
+- **ほかの仕組みでは防げません。** `sinter runner` には
+  [ホストロック](/ja/guides/tunnel-apply/#runner-の起動と停止)がありますが、効くのは、ロック用
+  ディレクトリを共有する runner どうしで、固定したホスト鍵が同じ場合だけです。`sinter apply` は
+  このロックを見ません。1 つの承認を 2 回使うことはできませんが、別々の承認は同時に実行できます。
+- **接続が切れたとき、`sinter` が異常終了したとき、終了コード 6（indeterminate）のときは、対象で
+  コマンドがまだ動いていることがあります。** 次の変更を始める前に、その apply のパッケージ操作、
+  サービスの変更、そのほかのコマンドが残っていないことを、対象で確認してください。
+- **そのような apply を、自動で再実行しないでください。** 対象の状態を見て、`plan` を取り直して
+  から判断します。以前の plan や承認は、いまの対象の状態を表していません。
+
+別々のホストへの apply は互いに影響しないので、同時に実行できます。
+
 ### --accept-risk（*v1.22.0 から*）
 
 ```sh
@@ -193,7 +218,7 @@ sinter apply <RECIPE> --require-target-tools [target options]
 ## audit
 
 ```sh
-sinter audit <RECIPE> [target options] [--format text|json] [--audit-policy default|strict]
+sinter audit <RECIPE> [target options] [--format text|json|junit] [-d|--detail | -dd|--full-detail] [--audit-policy default|strict]
 ```
 
 ターゲットがすでにレシピを満たしているかを検証します。audit は
@@ -226,6 +251,52 @@ compliant または drift です。そこにあるシンボリックリンクや
 他のアカウントのファイル、それより大きいファイル、読み取りの失敗、さらに上の書き込み
 可能なディレクトリは、引き続きエラーです。
 
+### audit で分かることと、分からないこと
+
+`plan` は「`apply` で何をするか」、`audit` は「ホストがレシピのとおりか」を確認します。どちらも何も変更
+しません。audit は、Sinter で構築していない既存のサーバーにも、それだけで使えます。いまの audit が確認
+するのは、宣言した構成と、稼働状態の一部です。確認していない範囲を、テキスト出力の最後に表示します。
+
+| 確認したいこと | 確認する場所 |
+|----------------|--------------|
+| パッケージの導入、ファイルの内容 | `package`、`file`、`template`：audit |
+| サービスの起動と自動起動 | `service` の `state` と `enabled`：audit |
+| 新しい設定の妥当性 | `file`、`template`、`file_merge`、`ini_file` の `validate`：**apply だけ**。配置する前に検査します |
+| サービスが今のファイルを読み込んでいるか | `nginx.site` と `apache.vhost` は `runtime` の行で確認します。ほかは、通知先のサービスが最後に起動または再読み込みした時刻よりファイルが新しいときに、`NOT_CONFIRMED` と報告します（*v1.23.0 から*） |
+| ポートが開いているか、正しいプロセスか。プロセス、マウント、インターフェースがあるか | [`checks`](/ja/reference/recipe-format/#checksv1230-から) の `port`、`process`、`mount`、`interface`（*v1.23.0 から*）。標準ポートを前提にすることはありません |
+| 名前解決できるか、応答するか | [`checks`](/ja/reference/recipe-format/#checksv1230-から) の `dns`、`tcp`、`http`（*v1.23.0 から*）。変更の直後は、変更後に動く `command` ハンドラ、またはホスト間で動かす自分のプログラム：[複数のホストへ段階的に適用する](/ja/guides/staged-apply/#レシピの中で正常性を確認する) |
+
+独自のポートで動く Web サーバーと、変更後の確認の例です。
+
+```yaml
+version: 1
+resources:
+  - { id: httpd_package, type: package, with: { name: httpd, state: present } }
+  - id: vhost
+    type: file
+    depends_on: [httpd_package]
+    with:
+      path: /etc/httpd/conf.d/app.conf
+      content: "Listen 8088\n<VirtualHost *:8088>\n  DocumentRoot /var/www/html\n</VirtualHost>\n"
+      owner: root
+      group: root
+      mode: "0644"
+      validate: { program: /usr/sbin/httpd, args: ["-t", "-c", "Include {{ staged }}"], timeout_seconds: 60 }
+    notify: [reload_httpd, check_http]
+  - { id: httpd_service, type: service, depends_on: [vhost], with: { name: httpd, state: running, enabled: true } }
+handlers:
+  - { id: reload_httpd, service: httpd, action: reload }
+  - id: check_http
+    type: command
+    with:
+      program: /usr/bin/curl
+      args: ["-fsS", "--max-time", "3", "--retry", "5", "--retry-delay", "1", "--retry-connrefused", "-o", "/dev/null", "http://127.0.0.1:8088/"]
+      timeout_seconds: 60
+```
+
+ハンドラは、ファイルが変わったときだけ、宣言した順に動きます。audit ではどちらも動きません。SELinux が
+enforcing の場合、標準以外のポートは先に許可が必要です。
+
 ## 接続リスクの承認（approve、approvals）
 
 変更によっては、Sinter が使う SSH 接続を切ることがあります（firewalld の zone、source、interface、reload、NetworkManager のプロファイル）。こうした型のリソースは接続の前に分類されます。**R** は常に承認が必要、**C** は管理経路に当たる場合だけ承認が必要、**N** は不要です。接続の後、Sinter は自分の接続を運ぶ interface と firewalld の zone を調べます。判定できなければ、承認の有無にかかわらず変更を拒否します。v1.15.0 から、この制御は firewalld 0.3.0 と `nm_connection` に強制されます。firewalld 0.2.0 は v1.15.0 では強制しません（v1.14.1 と同じ動作。SSH 接続を切りうる変更には firewalld 0.3.0 を使ってください。0.2.0 の変更が安全という意味ではありません）。これらの型を使わない実行は変わりません。通常の実行は変わりません。
@@ -250,6 +321,49 @@ compliant または drift です。そこにあるシンボリックリンクや
 - `--management-path loopback`（`--host` と一緒に）、またはインベントリのホストの `management_path: loopback` は、ループバック interface による直接のローカル接続であることを宣言します。宣言が無ければ、ループバックの接続は不明として扱います。
 
 承認は `$XDG_STATE_HOME/sinter`（無ければ `~/.local/state/sinter`）に、コントローラのアカウント専用で置かれます。間違い、古い確認、再使用は防ぎますが、同じアカウントで動くプロセスは防げません。接続が切れた後の回復は保証しません。
+
+### `sinter approve` の尋ね方
+
+*v1.23.0 から。* 入力の手間を選べます。設定は、承認する人自身のもので、承認するマシンに置きます。
+
+```toml
+# ~/.config/sinter/config.toml   （$XDG_CONFIG_HOME/sinter/config.toml）
+[approval]
+mode = "short"
+```
+
+| 方式 | 操作 |
+|------|------|
+| `strict` | 内容の digest の先頭 16 桁を入力します。**既定**で、これまでと同じです。 |
+| `short` | 4 文字のコードを入力します。コードだけを独立した行に表示するので、digest から探す必要はありません。大文字と小文字は区別しません。 |
+| `confirm` | `y` と答えます。それ以外は、Enter だけでも「いいえ」です。 |
+| `auto` | 操作は不要です。要求を表示して承認します。 |
+
+`sinter approve <request> --mode short` は 1 回だけ方式を指定し、設定ファイルより優先します。
+`short` の画面の最後は次のようになります。
+
+```text
+content digest: 0123456789abcdef…（16 進 64 桁）
+approval mode: short (--mode)
+
+    approval code:  K7RD
+
+type the 4 characters of the approval code to approve:
+```
+
+- **どの方式でも変わらないこと。** 要求はすべて表示します。承認は完全な digest を持ち、ホスト、
+  plan、変数、ファイルに結び付きます。期限があり、1 回だけ使え、`apply --approval` が照合し直し、
+  使った方式とともに台帳に記録します。`auto` でも端末が必要です。
+- **危険な要求には、必ずコードが必要です。** 管理接続を切る可能性のあるリソース（クラス R、C）を
+  含む要求と、リスクを受け入れる要求（`accept_risk` と `--accept-risk`）では、`confirm` と `auto`
+  を使いません。4 文字のコードを求め、理由を表示します。`strict` は strict のままです。
+- **決められるのは本人だけです。** レシピ、`sinter.yaml`、インベントリ、ターゲット、プラグイン、MCP
+  クライアントからは変更できません。このようなキーを書いたプロジェクトファイルは拒否します。設定
+  ファイルは、本人が所有し他人が書き込めない通常ファイルで、置き場所のディレクトリも同じ条件です。
+  条件を満たさないときや、未知のキーや方式があるときは `sinter approve` が止まります。より簡単な
+  方式に切り替わることはありません。
+- **影響しないもの：** Tunnel の承認（`--sign`、`--cosign`）、`--accept-risk`、`sinter plugin install`
+  などの確認。承認が要らない通常の `apply` は、これまでどおり何も尋ねません。
 
 ## discover（v1.15.0 から）
 
@@ -524,7 +638,7 @@ Skills は参照情報です。取り込み・有効化・公開のどれも、�
 | `--plugin-root <DIR>` | `$XDG_CONFIG_HOME/sinter/plugins`、なければ `~/.config/sinter/plugins` | コントローラー上の Resource Plugin ルート。レシピがプラグインを有効にしたときだけ読む（v1.9.0 から）。[Resource Plugins](/ja/reference/resource-plugins/) を参照。 |
 | `--sudo` | off | ターゲット側操作を `sudo -n -u root` 経由で実行。ターゲットのユーザーがすでに root なら sudo を使わずに実行します。`password_hash` を持つ `user` リソースには root が必要です（root のログインか `--sudo`）。 |
 | `--verbose` | off | 詳細な出力。 |
-| `--format` | `text` | `text` または `json`。 |
+| `--format` | `text` | `text` または `json`。`audit` では [`junit`](#ci-で-audit-の結果を使うjunit-xml) も使えます。 |
 
 短縮形の `-H`、`-p`、`-u`、`-i` は v1.10.0 から利用できます。長いオプションは
 そのまま使えます。`--inventory`、`--limit`、`--sudo`、`--format` に短縮形はありません。
@@ -1244,6 +1358,7 @@ vars_files:                # 先頭ほど優先度が低い
   - ./vars/production.yaml
 backup:
   directory: /var/backups/sinter   # 各ターゲット上のパス
+  timestamp: false         # 任意：ホストごとの保存（v1.23.0）
 default_target: "@web"     # 任意
 allow_implicit_apply: false
 strict_vars: false
@@ -1436,13 +1551,79 @@ resources:
 - バックアップの内容は出力に現れません。Sinter はバックアップを復元・
   ローテーション・削除しません。バックアップはロールバックではありません。
 
+### ホストごとの保存と、同じ状態を 1 つだけ残す保存
+
+*v1.23.0 から。* `backup.timestamp` で保存先の並べ方を選びます。どの場合も、コピーは管理対象ホストに
+残ります。コントローラには集めません。
+
+| `timestamp` | ホスト `web01` の `/etc/ssh/sshd_config` のコピー |
+|---|---|
+| 書かない | `<保存先>/<run-id>/etc/ssh/sshd_config`（これまでと同じ） |
+| `true` | `<保存先>/web01/<run-id>/etc/ssh/sshd_config`：ホスト名の下に、実行ごとの日時付きディレクトリ |
+| `false` | `<保存先>/web01/etc/ssh/sshd_config`：同じ状態は 1 つだけ |
+
+```yaml
+backup:
+  directory: /data/backups/sinter
+  timestamp: false
+  paths:
+    - /etc/ssh/sshd_config
+```
+
+`timestamp: false` の動作は次のとおりです。
+
+- 元の名前のコピーは、**常に最新**です。ファイルが変わっていれば、それまで最新だったコピーに日時（UTC、
+  置き換えた時刻）を付けて残します。
+
+  ```text
+  /data/backups/sinter/web01/etc/ssh/sshd_config                    最新
+  /data/backups/sinter/web01/etc/ssh/sshd_config.20261224-190000Z   過去のもの
+  ```
+
+- 変わっていなければ、`apply` を何度実行してもコピーは増えません。
+- 比べるのは、種類、内容、サイズ、モード、所有者、グループ、ACL などの拡張属性、ファイルの更新時刻、
+  リンク先、ディレクトリの構成です。アクセス時刻と、ディレクトリ自体の更新時刻は含めません。比較は
+  管理対象ホストの中で行います。
+- 同じと確認できないときは、両方を残してその旨を表示します。確認にはホストに `getfattr`（`attr`
+  パッケージ）が必要です。無い場合は、実行のたびにコピーを残します。
+- 過去のコピーを削除・上書きすることはありません。1 秒以内に重なったものには `-2`、`-3` が付きます。
+- 完全に保存できたコピーだけを最新とします。保存に失敗したときや、実行が強制終了したときは、最後の
+  正常なコピーがそのまま残り、`apply` は最初の変更の前に止まります。元のファイルが無くなっても、
+  コピーは残ります。
+- 同時に 2 つ実行すると、互いに待ちます。先に取ったコピーが、後のコピーを置き換えることはありません。
+
+ホスト名には、インベントリの名前、無ければ `--host` の値、または `localhost` を使います。ファイル名と
+して使えない文字（英数字、`.`、`_`、`-` 以外）を含む名前は、短い digest を付けた安全な名前にします。
+ディレクトリは、どのマシンのものかを `.sinter-host` に記録します。同じ名前の別のマシンは、混ぜずに拒否
+します。`machine-id` が同じ複製は区別できません。このディレクトリの `.sinter-` で始まる名前は、Sinter
+が使います。
+
+コピーの名前がほかのコピーと重なるパスは拒否します。たとえば、`/etc/app` をディレクトリとして保存した後に
+`/etc/app/x` を宣言した場合です。そのパスには別の `directory` を指定してください。**既存のバックアップを、
+移動・変更・削除することはありません。** `timestamp` を変えたときも同じです。
+
+`plan` は、何も作らずに保存先を表示します。最後のサマリーに結果が出ます。
+
+| 表示 | 意味 |
+|------|------|
+| `BACKED UP` | 最初のコピーを保存しました（実行ごとの保存では、毎回）。 |
+| `UPDATED` | 新しいコピーを保存しました。前のものには日時が付き、`Previous backup` に表示します。 |
+| `UNCHANGED` | 最新のコピーと同じなので、追加していません。 |
+| `ABSENT` | パスが存在しません。 |
+| `FAILED` / `SKIPPED` | 保存していません。メッセージを確認してください。 |
+
+Sinter は過去のコピーを削除しません。容量を空けるときは、中身を確かめて、不要なものを自分で削除して
+ください。コピーの状態に戻すときは、まず今のファイルと比べ、その内容をレシピに反映します（または `cp -a`
+で手で戻し、SELinux を使うホストでは `restorecon` を実行します）。その後、サービスを再起動してください。
+
 ## ターミナルの色
 
 *Sinter v1.1.0 以降で利用できます。*
 
-テキスト出力の状態語（`ok`/`CHANGED`/`PASS`/`success` は緑、
-`POSSIBLE`/`DRIFT`/`blocked` は黄、`FAILED`/`ERROR`/`INDET` とエラー
-メッセージは赤）は、出力先がターミナルのときだけ色付けされます。パイプ、
+テキスト出力の状態語（`ok`/`PASS`/`success` は緑、
+`CHANGED`/`WILL CHANGE`/`POSSIBLE`/`DRIFT`/`blocked` は黄、
+`FAILED`/`ERROR`/`INDET` とエラーメッセージは赤、`BACKUP` はシアン。
+v1.22.0 までの `CHANGED` は緑）は、出力先がターミナルのときだけ色付けされます。パイプ、
 リダイレクト、CI ログでは色なしです。`NO_COLOR`（空でない値）と
 `TERM=dumb` で色を無効にできます。`--format json` の出力に色コードが
 含まれることはありません。
@@ -1728,19 +1909,58 @@ CHANGED  motd [template] known/normal
 | ステータス | 意味 |
 |-----------|------|
 | `ok` | リソースはすでに目的の状態に一致 — 変更は行われませんでした。 |
-| `CHANGED` | リソースが変更されました（`plan` では変更される予定）。 |
-| `POSSIBLE` | 変更が発生した可能性があるが確認できませんでした。 |
+| `CHANGED` | リソースを変更しました（`apply`）。 |
+| `WILL CHANGE` | `apply` で変更する予定です（`plan`。v1.22.0 までの plan は `CHANGED` と表示）。 |
+| `POSSIBLE` | `plan`：変更する可能性があります。`apply` の前には分かりません（`plan` が実行しない `command` など）。`apply`：変更した可能性がありますが、確認できませんでした。 |
 | `FAILED` | リソースが失敗 — 残りのリソースは blocked になります（fail-fast）。 |
 | `INDET` | 変更の結果が不明（ディスパッチ後のタイムアウトなど）。自動リトライはされません。 |
 | `skip` | リソースの `when` 条件が false と評価されました。 |
 | `guard` | `creates`/`removes` ガードがすでに満た済み — コマンドは実行されませんでした。 |
 | `blocked` | 前のリソースの失敗/indeterminate や依存関係未解決のため、実行されませんでした。 |
-| `?` | 結果が不明（`plan` での `command` リソースなど。plan はコマンドを実行しません）。 |
+| `?` | 結果が不明（`apply`。v1.22.0 までは `plan` でも使い、いまは `POSSIBLE`）。 |
 
 `known/` の接頭辞は、リソースの現在状態が完全に観測された（`known`）か、
 部分的に不明（`unknown`）かを示します。ハンドラは実行された場合に限り
 末尾の `handlers:` に列挙され、キューに入ったが実行されなかったハンドラは
-`pending handlers` に表示されます。
+`pending handlers` に表示されます。`plan` では `apply` が実行する予定のもの、
+途中で止まった `apply` では実行しなかったものです。**後者は、次の `apply` でも
+実行されません。** そのときファイルはすでに一致していて、通知が出ないためです。
+ハンドラの操作（例：`systemctl reload nginx`）を手で行ってください。
+
+ファイルの内容と一緒にモード、所有者、グループも変わるときは、`plan` の行にも
+`also changes: mode 0600 -> 0644` のように表示します。
+
+### 最後のサマリー
+
+*v1.23.0 から。* `plan`、`apply`、`audit` の最後に、ホスト別の集計、変更した（変更する予定、
+変更の可能性、差異、失敗）リソースの一覧、全体の結果を表示します。
+
+```text
+== Sinter APPLY SUMMARY ==
+HOST     OK  CHANGED  FAILED  RESULT
+web01    15        3       0  SUCCESS
+web02    18        0       0  SUCCESS
+
+CHANGED RESOURCES (3)
+web01
+  file: /etc/nginx/nginx.conf
+  package: nginx
+  service: nginx
+
+RESULT: SUCCESS
+Hosts: 2 / OK: 33 / Changed: 3 / Failed: 0
+```
+
+- `plan` は `WILL CHANGE` と `RESULT: PLANNED (nothing was changed)`、`audit` は `DRIFT` または
+  `NO DRIFT` と表示します。どちらも何も変更しません。
+- `POSSIBLE`、`UNVERIFIED`、`SKIPPED`、`NOT RUN` は、該当があるときだけ専用の列に出ます。`OK` や
+  `CHANGED` には数えません。
+- 失敗したときは、変更済みのもの、失敗したもの、到達しなかったホスト（`NOT RUN`。数の代わりに `-`）を
+  表示します。
+- バックアップを宣言したレシピでは、先に `BACKUP SUMMARY` を表示します。
+- sensitive なリソースは id だけを表示します。
+- 色は言葉を補うだけなので、色が無くても情報は同じです。JSON 出力と MCP サーバーは、サマリーによって
+  変わりません。
 
 `daemon-reload` が計画された、実行された、または実行されなかった場合、出力には
 `manager reloads (systemd daemon-reload):` セクションも含まれます。reload ごとに
@@ -1748,7 +1968,7 @@ CHANGED  motd [template] known/normal
 原因となったリソース、その reload が先行する消費側（service リソースまたは
 ハンドラ）、結果が示されます。reload はマネージャの操作であり、restart では
 ありません。`plan` では、まだ適用されていない systemd 入力に依存する
-サービス（または現在 `NeedDaemonReload=yes` を報告しているサービス）は `?` と
+サービス（または現在 `NeedDaemonReload=yes` を報告しているサービス）は `POSSIBLE` と
 なり、reason は「deferred/unknown until manager synchronization at apply…」で
 始まります。これは「変更なし」でも失敗でもありません。
 
@@ -1757,7 +1977,7 @@ CHANGED  motd [template] known/normal
 - **何か変更されましたか？** `CHANGED` の行を探してください。収束した実行では
   `ok`（と `skip`/`guard`）だけが表示されます。
 - **plan は観測だけですか？** `plan` は同じステータスを出力しますが、変更は
-  行いません。未適用の変更は plan 出力では `CHANGED` として表示されますが、
+  行いません。未適用の変更は plan 出力では `WILL CHANGE` として表示されますが、
   ターゲットには手が加えられません。
 - **スキップやブロックはありましたか？** `skip` は自分の `when` によるもの、
   `blocked` は前の問題によって妨げられたものです。
@@ -1793,7 +2013,64 @@ DRIFT  motd [file]
 
 実行の末尾には `summary:` 行（total、compliant、drifted、
 not_auditable、not_applicable、errors）と `status:` 行
-（`no_drift`、`drift`、`indeterminate`）が出力されます。
+（`no_drift`、`drift`、`unhealthy`、`indeterminate`）が出力されます。
+
+稼働状態の結果は、リソースの後に別の行で表示します（*v1.23.0 から*）。drift には数えず、`checks:` の行に
+件数を出します。通常の表示では、正常だった check は件数だけを出し、正常でなかった check は、期待した内容と
+観測した内容を表示します。
+
+| ステータス | 意味 |
+|-----------|------|
+| `PASS` | 宣言した [check](/ja/reference/recipe-format/#checksv1230-から) が、期待どおりの状態を確認しました。 |
+| `UNHEALTHY` | 期待と違う状態を確認しました。終了コードは drift と同じ 7 です。drift がなければ `status: unhealthy` になります。 |
+| `NOT_CONFIRMED` | 確認できませんでした（権限がない、プログラムがない、応答が失敗したか不完全かもしれない）。終了コードは 0、`--audit-policy strict` では 8 です。 |
+| `ERROR` | 接続が切れたなどの理由で、観測そのものができませんでした。終了コードは 6 です。 |
+
+`NOT_CONFIRMED <サービス> [loaded_config]` は、宣言なしで表示します。`file`、`template`、`file_merge`、
+`ini_file` が `service` ハンドラに通知していて、サービスは稼働中で、ファイルのほうが、サービスの最後の起動
+（`restart`）または最後の状態変化（`reload`）より新しい場合です。ファイルの変更とハンドラの間で apply が
+止まると、この状態になります。次の apply はファイルが正しいのでハンドラを実行せず、サービスは古い設定の
+まま動き続けます。サービスを再起動または再読み込みするか、別の方法で済んでいることを確認してください。
+audit が再起動や再読み込みをすることはなく、失われたハンドラを Sinter が後から実行することもありません。
+時刻は証明ではないので、次の限界があります。
+
+- **反映済みでも表示する場合**：プロセスに直接知らせた（`kill -HUP`）、プログラムが自分でファイルの変化を
+  見ている、ファイルを同じ内容で書き直した、時刻だけを変えた。
+- **未反映でも表示しない場合**：変わったファイルが上の 4 種類でない、またはレシピにない（include 先など）、
+  `notify` がない、ハンドラが command である、両方が同じ 1 秒の中で起きた、プログラムが再読み込みを拒否
+  または無視した。
+
+表示されたら、サービスの状態（`systemctl status`、ログ）を見て、設定を検査し、安全なときに再読み込みか
+再起動をしてください。`nginx.site` と `apache.vhost` では、読み込まれている内容まで audit が確認します。
+
+### 表示する量
+
+| 段階 | 長い形 | 短い形 | 表示する内容 |
+|---|---|---|---|
+| 通常 | なし | なし | リソースを 1 行ずつ。drift と、正常でない check は、期待した内容と観測した内容も。最後に件数 |
+| 簡潔な詳細 | `--detail` | `-d` | 正常な check も含むすべての結果を、観測した内容とともに 1 行ずつ |
+| 完全な詳細 | `--full-detail` | `-dd` | すべての結果の、期待した内容、観測した内容、根拠 |
+
+確認する対象、判定、終了コードは、どの段階でも同じです。表示のために観測を増やすこともありません。複数を
+指定したときは、詳しいほうになります。`-dd` より多く書いても `-dd` と同じです。JSON と JUnit XML に段階はありません。
+`--verbose` は別の機能で、段階を変えません（*v1.23.0 から*）。
+
+```text
+PASS           package nginx           installed 1.28.0-1.el10.x86_64
+PASS           service nginx           active, enabled
+DRIFT          file    /etc/nginx.conf mode=0644 (expected 0600)
+PASS           port    8443/tcp        listening (nginx)
+UNHEALTHY      http    https://app.example.com:8443/health  HTTP 503 (expected HTTP 200)
+```
+
+```text
+PASS           port    8443/tcp
+               Check    : web_port
+               Expected : listening, by nginx
+               Observed : listening (nginx)
+               Address  : 0.0.0.0:8443
+               PID      : 1428
+```
 
 終了コード `0` は「drift も観測エラーも検出されなかった」ことを
 意味します — すべてのリソースが検証されたことを意味するわけでは
@@ -1834,8 +2111,82 @@ sensitive リソースは生の値を一切出力しません：drift の詳細�
 | 4 | plan を安全に完了できなかった（v1.18.0 からは、あるリソースの `when` が失敗した plan も含む。そのリソースは `failed` になり、ほかは plan を続ける） |
 | 5 | apply が失敗 |
 | 6 | indeterminate — apply が indeterminate、または audit で 1 件以上の `ERROR` が記録された（エラーは drift より優先） |
-| 7 | audit が drift を検出（観測エラーなし） |
+| 7 | audit が drift、または `UNHEALTHY` の check を検出（観測エラーなし） |
 | 8 | strict auditで監査不能があり、drift・観測エラーはない |
+
+### CI で audit の結果を使う（JUnit XML）
+
+`sinter audit --format junit` は、結果を JUnit XML で出力します。Jenkins や GitLab CI などが、テスト結果として
+読み込める形式です（*v1.23.0 から*）。使えるのは `audit` だけで、プロジェクトファイルで既定にすることはできません。
+
+```sh
+sinter audit site.yaml --inventory hosts.yaml --format junit > audit-results.xml
+```
+
+テストスイート 1 つが、1 台のホストでの 1 つのレシピです。テストケース 1 つが、1 つのリソースまたは check です。
+
+| 結果 | JUnit | `--audit-policy strict` のとき |
+|---|---|---|
+| `PASS` | 成功 | 成功 |
+| `DRIFT`、`UNHEALTHY` | `failure` | `failure` |
+| `ERROR`、audit できなかったホスト | `error` | `error` |
+| `NOT_AUDITABLE`、`NOT_CONFIRMED` | `skipped` | `failure` |
+| `NOT_APPLICABLE` | `skipped` | `skipped` |
+
+- 観測、判定、[終了コード](#終了コード)は、ほかの形式と同じです。`--format json` に出ない情報は、XML にも
+  出ません。sensitive リソースの値は `[redacted]` のままです。`--detail` と `--full-detail` を付けても、内容は
+  変わりません。
+- 標準出力に出るのは XML 文書だけです。メッセージは標準エラーに出ます。レシピの誤りや、接続できないホストで
+  audit が終わったときも、`error` を含む文書を出力します。コマンドラインのオプションの誤りでは出力しません。
+- テストケースのクラス名は `<ホスト>.<レシピ>`、名前は `<型> <id>` または `check <型> <名前>` です。CI 側で、
+  同じ項目の結果を続けて追えます。レシピ名の中のドットは `_` になります。`loaded_config` の項目は、知らせる
+  ことがあるときだけ現れます。
+- 処理時間は出力しません。Sinter は項目ごとの時間を測っていないためです。
+- `--skip-recipe` と `--skip-resource` で除いたものは、結果に入りません。スイートのプロパティ
+  `sinter.excluded` に、除いたことを記録します。
+
+Jenkins Pipeline の例です。`post { always { … } }` に書くと、Sinter が 0 以外で終わったときも結果を集めます。
+
+```groovy
+pipeline {
+  agent any
+  stages {
+    stage('Audit') {
+      steps {
+        sh 'sinter audit site.yaml --inventory hosts.yaml --audit-policy strict --format junit > audit-results.xml'
+      }
+      post {
+        always { junit 'audit-results.xml' }
+      }
+    }
+  }
+}
+```
+
+この例では、ビルドの結果を決めるものが 2 つあります。Sinter の終了コードが 0 以外なら、`sh` が失敗し、ビルドも
+失敗します。`junit` は、失敗したテストがあるとビルドを unstable にしますが、終了コードは見ません。drift では
+unstable にとどめ、それ以外の異常だけ失敗にするときは、終了コードを自分で受け取ります。
+
+```groovy
+script {
+  int code = sh(returnStatus: true,
+    script: 'sinter audit site.yaml --inventory hosts.yaml --format junit > audit-results.xml')
+  junit 'audit-results.xml'
+  if (!(code in [0, 7, 8])) { error "sinter audit: exit ${code}" }
+}
+```
+
+GitLab CI の例です。
+
+```yaml
+audit:
+  script:
+    - sinter audit site.yaml --inventory hosts.yaml --format junit > audit-results.xml
+  artifacts:
+    when: always
+    reports:
+      junit: audit-results.xml
+```
 
 ## JSON 出力の契約
 
@@ -1942,9 +2293,11 @@ handler オブジェクトのフィールド:
 | フィールド | 型 | 値 |
 |------------|----|----|
 | `mode` | string | `"audit"` |
-| `status` | string | `no_drift`（既定は0、strictでは8もあり得る）、`drift`（7）、`indeterminate`（6） |
+| `status` | string | `no_drift`（既定は0、strictでは8もあり得る）、`drift`（7）、`unhealthy`（7、*v1.23.0 から*、`checks` があるときだけ）、`indeterminate`（6） |
 | `summary` | object | 整数の `total`、`compliant`、`drifted`、`not_auditable`、`not_applicable`、`errors` |
 | `resources` | array | リソースごとに 1 つのオブジェクト（依存関係/実行順） |
+| `checks` | array | *v1.23.0 から*、1 件以上あるときだけ：`name`、`type`、`declared`（boolean。`loaded_config` では `false`）、`status`（`pass`、`unhealthy`、`not_confirmed`、`error`）、`subject`、`expected`、`observed`、`reason`（string または null） |
+| `check_summary` | object | `checks` と一緒に出力：整数の `total`、`pass`、`unhealthy`、`not_confirmed`、`errors` |
 
 リソースオブジェクト（`audit`）のフィールド:
 - `id`（string）
@@ -1966,7 +2319,7 @@ handler オブジェクトのフィールド:
 |-----------|----|----|
 | `backup.run_id` | 文字列または null | 実行 ID（`apply`）。`plan` では `null`。 |
 | `backup.directory` | 文字列または null | ターゲット上の実行ディレクトリ（`apply`）。`plan` では `null`。 |
-| `backup.entries` | 配列 | 宣言順に 1 パス 1 オブジェクト: `path`（文字列）、`status`（`planned`、`backed_up`、`absent`）、`kind`（`file`、`directory`、`symlink`、または null）、`destination`（文字列または null）。 |
+| `backup.entries` | 配列 | 宣言順に 1 パス 1 オブジェクト: `path`（文字列）、`status`（`planned`、`backed_up`、`absent`。`timestamp: false` では v1.23.0 から `updated` と `unchanged` も）、`kind`（`file`、`directory`、`symlink`、または null）、`destination`（文字列または null）。v1.23.0 から、値があるときだけ `previous`（それまで最新だったコピーの、日時付きの名前）と `note`。 |
 
 ### インベントリとバンドル
 
@@ -2077,7 +2430,7 @@ targets、解決、重複ホスト）ではドキュメントを出力せず、
 
 ### CI向けstrict audit policy
 
-`--audit-policy strict` を指定しない場合、auditの既存動作は変わりません。strictでは、DRIFTや観測ERRORがなくても `not_auditable` が1件以上あれば終了コード8になります。ERRORの6、DRIFTの7が優先され、`not_applicable` だけでは失敗しません。監査不能の結果はそのまま残り、command resourceやhandlerを実行したりcompliantに変換したりしません。対象を限定したwaiverは未対応です。
+`--audit-policy strict` を指定しない場合、auditの既存動作は変わりません。strictでは、DRIFTや観測ERRORがなくても `not_auditable` が1件以上あれば終了コード8になります。`NOT_CONFIRMED` の check も、ここでは監査不能に数えます（*v1.23.0 から*）。ERRORの6、DRIFTの7が優先され、`not_applicable` だけでは失敗しません。監査不能の結果はそのまま残り、command resourceやhandlerを実行したりcompliantに変換したりしません。対象を限定したwaiverは未対応です。
 
 接続先を設定済みのCIでの例:
 

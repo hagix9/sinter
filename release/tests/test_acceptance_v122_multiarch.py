@@ -359,7 +359,7 @@ class MultiarchStatic(unittest.TestCase):
                       + [(c, "MULTILIB_NOT_INSTALLABLE", tuple(EL), ml_proof) for c in PROBE_CHECKS])
         self.assertEqual(got, want)
         prof = json.loads(open(PROFILES).read())
-        self.assertEqual(prof["version"], "5")
+        self.assertEqual(prof["version"], "6")
         self.assertIn("Version 4 (v1.22.0 DNF arch-qualified names", prof["note"])
         # in the order of their check lines in the harness (test_acceptance_local keeps blocks == gates)
         self.assertEqual(prof["blocks"]["v122-dnf-multiarch"], [CHECKS[2], CHECKS[0], CHECKS[1]])

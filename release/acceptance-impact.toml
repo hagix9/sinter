@@ -37,6 +37,8 @@ full_scope = [
   "rust-toolchain.toml",
   # shared code of many resource types (audit M-2): engine, model, resource dispatch, accounts, audit
   "src/engine.rs", "src/model.rs", "src/model/**", "src/resources.rs", "src/accounts.rs", "src/audit.rs", "src/ir.rs",
+  # v1.23.0: the running-state checks of audit, observations of every target; its JUnit XML output
+  "src/checks.rs", "src/junit.rs",
   "src/document.rs", "src/main.rs", "src/lib.rs",
   # SSH / observation core, platform detection, package-manager core, file-safety core (§6.3 full triggers)
   "src/executor.rs", "src/obsbatch.rs",
@@ -45,7 +47,7 @@ full_scope = [
   # v1.22.0 Phase 2-D: package side effects (package-manager core) and target dependency notices (file-safety core)
   "src/package_effects.rs", "src/package_effects_tests.rs", "src/target_deps.rs",
   "src/package_removal/mod.rs", "src/package_removal/inventory.rs", "src/targetfs.rs", "src/fsstage.rs", "src/fsstage.sh",
-  "src/fsbackup.rs", "src/fsbackup.sh", "src/fsvtree.rs", "src/fsvtree.sh", "src/securefile.rs", "src/paths.rs",
+  "src/fsbackup.rs", "src/fsbackup.sh", "src/fsdedup.rs", "src/fsdedup.sh", "src/fsvtree.rs", "src/fsvtree.sh", "src/securefile.rs", "src/paths.rs",
   # read-only probes of the target: fixed argv over the SSH / observation core (v1.18.0 F3, PG1a)
   "src/probes.rs", "src/probes/**",
   # register values made during the run: the values of every producer type and their field rules (v1.18.0 R1)
@@ -105,10 +107,11 @@ package = ["package-initial-state", "package-normalise-ok", "package-install-pla
 file = ["file-create-ok", "file-update-ok", "file-idempotent", "pre-mutation-failure", "v116-directory-parents",
   "v122-writable-publish", "v122-writable-half-refused", "v122-writable-old-form-refused", "v116-writable-refusals",
   "v116-writable-planted", "v116-writable-staging-cleanup",
-  "v116-file-merge", "v116-skip-resource-backup"]
+  "v116-file-merge", "v116-skip-resource-backup", "v123-backup-history"]
 service = ["service-enable-start", "service-idempotent", "v122-service-masked", "v122-service-masked-refusals"]
 command = ["command-plan", "command-guard-first-run", "command-guard-honored"]
-audit = ["audit-strict-not-auditable", "audit-default-policy-unchanged", "audit-no-drift", "v116-audit-fresh-drift"]
+audit = ["audit-strict-not-auditable", "audit-default-policy-unchanged", "audit-no-drift", "v116-audit-fresh-drift",
+  "v123-audit-running-state", "v123-audit-detail-levels", "v123-audit-loaded-config"]
 secrets = ["secret-redaction", "secret-delivered", "v116-secrets-keygen"]
 plugin = ["plugin-list-available", "plugin-verify-nothing-refused", "plugin-install-dry-run",
   "plugin-install-needs-confirmation", "plugin-install", "plugin-verify-installed", "plugin-install-idempotent",
@@ -219,7 +222,7 @@ areas = ["docs"]
 
 [[path]]
 globs = ["tests/**", "release/tests/**", "release/evidence/**", ".github/**", "release/*.py", "release/*.json",
-  "release/verify-local.sh", "release/test-trusted-tmpdir.sh", "release/acceptance-harness/README.md", "release/acceptance-harness/SHA256SUMS",
+  "release/verify-local.sh", "release/check_draft.sh", "release/test-trusted-tmpdir.sh", "release/acceptance-harness/README.md", "release/acceptance-harness/SHA256SUMS",
   "release/acceptance-harness/run-target.sh", "release/acceptance-harness/run-all.sh",
   "release/acceptance-harness/run-target-ssh.sh", "release/acceptance-harness/run-lima-target.sh",
   "release/acceptance-harness/lima-host.sh", "release/acceptance-harness/env-record.sh",
@@ -361,7 +364,7 @@ areas = ["core", "file-safety"]
 
 [[path]]
 globs = ["src/yaml.rs", "src/toml_front.rs", "src/expressions.rs",
-  "src/value.rs", "src/result.rs", "src/output.rs", "src/diff.rs", "src/error.rs", "src/style.rs",
+  "src/value.rs", "src/result.rs", "src/output.rs", "src/diff.rs", "src/error.rs", "src/style.rs", "src/summary.rs",
   "src/bundle.rs", "src/project.rs", "src/recipe_search.rs", "src/varsfile.rs", "src/skips.rs",
   "src/passwd_hash.rs", "src/secrets.rs", "src/secrets_cli.rs", "src/secret_source.rs",
   "src/progress_*.rs", "src/progress_plain/**", "src/progress_tty/**", "src/progress_session.rs", "examples/**"]
@@ -372,6 +375,11 @@ areas = ["core"]
 # canonical form, the bound variable schemas): a change also selects the
 # approval acceptance group
 globs = ["src/varsresolve.rs", "src/canonical.rs", "src/varschema.rs"]
+areas = ["core", "tunnel"]
+
+[[path]]
+# v1.23.0: how `sinter approve` asks (the binding itself is src/risk/approval.rs)
+globs = ["src/approval_mode.rs"]
 areas = ["core", "tunnel"]
 
 [[path]]

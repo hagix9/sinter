@@ -1849,6 +1849,41 @@ impl Engine {
                     body: DiffBody::Summary { current, desired },
                 });
             }
+            // A change of the content does not hide one of the mode or the
+            // owner: both are in the plan (v1.23.0).
+            if content_changed && !sensitive {
+                let mut parts: Vec<String> = Vec::new();
+                let mut say = |name: &str, now: String, then: Option<String>| {
+                    if let Some(then) = then.filter(|t| *t != now) {
+                        parts.push(format!("{name} {now} -> {then}"));
+                    }
+                };
+                if stat.kind == ObjKind::File {
+                    say(
+                        "mode",
+                        mode_to_string(stat.mode & 0o7777),
+                        meta.mode.filter(|_| meta.manage_mode).map(mode_to_string),
+                    );
+                    say(
+                        "owner",
+                        stat.uid.to_string(),
+                        meta.owner_uid
+                            .filter(|_| meta.manage_owner)
+                            .map(|u| u.to_string()),
+                    );
+                    say(
+                        "group",
+                        stat.gid.to_string(),
+                        meta.group_gid
+                            .filter(|_| meta.manage_group)
+                            .map(|g| g.to_string()),
+                    );
+                    if !parts.is_empty() {
+                        // Notes need --verbose; this must not be missed.
+                        r.reason = Some(format!("also changes: {}", parts.join(", ")));
+                    }
+                }
+            }
             let _ = &desired_sha;
             r.notes.extend(note);
             if stat.kind == ObjKind::Absent || content_changed {
@@ -6185,6 +6220,20 @@ impl Engine {
         }
         let out = self.fs.package_query_sensitive(name, sensitive)?;
         let first = backend.classify_observation_detail(&out, name, name_disp, sensitive);
+        // The rpm answer names the version; audit --detail shows it.
+        if let (PackageBackend::Dnf, Ok(o), false) = (backend, &first, sensitive) {
+            if o.state == PackageState::Installed {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let versions: Vec<String> = text
+                    .lines()
+                    .filter_map(|l| match l.split('|').collect::<Vec<_>>()[..] {
+                        [_, _, v, r, a] => Some(format!("{v}-{r}.{a}")),
+                        _ => None,
+                    })
+                    .collect();
+                self.audit_seen = Some(format!("installed {}", versions.join(", ")));
+            }
+        }
         // Several architectures of one package run together in that answer;
         // read them one by one before refusing (the instance-level answer
         // replaces the first one, whatever it is).
@@ -6765,7 +6814,15 @@ impl Engine {
         } else {
             r.execution = Execution::Failed;
             r.verification = Verification::Failed;
-            r.reason = Some(format!("service verification failed: {}", detail));
+            r.reason = Some(format!(
+                "service verification failed: {}{}",
+                detail,
+                if sensitive {
+                    String::new()
+                } else {
+                    look_at(&name)
+                }
+            ));
         }
         Ok(r)
     }
@@ -7318,10 +7375,14 @@ impl Engine {
                 });
             }
         };
+        // Why it failed, for the report (v1.23.0). A sensitive handler's
+        // reason is redacted there as before.
         if obs.load_state == "not-found" {
+            self.manager.last_handler_failure = Some("the unit does not exist".into());
             return Ok(HandlerOutcomeState::Failed);
         }
         if obs.unit_file_state == "masked" {
+            self.manager.last_handler_failure = Some("the unit is masked".into());
             return Ok(HandlerOutcomeState::Failed);
         }
         // Controlled injection for the handler-indeterminate aggregate contract.
@@ -7341,22 +7402,44 @@ impl Engine {
         let out = self.fs.exec(&permit, &req)?;
         match out.completion {
             Completion::Indeterminate { .. } => Ok(HandlerOutcomeState::Indeterminate),
-            Completion::Signaled(_) => Ok(HandlerOutcomeState::Failed),
+            Completion::Signaled(n) => {
+                self.manager.last_handler_failure =
+                    Some(format!("systemctl was ended by signal {n}"));
+                Ok(HandlerOutcomeState::Failed)
+            }
             Completion::Exited(code) => {
                 if code != 0 {
+                    let mut why = format!("systemctl {action} exited with status {code}");
+                    if !sensitive {
+                        let line = tool_stderr_excerpt(&out.stderr);
+                        if !line.is_empty() {
+                            why.push_str(": ");
+                            why.push_str(&line);
+                        }
+                        why.push_str(&look_at(name));
+                    }
+                    self.manager.last_handler_failure = Some(why);
                     return Ok(HandlerOutcomeState::Failed);
                 }
                 // Verification.
                 let after = match self.observe_service_sensitive(name, sensitive) {
                     Ok(after) => after,
                     Err(e) => {
+                        self.manager.last_handler_failure = Some(e.message.clone());
                         return Ok(if e.kind == crate::error::ErrorKind::Indeterminate {
                             HandlerOutcomeState::Indeterminate
                         } else {
                             HandlerOutcomeState::Failed
-                        })
+                        });
                     }
                 };
+                if after.active_state != "active" {
+                    let mut why = format!("the service is {} afterwards", after.active_state);
+                    if !sensitive {
+                        why.push_str(&look_at(name));
+                    }
+                    self.manager.last_handler_failure = Some(why);
+                }
                 match action {
                     "restart" => {
                         if after.active_state == "active" {
@@ -7381,6 +7464,12 @@ impl Engine {
 
 /// How long the CA trust store tool may run (fixed; not a recipe setting).
 const CA_TRUST_TIMEOUT_SECS: u64 = 300;
+
+/// Where to look next when a unit did not do what was asked. The log itself is
+/// not read: it can hold anything.
+fn look_at(unit: &str) -> String {
+    format!("; on the target see: systemctl status -- {unit} ; journalctl -u {unit} -n 50")
+}
 
 /// The first non-empty line of a tool's standard error, printable ASCII and
 /// capped, for a failure reason. The capture itself is already bounded.

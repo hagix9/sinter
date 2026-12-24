@@ -348,6 +348,17 @@ paths = [
 owner = "known"
 note = "v1.22.0 development sources, tests, examples and fixtures: version mentions are stable facts, reviewed at step 3"
 
+# Registered in Phase 4, before the version bump: comments, messages and tests that name v1.23.0 (or v1.22.0) as the
+# release a feature or a layout came with.
+[[point]]
+id = "H-v1230"
+paths = [
+  "src/approval_mode.rs", "src/checks.rs", "src/junit.rs", "src/style.rs", "src/summary.rs",
+  "tests/approve_modes.rs", "tests/checks.rs", "tests/summary_text.rs"
+]
+owner = "known"
+note = "v1.23.0 development sources and tests: version mentions are stable facts, reviewed at step 3"
+
 [docs]
 # RELEASE.md step 12b: the only paths D may change
 allow_list = ["docs-site/**", "README.md", "README.ja.md", ".devcontainer/install-sinter.sh", ".github/workflows/start.yml",

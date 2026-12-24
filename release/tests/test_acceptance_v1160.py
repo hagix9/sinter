@@ -2641,7 +2641,7 @@ class Static(unittest.TestCase):
     def test_expected_ids_once_and_table_entries(self):
         ids = [l.strip() for l in open(IDS_PATH) if l.strip()]
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertEqual(len(ids), 119 + 13 + len([i for i in ids if i.startswith(KITA)]))   # 105 of v1.16.0, the 7 v117-* checks of v1.17.0, v1.22.0 OD-P2B-2 (-3 +7) and the 3 v122-dnf-arch-qualified* of the v122-multiarch-checks section; + the 13 of the v122-kb-* sections
+        self.assertEqual(len(ids), 119 + 13 + 4 + len([i for i in ids if i.startswith(KITA)]))   # 4: v123-* of v1.23.0; 105 of v1.16.0, the 7 v117-* checks of v1.17.0, v1.22.0 OD-P2B-2 (-3 +7) and the 3 v122-dnf-arch-qualified* of the v122-multiarch-checks section; + the 13 of the v122-kb-* sections
         for c in MULTIARCH + V122KB:
             self.assertEqual(ids.count(c), 1, c)
             self.assertNotRegex(section(), r"check %s (ok|FAIL)" % re.escape(c))

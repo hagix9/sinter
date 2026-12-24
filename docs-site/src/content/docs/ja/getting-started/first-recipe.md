@@ -77,7 +77,7 @@ resources:
 
 ```sh
 sinter validate recipe.yaml
-sinter plan --host web01.example.com recipe.yaml
+sinter plan --host web01.example.com --sudo recipe.yaml
 sinter apply --host web01.example.com --sudo recipe.yaml
 ```
 
@@ -119,9 +119,8 @@ SSH デーモンは Ubuntu では `ssh.service`、Rocky Linux では
 
 ## もう 2 つのリソースを試す
 
-Sinter は 7 つのリソースタイプを実装しています。一覧は
-[リソースリファレンス](/ja/reference/resources/)を参照して
-ください。このレシピの小さなバリエーション 2 つで、さらに 2 つの
+すべてのリソースタイプの一覧は[リソースリファレンス](/ja/reference/resources/)を
+参照してください。このレシピの小さなバリエーション 2 つで、さらに 2 つの
 タイプを試せます。
 
 ### `file` でインラインコンテンツ

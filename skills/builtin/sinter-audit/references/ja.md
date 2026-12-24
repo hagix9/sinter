@@ -26,6 +26,15 @@ plan は「何が変わるか」、audit は「適合しているか」に答え
 | `NOT_APPLICABLE` | `not_applicable` | リソースの `when` が偽。 |
 | `ERROR` | `error` | 必要な観測に失敗した。ドリフトとして数えない。 |
 
+レシピには、稼働状態の確認を `checks:` で宣言できます（`port`、`process`、`mount`、
+`interface`、`dns`、`tcp`、`http`。v1.23.0+、CLI のみ）。結果はリソースとは別で、
+`PASS`（通常は件数だけ）、`UNHEALTHY`（終了コード 7。ドリフトではない）、`NOT_CONFIRMED`（確認できな
+かった。正常と報告しない）、`ERROR`（終了コード 6）です。`NOT_CONFIRMED <サービス> [loaded_config]` は宣言なし
+で出ます。管理対象のファイルが、通知先サービスの最後の起動や再読み込みより新しく、
+古い設定で動いている可能性があります。そのことを伝え、再起動の判断は本人に任せます。
+`--detail`（`-d`）と `--full-detail`（`-dd`）は、同じ結果を詳しく表示します。Jenkins などの CI 向けには、
+`--format junit` が JUnit XML で出力します（v1.23.0+）。
+
 最後に `summary:`（total、compliant、drifted、not_auditable、not_applicable、
 errors）と `status:`（`no_drift`、`drift`、`indeterminate`）が表示されます。
 
@@ -35,7 +44,7 @@ errors）と `status:`（`no_drift`、`drift`、`indeterminate`）が表示さ�
 |---|---|---|
 | 0 | `no_drift` | ドリフトも観測エラーもない。「すべて検証済み」では**ない**。 |
 | 6 | `indeterminate` | `ERROR` が 1 つ以上（エラーはドリフトより優先）。 |
-| 7 | `drift` | ドリフトがあり、観測エラーはない。 |
+| 7 | `drift`、`unhealthy` | ドリフトか `UNHEALTHY` があり、観測エラーはない。 |
 | 8 | `no_drift` | `--audit-policy strict` のときのみ: 監査不能なリソースが 1 つ以上（v1.8.0+）。 |
 
 終了コード 0 を報告するときは、必ず `NOT_AUDITABLE` のリソースにも触れます。

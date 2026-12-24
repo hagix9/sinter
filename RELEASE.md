@@ -30,17 +30,21 @@ STOP column, and every later output is discarded.
  6. Freeze artifact identity      filename, size, tarball SHA-256, executable SHA-256, SHA256SUMS
  7. Target acceptance             the same frozen artifact on every required target
                                   of the approved tier at its required level
-                                  (Tier F and Tier R: all 8 supported targets)
+                                  (Tier F: Rocky Linux 9/10, Ubuntu 24.04/26.04
+                                  and added targets; Tier R: all 8 supported targets)
  8. Per-target hash re-check      tarball + executable SHA-256 observed on each target
  9. Raw logs                      one sanitized raw log per target
 10. Evidence Manifest             generated from the recorded values
 11. Evidence bundle               bundle archive + acceptance SHA256SUMS
 12. Checker PASS                  release/check_acceptance_manifest.py (full mode)
 12b. Docs commit D (local only)   D = RC_COMMIT + docs-only commit, checked locally, not pushed
-13. Human review                  staged assets, notes, manifests, checker output, D
+13a. Staging, draft approval      staged assets, notes, manifests, approval set, D; privacy scan;
+                                  the Owner's go-ahead for the draft only
+13b. Draft Release (v1.23.0+)     all assets attached to a draft and compared with the staged files
+13c. Publication approval         independent audit, then the Owner's final approval of the approval set
 14. Tag                           annotated tag → RC_COMMIT, tag push only (main does not move)
-15. GitHub Release                release created from the reviewed notes
-16. Assets                        exactly the reviewed, staged files
+15. GitHub Release                the draft, compared once more, is published (immutable from then on)
+16. Assets                        exactly the reviewed, staged files, already in the draft
 17a. Post-publish read-back       download + checksum read-back, manifest copy in D == asset
 17b. Docs commit to main          D on a work branch → verification of D + Start → non-force fast-forward of main
 17c. Record                       verification, Start, advisories, docs deploy, site and /webmcp.json version
@@ -54,12 +58,14 @@ STOP column, and every later output is discarded.
 | 4 | None | Linux gate log + recorded results | Every step PASS on the Ubuntu 24.04 x86_64 gate host (strict mode) | Any FAIL → 1; **no build, no acceptance** |
 | 5 | Nothing in repo | Built executable | Baseline, ABI and provenance checks pass | Failure → 5, or 1 if source is wrong |
 | 6 | Nothing in repo | Tarball, `SHA256SUMS`, frozen hashes | Fresh extraction reproduces the frozen executable hash | Mismatch → 5 |
-| 7–9 | None (repository and artifact read-only) | Per-target results, raw logs and environment records | Every required target of the approved tier at its required level — `PASS` (full) or `PASS_PROFILE` (compat) — with identical hashes (Tier F and Tier R: all 8 labels) | Any target FAIL or hash mismatch → NO-GO, return to 1; a required target that cannot run → §Required targets that cannot run |
+| 7–9 | None (repository and artifact read-only) | Per-target results, raw logs and environment records | Every required target of the approved tier at its required level — `PASS` (full) or `PASS_PROFILE` (compat) — with identical hashes (Tier F: the approved list, at least the four standard labels; Tier R: all 8 labels) | Any target FAIL or hash mismatch → NO-GO, return to 1; a required target that cannot run → §Required targets that cannot run |
 | 10–11 | Nothing in repo | Manifest, bundle, acceptance `SHA256SUMS` | Built only from recorded values | Missing value → 7 (re-run), never reconstruct |
 | 12 | None | Checker output `OK … (verdict GO)` | Exit 0; or exit 3 `OK … (verdict GO_WITH_OWNER_EXCEPTIONS …)` only under §Required targets that cannot run | FAIL → fix sanitization/assembly (10–11) or return to 7; **no tag** |
 | 12b | Creating the local docs commit `D` (parent `RC_COMMIT`, docs allow-list only); **not pushed** | `D`, local docs check log | Local docs checks pass; `D` touches only allow-listed paths | Failure → redo 12b (a new `D`) |
-| 13 | None (`D` stays local) | Explicit human approval of the approval set `/3` (`/4` for Tier R or Owner exceptions) | Reviewer approves the exact staged files and `D` (and, with exceptions, the Owner decision by its SHA-256) | Any doubt → hold; `D` or the decision changed → new approval |
-| 14–16 | Tag push + GitHub Release only; `main` is not pushed | Tag, release, assets | §Publish read-backs pass | Partial failure → §Partial publish failure |
+| 13a | None (`D` stays local) | Staged files, approval set (verifier exit 3, pending), scan record, the Owner's go-ahead for the draft | Checker PASS on the staged files; privacy scan without an open hit; the Owner agrees to send the files to GitHub as a draft. **Not a publication approval** | Any doubt → hold |
+| 13b | Creating the draft Release and attaching the staged files | Draft, comparison record | Every asset, the checksums, the manifest and the notes identical to the staged files; the draft names the intended tag, and that tag is not on the remote yet | Difference → repair the draft; a changed staged file → 13a |
+| 13c | None | Independent audit result; explicit human approval of the approval set `/3` (`/4` for Tier R or Owner exceptions) | Audit without a BLOCKER; the Owner approves the exact staged files and `D` (and, with exceptions, the Owner decision by its SHA-256) | Any doubt → hold; a staged file, `D` or the decision changed → 13a and a new approval |
+| 14–16 | Tag push + publishing the draft Release only; `main` is not pushed | Tag, release, assets | §Publish read-backs pass | Partial failure → §Partial publish failure |
 | 17a | None | Read-back record | All read-backs match staging; the manifest copy in `D` equals the downloaded asset | Mismatch → incident, do not push `D`, do not force-fix |
 | 17b | Push `D` to a work branch, then fast-forward `main` to `D` (no force) | `main` == `D` | Verification of `D` passed (`release/verify-local.sh` on a Linux host for that SHA, log recorded; or a `workflow_dispatch` CI run on it) and Start environment passes; `origin/main` is an ancestor of `RC_COMMIT`; `D^ == RC_COMMIT` | §Failure and recovery after publication |
 | 17c | None | Post-publish record | Results recorded | Failure → fix forward with a docs-only commit |
@@ -86,9 +92,10 @@ stops being valid.
   PASS is never a substitute: Linux-only test suites are compiled out there
   and the installer tests need GNU userland.
 - **Any target FAIL → no tag.** Every required target of the approved tier
-  must pass at its required level (Tier F: all 8 full; Tier R: all 8 at the
-  §Acceptance tier levels). A Tier P release lists the targets it did not run
-  as NOT RUN, never as PASS; NOT APPLICABLE and NOT-RUN are never counted as
+  must pass at its required level (Tier F: every approved target full; Tier R:
+  all 8 at the §Acceptance tier levels). A Tier F or Tier P release lists the
+  supported targets it did not run as NOT RUN, never as PASS; NOT APPLICABLE
+  and NOT-RUN are never counted as
   PASS.
 - **A required target that did not run is never a pass.** It is published only
   under a written Owner decision that names it (§Required targets that cannot
@@ -102,18 +109,26 @@ stops being valid.
   No tier is ever lowered: neither Tier R nor Tier P is a fallback when a
   higher tier's acceptance fails or cannot run; a Tier P candidate that hits
   any T-1 trigger becomes Tier R or F, a Tier R candidate that hits any full
-  8-OS trigger becomes Tier F.
+  8-OS trigger becomes Tier F with all eight targets. An approved target is
+  never dropped later.
 - **The docs commit `D` is bound to the approval.** Any change of `D` after
-  the step-13 approval voids the approval. `D` is never pushed to a public
+  the step-13c approval voids the approval. `D` is never pushed to a public
   branch before the Release exists.
-- **Checker FAIL → no tag.** Steps 13–16 require the full-mode checker to
+- **Checker FAIL → no draft, no tag.** Steps 13a–16 require the full-mode checker to
   pass on the exact staged manifest, bundle archive, artifact, and
   acceptance `SHA256SUMS`.
 - **Evidence is complete before human review.** Manifest, bundle, and both
-  checksum files exist and verify before step 13 begins.
-- **Only reviewed bytes are published.** Steps 14–16 upload exactly the
-  files the reviewer approved; their checksums are re-verified immediately
-  before upload.
+  checksum files exist and verify before step 13a begins.
+- **Only reviewed bytes are published.** The draft of step 13b holds
+  exactly the staged files, step 13c approves those files, and steps 14–16
+  compare the draft with them once more immediately before it is published.
+- **Two approvals, never one.** The go-ahead for the draft (13a) allows only
+  sending the staged files to a draft. The tag and the publication need the
+  separate approval of step 13c, given after the draft was compared and the
+  independent audit ended.
+- **Nothing is added after publication.** A published Release is immutable: no
+  step adds, replaces or removes an asset or moves the tag afterwards. A
+  mistake found later is fixed by a new patch version.
 - **Never reconstruct evidence.** Missing or lost evidence means re-running
   the step that produces it, never recreating it from memory or summaries.
 
@@ -196,7 +211,15 @@ Owner decision of 2026-12-01 (v1.17.0; design
 `docs/design/v1.17.0/acceptance-model.md`): Rocky Linux is the EL
 representative, the acceptance scope follows the change impact, eligible local
 environments come first and GCE is used only where a local environment cannot
-verify the property. Testing all eight targets with every check is no longer
+verify the property. **Owner ruling of 2026-12-25 (from v1.23.0):** the
+standard targets of Tier F are Rocky Linux 9, Rocky Linux 10, Ubuntu 24.04 LTS
+and Ubuntu 26.04 LTS. AlmaLinux 9/10 and RHEL 9/10 stay fully supported; they
+are added when a change, a defect or a compatibility concern is specific to
+them, and otherwise recorded as NOT-RUN under this ruling (never PASS, never
+NOT APPLICABLE). No check, safety rule or pass criterion changed, and the
+eight-OS templates, kit and evidence stay.
+
+Testing all eight targets with every check is no longer
 a mechanical publication condition for every release; it stays the tier for
 the triggers below, and the GCE 8-OS method (kit 14) stays available as one
 driver for it.
@@ -205,8 +228,8 @@ driver for it.
 
 | Tier (`acceptance_scope`) | Required targets and levels | When |
 |---|---|---|
-| **Tier F** (`full`) — full 8-OS acceptance | all eight labels, every check (`PASS`) | a full 8-OS trigger (below), or requested |
-| **Tier R** (`representative`) — impact-assessed representative acceptance | all eight labels: `rocky9`, `rocky10`, `ubuntu2404`, `ubuntu2604` **full** (every check, `PASS`); `alma9`, `alma10` at the compatibility profile `compat-alma`, `rhel9`, `rhel10` at `compat-rhel` (`PASS_PROFILE`) | the default for minor and major releases when no full 8-OS trigger applies |
+| **Tier F** (`full`) — full acceptance | `rocky9`, `rocky10`, `ubuntu2404`, `ubuntu2604` plus the added targets, every check (`PASS`); all eight when an OS question is open (below) | the default for minor and major releases (from v1.23.0) |
+| **Tier R** (`representative`) — impact-assessed representative acceptance | all eight labels: `rocky9`, `rocky10`, `ubuntu2404`, `ubuntu2604` **full** (every check, `PASS`); `alma9`, `alma10` at the compatibility profile `compat-alma`, `rhel9`, `rhel10` at `compat-rhel` (`PASS_PROFILE`) | requested, when AlmaLinux and RHEL need a look but not every check, and no full 8-OS trigger applies |
 | **Tier P** (`patch`) | `ubuntu2404`, `rocky9`, the first available of `ubuntu2604`, `rocky10`, `rhel10`, `alma10`, plus the T-3 targets, every check | a patch release with no T-1 trigger, requested |
 
 The levels are fixed in `release/check_acceptance_manifest.py`
@@ -214,8 +237,8 @@ The levels are fixed in `release/check_acceptance_manifest.py`
 environment input. A compat label may carry a full run (more, never less); a
 full label never runs a profile. The compatibility profiles are
 `release/acceptance-harness/compat-profiles.json` (versioned; its SHA-256 at
-`RC_COMMIT` is pinned in the manifest as `compat_profile`): in version 5
-(v1.22.0) `compat-alma` runs 90 of the 154 checks and `compat-rhel` 93
+`RC_COMMIT` is pinned in the manifest as `compat_profile`): in version 6
+(v1.23.0) `compat-alma` runs 94 of the 158 checks and `compat-rhel` 97
 (AlmaLinux's plus the TuneD block) — integrity and platform, the DNF package path, discover and
 NetworkManager, DNF repository and module, crypto policy, sysctl, hostname,
 timezone, locale, kernel module, PGDG, the firewalld 0.3.0 sequence with
@@ -285,7 +308,18 @@ reference release), the T-3 targets, the recorded impact selection, the full
   - the last full 8-OS (Tier F) `GO` manifest is given and fewer than three
     minor or major releases, this one included, were published after it
     (tags `vX.Y.0`): **at least every third minor release is Tier F**.
-- **Tier F** otherwise, and whenever F is requested.
+- **Tier F** otherwise, and whenever F is requested. Its targets (from
+  v1.23.0) are the four standard ones plus `additional_targets`
+  (`{"labels": [...], "evidence": "..."}` in the answers file). The tool
+  requires all eight instead (nothing is assumed) when
+  - `triggers.os_or_image_change` or
+    `full8_triggers.representative_compat_difference` is not `no` with
+    evidence and no AlmaLinux or RHEL target was added for it,
+  - `full8_triggers.audit_requests_full` is not `no` with evidence, or
+  - Tier R was requested and a full 8-OS trigger refused it.
+  The record lists the supported targets that are left out
+  (`not_required_targets`); the approval set is refused when the manifest does
+  not require every approved target.
 
 The tool never lowers a tier. The independent review checks the record and
 the Owner approves the tier; the approved tier and target set are written
@@ -294,14 +328,17 @@ into the acceptance run contract (`SINTER_ACCEPTANCE_SCOPE` = `full`,
 `ACCEPTANCE_SCOPE` and `P5_TARGETS`, both part of the approval string) and
 into the manifest (`sinter-acceptance-manifest/2`: `acceptance_scope`,
 `required_targets`, `abi`; Tier R also `target_levels` and `compat_profile`;
-Tier P `full_reference`).
+Tier P `full_reference`; Tier F with a target left out
+`not_required_targets`).
 
 Impact selection decides the tier, the native x86_64 needs (§8 of the
 design) and the extra verification outside the harness (protocol, Skills,
 emulator suites). It never removes a check from a required target of Tier R
 or Tier F: every required target runs its whole level on the frozen artifact.
 
-Tier P notes name the reference release and its manifest SHA-256 and list
+Tier F notes list every supported target that did not run as NOT RUN and say
+that its support is unchanged. Tier P notes name the reference release and
+its manifest SHA-256 and list
 every other supported target as NOT RUN. The supported targets stay the
 eight in every tier.
 
@@ -431,12 +468,12 @@ Owner decision naming every such target:
   sha256>` and exits **3**, never 0 (`OK … (verdict GO_WITH_OWNER_EXCEPTIONS;
   NOT-RUN under the Owner decision: …)`);
 - the release notes name the NOT-RUN targets under "Known limitations" and
-  the Owner's step-13 approval names the decision's SHA-256.
+  the Owner's step-13c approval names the decision's SHA-256.
 
 Only Tier F and Tier R take Owner exceptions (Tier P lists its NOT RUN targets
 by design). A `GO_WITH_OWNER_EXCEPTIONS` manifest is never a Tier P reference.
 A Tier R or exception release is approved through an approval set
-`sinter-approval-set/4` (step 13): the decision is a member of the set, the
+`sinter-approval-set/4` (step 13c): the decision is a member of the set, the
 verifier reports `PENDING_OWNER_APPROVAL_WITH_EXCEPTIONS` (never
 `PENDING_OWNER_APPROVAL` or GO), and steps 14–17b accept the approved digest
 only together with `--approved-owner-exceptions-sha256 <decision sha256>`.
@@ -897,9 +934,9 @@ never does.
 ## Steps 7–9 — Target acceptance of the frozen artifact
 
 Only after step 6. Run once per required target of the approved tier, at
-its level (Tier F: the eight labels `ubuntu2404`, `ubuntu2604`, `rocky9`,
-`rocky10`, `rhel9`, `rhel10`, `alma9`, `alma10`, every check; Tier R: the same
-eight, Rocky Linux and Ubuntu every check, AlmaLinux and RHEL with
+its level (Tier F: `ubuntu2404`, `ubuntu2604`, `rocky9`, `rocky10` and the
+added targets, every check; Tier R: all eight labels, Rocky Linux and Ubuntu
+every check, AlmaLinux and RHEL with
 `SINTER_PROFILE=compat-alma` / `compat-rhel`; Tier P: the step-2 target set),
 in an eligible environment of §Acceptance tier (real OS, x86_64 — native or
 full-system emulation, recorded — real SSH, real systemd), against the
@@ -1030,7 +1067,7 @@ allow-list): `docs-site/**`, `README.md`, `README.ja.md`,
 
 Check `D` locally only: the documentation `check`, `webmcp:check`,
 `tutorial:check` and `build`, and the CI checks that need no Release
-(examples, public tree). From v1.18.0 also, before step 13:
+(examples, public tree). From v1.18.0 also, before step 13a:
 `python3 release/check_versions.py --stage docs --version ${VERSION} --rc ${RC_COMMIT}`
 (exit 0; it also checks that `RC_COMMIT` is the only parent of `D` and the
 built-in Skill wording), the D-impacted product tests of step 2c on the real `D` (the
@@ -1050,7 +1087,7 @@ exists: it announces the new version, and its dev-container change starts
 publication. Never use the documentation workflow's manual dispatch on a
 branch (its deploy job would publish that branch).
 
-## Publication privacy scan (before any push of a branch to be published, and before step 14)
+## Publication privacy scan (before any push of a branch to be published, and before the draft of step 13b)
 
 From v1.22.0. A file that is clean today can still publish an internal name
 through an older commit: `git push` sends every commit of the branch, not
@@ -1108,7 +1145,7 @@ history by itself. The options and their effect:
 For v1.22.0 the Owner chose the first option (2026-12-23): the development branch stays private and a clean
 history is made for publication. Procedure: `docs/design/v1.22.0/publication-history-plan.md`.
 
-## Step 13 — Staging and human review
+## Step 13a — Staging and the go-ahead for the draft
 
 Only after the step-12 checker PASS. Assemble outside the repository, under
 `<STAGING_ROOT>`: a directory outside the repository with enough free space for
@@ -1118,6 +1155,7 @@ the artifacts and evidence, not in the home directory.
 <STAGING_ROOT>/Sinter-v${VERSION}-release-staging/
   sinter-v${VERSION}-linux-*.tar.gz  # → release assets
   SHA256SUMS                      # → release asset
+  sinter-v${VERSION}-linux-x86_64.cdx.json      # → release asset (SBOM)
   RELEASE_NOTES.md                # → GitHub Release body source
   RELEASE_MANIFEST.md             # internal review evidence
   evidence/                       # provenance logs, file-hash lists, build envs
@@ -1126,8 +1164,9 @@ the artifacts and evidence, not in the home directory.
   sinter-v${VERSION}-acceptance-SHA256SUMS      # → release asset
 ```
 
-GitHub Release assets are the tarballs, `SHA256SUMS`, and the three
-acceptance assets (manifest, evidence bundle, acceptance checksums; see
+GitHub Release assets are the tarballs, `SHA256SUMS`, the SBOM
+(`sinter-v${VERSION}-linux-x86_64.cdx.json`) and the three acceptance assets
+(manifest, evidence bundle, acceptance checksums; see
 `release/ACCEPTANCE_EVIDENCE.md`). `SHA256SUMS` lists the tarballs only, so
 the installer and the documented checksum command are unaffected.
 `RELEASE_MANIFEST.md` and the build `evidence/` directory remain internal
@@ -1154,6 +1193,70 @@ verification result, staging timestamp, supported-target matrix.
 Must not contradict `CHANGELOG.md`/`README.md`/acceptance evidence. No
 internal finding IDs, no agent internals, no overstated security guarantees.
 
+### Go-ahead for the draft
+
+Build the approval set (§Approval set, step 13c) from the staged files; its
+verifier ends with exit 3, pending. End the publication privacy scan above. Then
+ask the Owner for the go-ahead for the draft: a draft is visible only to
+accounts with write access, but creating it sends the artifacts to GitHub.
+The go-ahead names the tag, the staged files and their checksums. **It is not
+the publication approval** and allows neither the tag nor the publication.
+
+## Step 13b — Draft Release (from v1.23.0)
+
+With immutable releases enabled in the repository, a published Release and its
+tag can never be changed: no asset can be added, replaced or removed, and the
+tag name cannot be used again even if the Release is deleted. Everything is
+therefore attached to a **draft** and checked before the publication.
+
+The order, from the freeze to the check:
+
+1. the candidate and the artifacts are frozen (steps 6–12b);
+2. the Owner's go-ahead for the draft (13a);
+3. the draft is created (13b);
+4. all assets are attached (13b);
+5. SHA-256, manifest, notes and the intended tag are compared (13b);
+6. independent audit (13c);
+7. the Owner's final publication approval (13c);
+8. everything is compared once more (14–16, items 1–3 and 8);
+9. tag, then the draft is published (14–16);
+10. read-only checks (17a).
+
+```sh
+S=<STAGING_ROOT>/Sinter-v${VERSION}-release-staging
+git ls-remote --tags <remote> refs/tags/${TAG}   # expect empty: the draft makes no tag
+(cd $S && gh release create ${TAG} --draft --title "Sinter ${TAG}" --notes-file RELEASE_NOTES.md \
+  sinter-v${VERSION}-linux-x86_64.tar.gz sinter-v${VERSION}-linux-x86_64.cdx.json SHA256SUMS \
+  sinter-v${VERSION}-acceptance-manifest.json sinter-v${VERSION}-acceptance-evidence.tar.gz \
+  sinter-v${VERSION}-acceptance-SHA256SUMS)
+
+# compare what GitHub holds with the staged bytes: exit 0 and the last line DRAFT-CHECK OK
+release/check_draft.sh $S ${VERSION} ${RC_COMMIT} absent <remote>
+```
+
+`release/check_draft.sh` checks every item of this list and stops at the first
+failed command; any other result than exit 0 with `DRAFT-CHECK OK` is a STOP, and
+no later step starts:
+
+- [ ] `isDraft` is true and the tag does not exist on the remote
+- [ ] exactly the six intended assets, none missing and none extra, each
+      byte-identical to the staged file
+- [ ] in the downloaded copy, both checksum files verify and the manifest names
+      `RC_COMMIT`, the version and the artifact SHA-256 of the freeze
+- [ ] the draft's tag name is `${TAG}`; the tag object is checked when it is made
+      (step 14: it must point at `RC_COMMIT`)
+- [ ] the body equals `RELEASE_NOTES.md`
+
+A mistake here is repaired in the draft. A changed staged file voids the
+approval set: back to step 13a. **Never publish the draft before its tag is on
+the remote**: GitHub would then create a tag by itself, on the default branch.
+
+## Step 13c — Independent audit and publication approval
+
+Only after the draft of step 13b was compared with the staged files. First the
+independent audit of the staged files, the draft comparison and `D`; then the
+Owner's final approval. The go-ahead of step 13a does not replace it.
+
 ### Human review gate
 
 Publishing requires explicit human review of, in order:
@@ -1169,11 +1272,13 @@ Publishing requires explicit human review of, in order:
    Owner exceptions decision and its NOT-RUN targets; for a `/4` approval
    set the verifier prints them as `ACCEPTANCE`, `TARGET`, `NOT-RUN` and
    `OWNER_EXCEPTIONS_SHA256` lines)
+6. the comparison record of the draft (step 13b) and the independent audit
+   result
 
 The publication privacy scan above must have ended with no hit (or with an
 Owner decision recorded for each hit) for the history and every staged file.
 
-No publish until the human confirms all five. The approval covers exactly
+No publish until the human confirms all six. The approval covers exactly
 the staged bytes; any change to a staged file voids it.
 
 ### Approval set (v1.5.0 onward; layout `sinter-approval-set/2` from v1.5.1, `/3` from v1.15.0, `/4` from v1.17.0)
@@ -1290,7 +1395,8 @@ replace this record.
 
 ## Steps 14–16 — Publish (tag, GitHub Release, assets)
 
-Only after step-13 human authorization. All steps use read-back verification.
+Only after the Owner's final approval of step 13c. All
+steps use read-back verification.
 These steps push the tag and create the Release only; `main` does not move
 until step 17b.
 
@@ -1323,8 +1429,10 @@ python3 <repo>/release/check_acceptance_manifest.py \
 
 # 3. Recheck remote — TAG must not exist; no unexpected divergence
 git fetch <remote>
-git ls-remote --tags <remote> | grep ${TAG}   # expect empty
+git ls-remote --tags <remote> refs/tags/${TAG}   # expect empty
 git status -sb
+release/check_draft.sh <STAGING_ROOT>/Sinter-v${VERSION}-release-staging ${VERSION} ${RC_COMMIT} absent <remote>
+                                         # exit 0; anything else: STOP, no tag
 
 # 4. (moved to step 17b: main is not pushed here)
 
@@ -1334,17 +1442,14 @@ git rev-parse ${TAG}^{commit}            # MUST equal RC_COMMIT
 git push <remote> refs/tags/${TAG}
 git ls-remote --tags <remote> | grep ${TAG}   # read back: points at RC_COMMIT (peeled ^{})
 
-# 8–10. Steps 15–16: GitHub Release with reviewed notes and the reviewed assets only
-gh release create ${TAG} \
-  --title "Sinter ${TAG}" \
-  --notes-file RELEASE_NOTES.md \
-  sinter-v${VERSION}-linux-*.tar.gz SHA256SUMS \
-  sinter-v${VERSION}-acceptance-manifest.json \
-  sinter-v${VERSION}-acceptance-evidence.tar.gz \
-  sinter-v${VERSION}-acceptance-SHA256SUMS
+# 8–10. Steps 15–16: compare the draft once more (a draft can still be changed) and publish it
+#       only if that passes. This cannot be undone: from here on nothing can be added.
+release/check_draft.sh <STAGING_ROOT>/Sinter-v${VERSION}-release-staging ${VERSION} ${RC_COMMIT} present <remote> \
+  && gh release edit ${TAG} --draft=false --verify-tag
 
 # 11. Read back
 gh release view ${TAG}                   # tag, title, asset names/sizes
+gh api repos/<owner>/<repo>/releases/tags/${TAG} --jq '{draft,immutable}'   # false, true
 ```
 
 Rules:
@@ -1352,6 +1457,7 @@ Rules:
 - Release tags are **annotated** and must point at the exact `RC_COMMIT`.
   Verify before and after pushing.
 - If the tag already exists remotely → STOP. Never force-update a release tag.
+  The tag ruleset (`v*`: no update, no deletion) refuses it; creating a new tag stays possible.
 - Never `--force` / `--force-with-lease` anywhere in this workflow.
 - A v0.2.0-style docs commit after the RC does **not** move the tag target —
   the tag always names the commit the staged artifacts were built from.
@@ -1435,7 +1541,9 @@ or local osv-scanner), Start environment, the documentation deploy on
 | Failure | State | Recovery |
 |---|---|---|
 | Tag push fails | Nothing public | Read back `ls-remote`; fix and push the tag; never retag a different commit |
-| Release creation or asset upload fails | Tag public | §Partial publish failure: resume the unfinished steps; never delete or move the tag |
+| Draft creation or asset upload fails (step 13b), or the audit or the approval of step 13c is refused | Nothing public | Repair the draft and compare every asset again; a changed staged file → step 13a |
+| Publishing the draft fails | Tag public | §Partial publish failure: resume the unfinished steps; never delete or move the tag |
+| A wrong or missing asset is found after publishing | Release public and immutable | It cannot be replaced. Say so in the notes and publish a new patch version |
 | 17a mismatch | Release public, `main` unchanged | Incident; do not push `D`; no force-fix |
 | 17b verification of `D` fails | Release public, `main` unchanged | Fix forward with a new `D'` (parent `RC_COMMIT`), a new approval set and re-review of `D'`; the docs keep showing the previous version meanwhile |
 | `main` is not an ancestor of `RC_COMMIT` (moved meanwhile) | Release public | No force. Merge `RC_COMMIT` into the new `main` with `--no-ff` and put `D'` on that merge. A new approval set records it as `docs_base` (`make_approval_set.py --docs-base`; the verifier requires a merge with two parents, one of them `RC_COMMIT`, and `D'`'s only parent to be `docs_base`), and the Owner approves it before `D'` is pushed. The merge must be the clean merge of its parents (checked with `git merge-tree --write-tree`, git 2.38 or later); a merge that needs a hand-resolved conflict is refused by the tools and needs a separate Owner decision |
@@ -1446,7 +1554,7 @@ page shows the new one as Latest; nothing announces an unpublished version.
 
 ## Partial publish failure
 
-Steps 14–17 can partially succeed (e.g. tag pushed but release creation
+Steps 14–17 can partially succeed (e.g. tag pushed but publishing the draft
 fails, or the Release exists and `D` is not yet on `main`).
 
 - **Do not blindly retry the whole workflow.**
@@ -1482,6 +1590,10 @@ Do not begin publishing when any of these hold:
   `risk-approved-apply`, `fw03-no-residue` not PASS on a target: from v1.15.0
   the matrix runs `sinter approve` and firewalld 0.3.0 on every target, and
   the Owner does not accept a release without them (decision of 2026-11-20)
+- the draft of step 13b missing, or an asset or the notes in it different from
+  the staged files
+- only the go-ahead for the draft (13a) given: no final approval (13c), or the
+  independent audit not ended
 - `D` changed after the approval, or `D` pushed to a public branch before
   the Release exists
 - approval set verification not exit 0 with the approved digest

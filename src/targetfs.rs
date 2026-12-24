@@ -823,6 +823,8 @@ pub struct TargetFs {
     /// that passes every other condition is accepted for read-only
     /// observation without following anything.
     audit_writable: bool,
+    /// Audit only: every object [`Self::observed_stat`] saw, by path.
+    pub(crate) audit_stats: BTreeMap<String, Stat>,
     /// What the resource being handled may do in a listed directory others
     /// can write to. Reset by the dispatcher for every resource.
     writable_use: WritableUse,
@@ -1034,6 +1036,16 @@ fn base_env() -> BTreeMap<String, String> {
     env
 }
 
+/// What became of a staged backup copy ([`crate::fsdedup`]). The text is the
+/// suffix of a dated name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Settled {
+    New,
+    Unchanged,
+    Updated(String),
+    Older(String),
+}
+
 impl TargetFs {
     #[allow(clippy::too_many_arguments)]
     pub fn new_for(
@@ -1068,6 +1080,7 @@ impl TargetFs {
             nss_mismatches: Vec::new(),
             writable_allow: AllowState::Neither,
             audit_writable: false,
+            audit_stats: BTreeMap::new(),
             writable_use: WritableUse::Refuse(DEFAULT_WRITABLE_OPERATION),
             writable_parent: None,
             writable_used: None,
@@ -1791,6 +1804,14 @@ impl TargetFs {
     /// entry which appeared between the gate and a second `lstat` (FS2-A1).
     /// Elsewhere it is the `lstat` as the identity the walk settled.
     pub fn observed_stat(&mut self, path: &str) -> Result<Observed<Stat>> {
+        let r = self.observed_stat_once(path);
+        if let (true, Ok(Observed::Value(st))) = (self.audit_writable, &r) {
+            self.audit_stats.insert(path.to_string(), st.clone());
+        }
+        r
+    }
+
+    fn observed_stat_once(&mut self, path: &str) -> Result<Observed<Stat>> {
         match self.gate(path)? {
             GateOutcome::Open(identity, _, shared, writable) => {
                 self.take_writable_outcome(writable);
@@ -2367,6 +2388,46 @@ impl TargetFs {
         }
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
         self.run_argv(program, &args)
+    }
+
+    /// One observation of an audit check (v1.23.0, [`crate::checks`]). Only
+    /// these programs, with arguments the caller fixes or that passed the
+    /// check's own rules; `timeout` runs only the three that wait for another
+    /// host. No mutation permit is taken. Times are printed in UTC.
+    pub(crate) fn check_observe(&mut self, program: &str, args: &[&str]) -> Result<Output> {
+        let ok = match program {
+            "/usr/bin/ss" | "/usr/sbin/ss" => {
+                matches!(args, ["-H", "-l", "-n", "-p", "-t" | "-u"])
+            }
+            "/usr/sbin/ip" => args == ["-j", "addr", "show"],
+            "/usr/bin/cat" => {
+                matches!(args, ["--", p] if p.starts_with("/proc/") && p.ends_with("/cgroup"))
+            }
+            "/usr/bin/readlink" => matches!(args, ["-e", "--", _]),
+            "/usr/bin/find" => args.first() == Some(&"/proc") && args.contains(&"-printf"),
+            "/usr/bin/systemctl" => {
+                matches!(args, ["show", p, "--", _] if p.starts_with("--property="))
+            }
+            "/usr/bin/timeout" => match args {
+                ["-k", "2", _, "/usr/bin/getent", "ahosts", _] => true,
+                ["-k", "2", _, "/usr/bin/bash", "-c", s, "sinter", _, _] => {
+                    *s == crate::checks::TCP_SCRIPT
+                }
+                ["-k", "2", _, "/usr/bin/curl", "-q", ..] => true,
+                _ => false,
+            },
+            _ => false,
+        };
+        if !ok {
+            return Err(SinterError::apply(format!(
+                "internal error: {program} is not a check observation in this form"
+            )));
+        }
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let mut req = self.argv_request(program, &args, false);
+        req.env.insert("TZ".to_string(), "UTC".to_string());
+        req.timeout_secs = req.timeout_secs.min(90);
+        self.ex.run(&req)
     }
 
     /// A read-only NetworkManager observation (`nm_connection`, DESIGN
@@ -3547,6 +3608,112 @@ impl TargetFs {
                 reason
             ))),
         }
+    }
+
+    /// One operation of the fixed script [`crate::fsdedup`]; its answer line
+    /// without `OK`.
+    fn dedup(&mut self, op: &str, dir: &str, rest: &[&str]) -> Result<String> {
+        if self.identity.is_some() {
+            return Err(SinterError::apply(
+                "internal error: the backup store would be used as a tree's account",
+            ));
+        }
+        let mut req = ExecRequest::new(crate::fsdedup::PROGRAM);
+        req.args = crate::fsdedup::argv(op, dir, rest);
+        req.env = base_env();
+        req.env.insert("HOME".to_string(), self.home_env());
+        req.timeout_secs = BACKUP_COPY_TIMEOUT_SECS;
+        let out = self.ex.run(&req)?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        match out.completion {
+            Completion::Exited(0) => text
+                .lines()
+                .next()
+                .and_then(|l| l.strip_prefix("OK"))
+                .map(|l| l.trim().to_string())
+                .ok_or_else(|| SinterError::apply("the backup store gave no answer")),
+            Completion::Exited(c) => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let reason = stderr.lines().find_map(|l| l.strip_prefix("REJECT: "));
+                Err(SinterError::apply(match reason {
+                    Some(r) => format!("backup store: {}", crate::diff::sanitize_line(r)),
+                    None => format!("the backup store operation failed (exit {c})"),
+                }))
+            }
+            Completion::Signaled(s) => Err(SinterError::apply(format!(
+                "the backup store operation was terminated by signal {s}"
+            ))),
+            Completion::Indeterminate { reason, .. } => Err(SinterError::apply(format!(
+                "the backup store operation did not complete ({reason})"
+            ))),
+        }
+    }
+
+    /// Whether `dir` is the backup directory of `host` on this machine and
+    /// every path of `rels` can be kept there. Read-only.
+    pub(crate) fn dedup_check(&mut self, dir: &str, host: &str, rels: &[&str]) -> Result<()> {
+        let mut rest = vec![host];
+        rest.extend(rels);
+        self.dedup("check", dir, &rest).map(|_| ())
+    }
+
+    /// [`TargetFs::dedup_check`], and the marker of a directory that is new.
+    pub(crate) fn dedup_open(
+        &mut self,
+        _permit: &MutationPermit,
+        dir: &str,
+        host: &str,
+        rels: &[&str],
+    ) -> Result<()> {
+        let mut rest = vec![host];
+        rest.extend(rels);
+        self.identity_memo.clear();
+        self.dedup("open", dir, &rest).map(|_| ())
+    }
+
+    /// Publish the staged copy of `rel` unless it is the same as the last
+    /// backup; `false` when the two could not be compared in full.
+    pub(crate) fn dedup_settle(
+        &mut self,
+        _permit: &MutationPermit,
+        dir: &str,
+        stage: &str,
+        rel: &str,
+    ) -> Result<(Settled, bool)> {
+        self.identity_memo.clear();
+        let answer = self.dedup("settle", dir, &[stage, rel])?;
+        let mut w = answer.split_whitespace();
+        let (what, suffix, note) = (w.next(), w.next(), w.next());
+        // The suffix becomes part of a path in the report: only its own form.
+        let suffix = suffix.filter(|s| {
+            s.len() >= 16
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || b == b'-' || b == b'Z')
+        });
+        let settled = match (what, suffix) {
+            (Some("NEW"), _) => Settled::New,
+            (Some("UNCHANGED"), _) => Settled::Unchanged,
+            (Some("UPDATED"), Some(s)) => Settled::Updated(s.to_string()),
+            (Some("OLDER"), Some(s)) => Settled::Older(s.to_string()),
+            _ => {
+                return Err(SinterError::apply(
+                    "the backup store gave an unknown answer",
+                ))
+            }
+        };
+        Ok((settled, note.is_none()))
+    }
+
+    /// Remove the working directory of this run from a host's directory.
+    pub(crate) fn dedup_drop(
+        &mut self,
+        _permit: &MutationPermit,
+        dir: &str,
+        stage: &str,
+    ) -> Result<()> {
+        self.leave_tree();
+        self.identity_memo.clear();
+        self.dedup("drop", dir, &[stage]).map(|_| ())
     }
 
     /// Forget the tree identity the last parent walk settled. The operations that

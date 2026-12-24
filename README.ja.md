@@ -115,11 +115,17 @@ sudoを使わず `$HOME/.local/bin` に配置します。必要なら自分でPA
 1 つのリリースに固有の制限と、そのリリースで実施しなかった試験は、
 [リリースノート](https://github.com/hagix9/sinter/releases)にあります。
 
+- **1 台のホストへの apply は 1 つずつ:** `sinter apply` は対象ホストをロックしません。管理端末、
+  CI のジョブ、オーケストレーター、`sinter runner` のどこから始める場合も、1 台のホストへの
+  apply は順番に実行してください。接続が切れたときや終了コード 6 のときは、自動で再実行しないで
+  ください。[1 台のホストへの apply は 1 つずつ](https://sinter.fulltrust.co.jp/ja/reference/cli/#1-台のホストへの-apply-は-1-つずつ)を
+  参照してください。
 - **プラットフォーム:** リリース成果物は Linux x86_64 だけです。aarch64 のバイナリはリリースして
   いません。
 - **暗号化収集**（`discover --secrets`）と `password_locked` / `password_aging` の期限フェンスは、
-  x86_64 では Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04 で使えます。未測定の
-  **RHEL 9 / 10 では拒否します**。Ubuntu 26.04 では `--sudo` を使う収集を拒否します。
+  x86_64 では Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04 で使えます。期限フェンスと、
+  パスワードハッシュを伴わないロック・有効期限の設定は、RHEL 9 / 10 でも使えます（v1.22.0 から。
+  RHEL 9.9 と 10.3 で実測）。暗号化収集は、未測定の **RHEL では拒否します**。Ubuntu 26.04 では `--sudo` を使う収集を拒否します。
 - **Red Hat 系のパッケージの照会:** `package-config` と `discover` のパッケージ一覧は、どの
   プラットフォームでも拒否します。
 - **nginx plugin:** 0.1.1 を x86_64 で実測したのは Rocky Linux 10 だけで、ほかの x86_64 の OS では
@@ -160,7 +166,9 @@ sinter audit --host host.example recipe.yaml
   レシピと一致しているかを報告します。リソースごとに `PASS`/`DRIFT`/
   `NOT_AUDITABLE`/`NOT_APPLICABLE`/`ERROR` を報告し — `command`
   リソースは常に `NOT_AUDITABLE` で実行されません — drift 時は
-  終了コード 7、観測エラー時は 6 で終了します。
+  終了コード 7、観測エラー時は 6 で終了します。v1.23.0 から、レシピの `checks:` で稼働状態（待ち受けポート、
+  プロセス、マウント、インターフェース、DNS、TCP、HTTP）を宣言でき、`audit` だけが確認します。`--detail`（`-d`）と
+  `--full-detail`（`-dd`）は、同じ結果を、観測した内容とともに表示します。`--format junit` は、CI 向けに JUnit XML で出力します。
 
 `--host`を省略した場合はローカルホストが対象になります。
 SSHおよびpasswordless `sudo -n`は`--host … --sudo`で利用できます。
@@ -224,6 +232,9 @@ sinter apply nginx.yaml --inventory hosts.yaml
   しません。
 - `--limit web01`（`web01,web02`、`group:web`、`'web-*'` も可）は、選択されたホストの
   うち名指ししたものだけで実行し、残りのホストには接続しません。
+- v1.23.0 から：`plan`、`apply`、`audit` の最後に、ホスト別の集計と変更した対象の一覧を表示します。`sinter approve` は 16 桁の
+  代わりに 4 文字のコードや `y` でも承認できます（本人の設定。危険な要求では必ずコードが必要）。`backup.timestamp: false` は、
+  ホストごとに同じ状態を 1 つだけ残し、最新のコピーを元の名前で保存します。
 - v1.10.0 から：カレントディレクトリの `sinter.yaml` または `--config` のプロジェクトファイルで、
   `recipe_paths`、`inventory`、`vars_files`、`backup.directory`、`default_target` を設定できます。レシピがどこにあっても
   `sinter apply moge.yaml web01` で実行できます。`--vars-file` は繰り返し指定でき、レシピの `backup.directory` でターゲット上の保存先を指定できます。
@@ -323,8 +334,8 @@ sinter apply nginx.yaml --inventory hosts.yaml
 | 4 | planを安全に完了できなかった |
 | 5 | apply failed |
 | 6 | apply became indeterminate。auditでは1件以上のERRORが記録された（ERRORはDRIFTより優先） |
-| 7 | auditがDRIFTを検出（ERRORなし） |
-| 8 | strict auditでNOT_AUDITABLEあり（DRIFT・ERRORなし） |
+| 7 | auditがDRIFT、またはUNHEALTHYのcheckを検出（ERRORなし） |
+| 8 | strict auditでNOT_AUDITABLEまたはNOT_CONFIRMEDあり（DRIFT・ERRORなし） |
 
 ## Recipeモデル
 

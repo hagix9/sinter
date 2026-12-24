@@ -140,6 +140,14 @@ fn assert_observation_only(report: &AuditReport) {
                     "--",
                     _
                 ] | ["show", "--property=UnitPath"]
+                    // v1.23.0 (DESIGN §72.4): when a service that a managed
+                    // file notifies last started or reloaded.
+                    | [
+                        "show",
+                        "--property=ActiveState,ActiveEnterTimestamp,StateChangeTimestamp",
+                        "--",
+                        _
+                    ]
             ),
             _ => false,
         };
@@ -2387,6 +2395,7 @@ fn audit_template_genuine_parse_error_is_error() {
 
 fn record(program: &str, args: &[&str]) -> AuditReport {
     AuditReport {
+        checks: Vec::new(),
         target_notices: Vec::new(),
         resources: Vec::new(),
         summary: sinter::audit::AuditSummary::default(),

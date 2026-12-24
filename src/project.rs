@@ -44,9 +44,10 @@ pub const DEFAULT_KEYS: &[&str] = &[
 /// `defaults` keys, with what to do instead.
 const REFUSED_DEFAULTS: &[(&str, &str)] = &[
     ("sudo", "privilege is given on each command line (--sudo), never by a file"),
-    ("yes", "a confirmation is never given by a file"),
-    ("approval", "an approval is never given by a file"),
-    ("approvals", "an approval is never given by a file"),
+    ("yes", "a confirmation is never given by a project file"),
+    ("approval", "an approval, or how it is asked for, is never given by a project file; the approval mode is your own setting (~/.config/sinter/config.toml)"),
+    ("approvals", "an approval is never given by a project file"),
+    ("approval_mode", "the approval mode is your own setting (~/.config/sinter/config.toml), never a project file's"),
     ("approval_request", "give --approval-request on the command line"),
     ("identity", "identity files are named in the inventory or with --identity"),
     ("identity_files", "identity files are named in the inventory or with --identity"),
@@ -447,6 +448,8 @@ pub struct ProjectFile {
     /// together with `vars_files` (DESIGN §40.5).
     pub recipe_vars: Option<std::collections::BTreeMap<String, Vec<PathBuf>>>,
     pub backup_directory: Option<String>,
+    /// `backup.timestamp`: the layout of recipes that do not say (DESIGN §40.12).
+    pub backup_timestamp: Option<bool>,
     pub default_target: Option<String>,
     pub allow_implicit_apply: bool,
     pub strict_vars: bool,
@@ -707,6 +710,15 @@ pub(crate) fn parse_project(
         map.get(field)
             .map_or(Ok(Vec::new()), |v| path_list(path, base, field, v))
     };
+    let backup_timestamp = match map
+        .get("backup")
+        .and_then(Value::as_map)
+        .and_then(|b| b.get("timestamp"))
+    {
+        None => None,
+        Some(Value::Bool(t)) => Some(*t),
+        Some(_) => return Err(bad(path, "backup.timestamp must be true or false")),
+    };
     let backup_directory = match map.get("backup") {
         None => None,
         Some(v) => {
@@ -714,11 +726,12 @@ pub(crate) fn parse_project(
                 .as_map()
                 .ok_or_else(|| bad(path, "backup must be a map"))?;
             for k in b.keys() {
-                if k != "directory" {
-                    return Err(bad(path, "backup: the only field is directory"));
+                if k != "directory" && k != "timestamp" {
+                    return Err(bad(path, "backup: the fields are directory and timestamp"));
                 }
             }
             match b.get("directory") {
+                None if b.contains_key("timestamp") => None,
                 None => return Err(bad(path, "backup: missing required field directory")),
                 Some(Value::Str(s)) => {
                     crate::backup::validate_store_dir(s).map_err(|e| {
@@ -833,6 +846,7 @@ pub(crate) fn parse_project(
         vars_files: list("vars_files")?,
         recipe_vars,
         backup_directory,
+        backup_timestamp,
         default_target,
         allow_implicit_apply,
         strict_vars,
@@ -1323,7 +1337,16 @@ mod tests {
             ),
             (
                 "version: 1\nbackup: {dir: /x}\n",
-                "the only field is directory",
+                "the fields are directory and timestamp",
+            ),
+            (
+                "version: 1\nbackup: {directory: /x, timestamp: \"no\"}\n",
+                "timestamp must be true or false",
+            ),
+            ("version: 1\napproval: {mode: auto}\n", "unknown field"),
+            (
+                "version: 1\ndefaults: {approval_mode: auto}\n",
+                "your own setting",
             ),
             ("version: 1\nbackup: {directory: rel}\n", "absolute"),
             ("version: 1\nbackup: {directory: /a/../b}\n", "normalized"),
@@ -1398,6 +1421,7 @@ mod tests {
             vars_files: Vec::new(),
             recipe_vars: None,
             backup_directory: None,
+            backup_timestamp: None,
             default_target: None,
             allow_implicit_apply: false,
             strict_vars: false,

@@ -376,6 +376,10 @@ pub struct Engine {
     /// What `resources.<id>.<field>` reads (v1.18.0 W1): the result of each
     /// resource processed so far in this run.
     pub(crate) resource_views: crate::expressions::ResourceViews,
+    /// Audit only: what the resource being audited showed, for `--detail`.
+    /// Taken from observations made anyway; never filled for a sensitive one.
+    pub(crate) audit_seen: Option<String>,
+    pub(crate) audit_want: Option<String>,
     /// The four-way result of each evaluated `when` (v1.18.0 W1, design
     /// §12.3), by resource id.
     pub(crate) conditions: BTreeMap<String, crate::result::ConditionRecord>,
@@ -386,6 +390,10 @@ pub struct Engine {
     /// The backup store of the project file;
     /// `None` is the default store. DESIGN §40.6.
     pub(crate) backup_store: Option<String>,
+    /// The project file's `backup.timestamp`.
+    pub(crate) backup_timestamp: Option<bool>,
+    /// The target's name, for a backup directory per host (DESIGN §40.12).
+    pub(crate) backup_host: Option<String>,
     /// Target-local systemd manager synchronization state.
     pub(crate) manager: crate::manager::ManagerState,
     /// Where `content: { secret: … }` is opened. `None` (the default) means
@@ -883,10 +891,14 @@ impl Engine {
             register_observed: BTreeMap::new(),
             register_result: BTreeMap::new(),
             resource_views: BTreeMap::new(),
+            audit_seen: None,
+            audit_want: None,
             conditions: BTreeMap::new(),
             opts,
             backup_run_id: None,
             backup_store: None,
+            backup_timestamp: None,
+            backup_host: None,
             manager: crate::manager::ManagerState::default(),
             secrets: None,
             progress,
@@ -1092,6 +1104,20 @@ impl Engine {
         self
     }
 
+    /// The project file's `backup.timestamp`; a recipe's own wins.
+    pub fn with_backup_timestamp(mut self, timestamp: Option<bool>) -> Self {
+        self.backup_timestamp = timestamp;
+        self
+    }
+
+    /// The name of this target in the inventory (else its `--host` name),
+    /// which names its backup directory (DESIGN §40.12). Without it: the SSH
+    /// host name, or `localhost`.
+    pub fn with_backup_host(mut self, name: String) -> Self {
+        self.backup_host = Some(name);
+        self
+    }
+
     /// A handle to the target-command statistics of this engine's executor
     /// (count, program, scope, elapsed time and outcome per command; never
     /// argv, environment, input or output). Take it before `run`, which
@@ -1258,6 +1284,13 @@ impl Engine {
         // the traversal needs mutably. Observation only: nothing below reads
         // anything back from it.
         let progress = self.progress.clone();
+        let backup_host = self.backup_host.clone().unwrap_or_else(|| {
+            self.opts
+                .target
+                .ssh
+                .as_ref()
+                .map_or_else(|| "localhost".to_string(), |s| s.host.clone())
+        });
         // Declared backups run before any resource. Plan only lists them;
         // apply copies them and aborts on any backup failure.
         let backup = if self.model.backups.is_empty() {
@@ -1272,14 +1305,17 @@ impl Engine {
             // A failure leaves through `?`; the tracker then ends the stage
             // as `Failed` with the items attempted so far.
             let mut stage = StageTracker::start(&*progress, Stage::Backup, Some(paths.len()));
-            let store = self.backup_store.clone();
-            let stores = self.model.backup_stores.clone();
             let report = crate::backup::perform(
                 &mut self.fs,
                 &paths,
-                &stores,
+                &crate::backup::Settings {
+                    stores: &self.model.backup_stores,
+                    timestamps: &self.model.backup_timestamps,
+                    named_store: self.backup_store.as_deref(),
+                    timestamp: self.backup_timestamp,
+                    host: &backup_host,
+                },
                 &id,
-                store.as_deref(),
                 &mut stage,
             )
             .map_err(crate::target_deps::explain_backup_refusal)?;
@@ -1288,22 +1324,23 @@ impl Engine {
         } else {
             // Plan reports what apply would refuse about a store that was named,
             // and where each path would go; it creates nothing.
-            let named = self.backup_store.clone();
             self.fs.set_stats_scope("backup");
-            crate::backup::check_planned_stores(
-                &mut self.fs,
-                &self.model.backups,
-                &self.model.backup_stores,
-                named.as_deref(),
-            )
-            .map_err(|e| {
-                SinterError::plan(crate::target_deps::explain_backup_refusal(e).message)
-            })?;
+            let settings = crate::backup::Settings {
+                stores: &self.model.backup_stores,
+                timestamps: &self.model.backup_timestamps,
+                named_store: self.backup_store.as_deref(),
+                timestamp: self.backup_timestamp,
+                host: &backup_host,
+            };
+            crate::backup::check_planned_stores(&mut self.fs, &self.model.backups, &settings)
+                .map_err(|e| {
+                    SinterError::plan(crate::target_deps::explain_backup_refusal(e).message)
+                })?;
             let default = crate::backup::store_root(self.fs.sudo(), &self.fs.home_env());
-            Some(crate::backup::planned_in(
+            Some(crate::backup::planned_for(
                 &self.model.backups,
-                &self.model.backup_stores,
-                Some(named.as_deref().unwrap_or(&default)),
+                &settings,
+                &default,
             ))
         };
         let backup = crate::backup::with_skipped(backup, &self.model.backups_skipped);

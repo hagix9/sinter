@@ -184,6 +184,20 @@ backup:
 拒否し、既定の保存先と同じ検査を行います。`plan` が各パスと保存先を表示するので、他の人のレシピを実行する前に確認してください。
 サービスが読むディレクトリを保存先にしないでください。ディレクトリのすべてのエントリを読み込むサービスは、そこにある run ディレクトリで失敗することがあります。
 
+*v1.23.0 から。* `timestamp: true` は、ホスト名の下に実行ごとの日時付きディレクトリを作ります。
+`timestamp: false` は、同じ状態を 1 つだけ残し、最新のコピーを元の名前で保存します。書かない場合は、
+これまでと同じ並べ方です。レシピの値はプロジェクトファイルの値より優先し、include されたファイルは
+自分の値を使います。
+[ホストごとの保存と、同じ状態を 1 つだけ残す保存](/ja/reference/cli/#ホストごとの保存と同じ状態を-1-つだけ残す保存)参照。
+
+```yaml
+backup:
+  directory: /data/backups/sinter
+  timestamp: false
+  paths:
+    - /etc/ssh/sshd_config
+```
+
 パスごとに、どのリソースのためのバックアップかを書くこともできます。
 
 ```yaml
@@ -338,6 +352,56 @@ resources:
   probe の値はまだ承認に結び付けられないためです。MCP の `plan_host` と `audit_host` は、
   target の profile の `probe_paths`（既定は空）の中の probe を `when` の中でだけ受け付け、
   `read` と `digest` を拒否し、probe の値を返しません。`sinter_plan` は probe を拒否します。
+
+## checks（*v1.23.0 から*）
+
+`sinter audit` が、リソースとは別に、稼働中のシステムについて確認する内容です。`plan` と `apply` は宣言を
+読むだけで、何もしません。check は利用者のコマンドを実行せず、何も変更しません。
+
+```yaml
+version: 1
+resources:
+  - { id: nginx, type: service, with: { name: nginx, state: running, enabled: true } }
+checks:
+  web_port:    { type: port, port: 8443, service: nginx }
+  web_process: { type: process, program: /usr/sbin/nginx }
+  data:        { type: mount, path: /data, fstype: xfs, options: [rw] }
+  uplink:      { type: interface, name: eth0, address: 192.0.2.10 }
+  db_name:     { type: dns, name: db.example.com, addresses: [192.0.2.20] }
+  db:          { type: tcp, host: db.example.com, port: 5432, timeout_seconds: 3 }
+  health:      { type: http, url: "https://app.example.com:8443/health", status: 200 }
+```
+
+| 種類 | フィールド | `PASS` になる条件 |
+|---|---|---|
+| `port` | `port`。任意で `protocol`（`tcp` が既定、または `udp`）、`address`、`service` | 待ち受けている。`service` を書いたときは、待ち受けているのがそのユニットのプロセスだけ |
+| `process` | `program`（絶対パス） | そのファイルを実行しているプロセスがある |
+| `mount` | `path`。任意で `fstype`、`options` | マウントされていて、種類と、書いたオプションがすべて、マウントかファイルシステムにある。カーネルがファイルシステムを読み取り専用にした場合、`rw` は一致しない |
+| `interface` | `name`。任意で `address` | 有効で、そのアドレスを持つ |
+| `dns` | `name`。任意で `addresses`、`timeout_seconds` | 対象ホストで名前解決でき、書いたアドレスをすべて含む |
+| `tcp` | `host`、`port`。任意で `timeout_seconds` | 対象ホストから接続できる。データは送らない |
+| `http` | `url`。任意で `status`（200）、`timeout_seconds` | 対象ホストからの GET 1 回で、その状態コードが返る |
+
+- 値はすべて、レシピを読み込む時点で決まるものだけです。変数は使えますが、facts、register、機密の値は
+  使えません。check は 64 件までです。`timeout_seconds` は 1〜60 秒（省略時 10 秒）です。確認を始めて
+  180 秒を過ぎたら、残りの check は始めません。
+- 何も前提にしません。書いたポート、アドレス、URL だけを確認します。
+- `dns`、`tcp`、`http` は、対象ホストから、書いた宛先へ 1 回だけ通信します。`http` はリダイレクトを
+  追わず、プロキシを使わず、証明書を必ず検証します。本文とヘッダーは残さず、URL のクエリは `?...` と
+  表示します。ユーザー名やパスワードを含む URL は拒否します。GET を送るので、GET で何も変わらない URL を
+  指定してください。
+- `service` を書いた `port` と、`process` には、ほかのアカウントのプロセスを見るために `--sudo` か root が
+  必要です。ない場合は `NOT_CONFIRMED` になります。
+- `UNHEALTHY` になるのは、観測に成功して、期待と違うと分かったときだけです。プログラムの失敗や、不完全かも
+  しれない応答は `NOT_CONFIRMED` になります。`dns` は、存在しない名前と、ネームサーバの障害を区別できません。
+  どちらも「対象ホストで名前解決できない」という結果です。対象ホスト自身が使っていない種類（IPv4 か IPv6）の
+  アドレスは応答に含まれないので、`NOT_CONFIRMED` になります。
+- `process` は、対象ホストのコンテナの中で、同じパスのファイルを実行しているプロセスも数えます。
+- 対象ホストで使うプログラムは `ss`、`systemctl`、`find`、`readlink`、`ip`、`cat`、`head`、`getent`、
+  `timeout`、`bash`、`curl` です。ない場合は `NOT_CONFIRMED` になります。Sinter は導入しません。
+- checks を宣言できるのは最上位のレシピだけです。MCP と Tunnel は、checks のあるレシピを拒否します。
+
+結果の意味：[audit の出力を読む](/ja/reference/cli/#audit-の出力を読む)
 
 ## plugins
 
@@ -807,7 +871,7 @@ resources:
   実行されるリソースの `status` は plan では Unknown（`apply_time_value`）です。
   成功するかは apply が実行して初めて分かるからです。plan が unknown のリソース
   （plan で実行しない `command`）や plan が失敗したリソースは、すべてのフィールドが
-  Unknown です。そのような値に依存する条件のリソースは plan で unknown（`?`）になり、
+  Unknown です。そのような値に依存する条件のリソースは plan で unknown（`POSSIBLE`）になり、
   apply が実際の結果で決めます。
 - sensitive なリソースの値は sensitive です。audit にはリソースの結果がないので、
   それを読む `when` のリソースは `not_auditable` になります。
@@ -912,7 +976,7 @@ resources:
   Unknown（`apply_time_value`）です。plan は `changed` の予測と、skip、blocked、満たされた
   guard も知っています。`result.*`、実行されるリソースの `status`、コマンドの出力は
   Unknown（`apply_time_value`、`register_not_run`）です。Unknown の値が必要なリソースは
-  plan で unknown（`?`）になります。テンプレートの本文の描画が Unknown のときも、plan の
+  plan で unknown（`POSSIBLE`）になります。テンプレートの本文の描画が Unknown のときも、plan の
   失敗ではなくリソースの unknown になりました。**audit** が知っているのは `observed.*` だけで、
   ほかのフィールドが必要なリソースは `not_auditable` です。plan と audit が register の
   ためにコマンドを実行することはありません。

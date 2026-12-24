@@ -191,7 +191,7 @@ sudo journalctl -u openstack-nova-compute -n 50 --no-pager
 **Check** (builder):
 
 ```sh title="Builder"
-grep -E '^CHANGED' ~/os-apply2.log
+grep -E '^CHANGED  ' ~/os-apply2.log
 ```
 
 - If the first apply failed, the second applies the remaining changes. Run apply again and check that it reports `0 changed`.

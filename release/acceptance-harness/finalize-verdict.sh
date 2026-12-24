@@ -2,7 +2,7 @@
 # ============================================================================
 # GO gate (release acceptance). Needs SINTER_RC_COMMIT and SINTER_EXP_ART.
 # Records GO only when collect-evidence.py returns GO, which requires:
-#   all 8 labels PASS with re-verified evidence, no non-PASS run anywhere, and
+#   every label of the approved target set PASS with re-verified evidence, no non-PASS run anywhere, and
 #   an Owner-approval file that is HMAC-verified against a key the Owner holds,
 #   binds the RC + frozen artifact + the exact evidence_digest, and is current.
 # Without a valid key/signature the verdict stays PENDING_OWNER_APPROVAL.

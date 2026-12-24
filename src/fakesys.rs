@@ -151,6 +151,9 @@ pub struct FakeNet {
     /// line, or `None` for an absent file. Unset: `/usr/bin/ss` is a regular
     /// root file 0755 and `/usr/sbin/ss` is absent (Ubuntu, measured).
     pub ss_stat: Option<BTreeMap<String, Option<String>>>,
+    /// v1.23.0: scripted answers of audit checks, by `program arg arg ...`:
+    /// (exit code, stdout, stderr). Served before anything else.
+    pub answers: BTreeMap<String, (i32, String, String)>,
 }
 
 impl FakeNet {
@@ -591,6 +594,121 @@ impl FakeFs {
         exited(0, format!("OK {}\n", content.len()), String::new())
     }
 
+    /// A model of the per-host backup script (`crate::fsdedup`): the marker,
+    /// the records, the comparison and the renames, on what the scripted
+    /// filesystem holds. The real script is tested in `tests/backup_dedup.rs`
+    /// on Linux.
+    fn fsdedup(&mut self, op: &str, dir: &str, rest: &[&str], uid: u32, gid: u32) -> Output {
+        let name = |rel: &str| format!("{dir}/{rel}");
+        let rec = |rel: &str| format!("{dir}/.sinter-paths/{}", rel.replace('/', "%"));
+        let text = |fs: &Self, p: &str| match fs.nodes.get(p).map(|n| &n.kind) {
+            Some(FakeKind::File(b)) => String::from_utf8_lossy(b).to_string(),
+            _ => String::new(),
+        };
+        let layout = |fs: &Self, rel: &str| -> Option<Output> {
+            for (i, _) in rel.match_indices('/') {
+                let at = &rel[..i];
+                if let Some(n) = fs.nodes.get(&name(at)) {
+                    if !matches!(n.kind, FakeKind::Dir) || fs.nodes.contains_key(&rec(at)) {
+                        return Some(Self::reject(&format!("{rel} lies below {at}")));
+                    }
+                }
+            }
+            (fs.nodes.contains_key(&name(rel)) && text(fs, &rec(rel)) != "current").then(|| {
+                Self::reject(&format!(
+                    "{rel} already exists here and is not the last backup"
+                ))
+            })
+        };
+        let mark = name(".sinter-host");
+        match (op, rest) {
+            ("check" | "open", [host, rels @ ..]) => {
+                if self.nodes.contains_key(&mark) {
+                    if text(self, &mark) != *host {
+                        return Self::reject("backups of another machine of this name");
+                    }
+                } else if self.has_children(dir) {
+                    return Self::reject("content that is not from Sinter's per-host backups");
+                } else if op == "open" {
+                    self.file_node(&mark, host.as_bytes(), 0o600, uid, gid);
+                    self.mkdir_node(&name(".sinter-paths"), 0o700, uid, gid);
+                }
+                for r in rels {
+                    if let Some(out) = layout(self, r) {
+                        return out;
+                    }
+                }
+                exited(0, "OK\n".into(), String::new())
+            }
+            ("drop", [stage]) => {
+                let s = name(stage);
+                let below = format!("{s}/");
+                self.nodes.retain(|k, _| *k != s && !k.starts_with(&below));
+                exited(0, "OK\n".into(), String::new())
+            }
+            ("settle", [stage, rel]) => {
+                if let Some(out) = layout(self, rel) {
+                    return out;
+                }
+                let (new, cur) = (format!("{dir}/{stage}/{rel}"), name(rel));
+                let tree = |fs: &Self, top: &str| -> Vec<(String, FakeNode)> {
+                    let below = format!("{top}/");
+                    fs.nodes
+                        .iter()
+                        .filter(|(k, _)| *k == top || k.starts_with(&below))
+                        .map(|(k, n)| (k[top.len()..].to_string(), n.clone()))
+                        .collect()
+                };
+                let state = |t: &[(String, FakeNode)]| -> String {
+                    t.iter()
+                        .map(|(k, n)| {
+                            let time = match n.kind {
+                                FakeKind::Dir => 0,
+                                _ => n.mtime,
+                            };
+                            format!("{k} {:?} {:o} {} {} {time}\n", n.kind, n.mode, n.uid, n.gid)
+                        })
+                        .collect()
+                };
+                let staged = tree(self, &new);
+                if staged.is_empty() {
+                    return Self::reject("the new copy is missing");
+                }
+                let last = tree(self, &cur);
+                let mut answer = "OK NEW -\n".to_string();
+                if !last.is_empty() {
+                    if state(&last) == state(&staged) {
+                        return exited(0, "OK UNCHANGED -\n".into(), String::new());
+                    }
+                    let mut suffix = "20260101-000000Z".to_string();
+                    let mut n = 0;
+                    while self.nodes.contains_key(&format!("{cur}.{suffix}")) {
+                        n += 1;
+                        suffix = format!("20260101-000000Z-{n}");
+                    }
+                    for (k, node) in last {
+                        self.nodes.remove(&format!("{cur}{k}"));
+                        self.nodes.insert(format!("{cur}.{suffix}{k}"), node);
+                    }
+                    self.file_node(&rec(&format!("{rel}.{suffix}")), b"old", 0o600, uid, gid);
+                    answer = format!("OK UPDATED {suffix}\n");
+                }
+                for (i, _) in rel.match_indices('/') {
+                    if !self.nodes.contains_key(&name(&rel[..i])) {
+                        self.mkdir_node(&name(&rel[..i]), 0o700, uid, gid);
+                    }
+                }
+                for (k, node) in staged {
+                    self.nodes.remove(&format!("{new}{k}"));
+                    self.nodes.insert(format!("{cur}{k}"), node);
+                }
+                self.file_node(&rec(rel), b"current", 0o600, uid, gid);
+                exited(0, answer, String::new())
+            }
+            _ => Self::reject("bad arguments"),
+        }
+    }
+
     /// The model of the fixed tree script (`crate::fsvtree`, v1.18.0 P3):
     /// `make` creates a private tree directly in the root, `put` writes one
     /// file in it (creating its directories), `discard` removes it. Answers
@@ -950,6 +1068,22 @@ impl FakeFs {
     fn ino(&mut self) -> u64 {
         self.next_ino += 1;
         self.next_ino
+    }
+
+    fn file_node(&mut self, path: &str, content: &[u8], mode: u32, uid: u32, gid: u32) {
+        let (t, i) = (self.tick(), self.ino());
+        self.nodes.insert(
+            path.to_string(),
+            FakeNode {
+                kind: FakeKind::File(content.to_vec()),
+                mode,
+                uid,
+                gid,
+                ino: i,
+                mtime: t,
+                ctime: t,
+            },
+        );
     }
 
     pub fn mkdir_node(&mut self, path: &str, mode: u32, uid: u32, gid: u32) {
@@ -1747,6 +1881,12 @@ impl FakeFs {
             }
             ("sh", ["-c", script, "sh", op, rest @ ..]) if *script == crate::fsstage::SCRIPT => {
                 let out = self.fsstage(op, rest, stdin, uid, gid, &mut touched);
+                return Some((out, touched));
+            }
+            ("sh", ["-c", script, "sh", op, dir, rest @ ..])
+                if *script == crate::fsdedup::SCRIPT =>
+            {
+                let out = self.fsdedup(op, dir, rest, uid, gid);
                 return Some((out, touched));
             }
             ("sh", ["-c", script, "sh", tree_uid, tree_gid, src, dst, max, _acl])

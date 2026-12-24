@@ -387,9 +387,9 @@ class RealProfiles(unittest.TestCase):
         self.assertEqual(full, ids)
         # profile version 3 (v1.22.0 OD-P2B-2 kit revision): 49 -> 52 and 52 -> 55
         # profile version 4 (v1.22.0 DNF NAME.ARCH, block v122-dnf-multiarch): 52 -> 55 and 55 -> 58
-        # profile version 5 (v1.22.0, the 13 checks of the v122-kb-* sections and the 22 of five Phase 2-D-R1 blocks): 55 -> 90 and 58 -> 93
-        self.assertEqual(len(profs["compat-alma"][4]), 90)
-        self.assertEqual(len(profs["compat-rhel"][4]), 93)
+        # profile version 5 (v1.22.0, the 13 checks of the v122-kb-* sections and the 22 of five Phase 2-D-R1 blocks): 55 -> 90 and 58 -> 93; version 6 (v1.23.0, 4 checks): 94 and 97
+        self.assertEqual(len(profs["compat-alma"][4]), 94)
+        self.assertEqual(len(profs["compat-rhel"][4]), 97)
         self.assertEqual(mod.REPRESENTATIVE_LEVELS, LEVELS)
 
     def test_the_harness_prints_one_platform_observation(self):
@@ -702,7 +702,7 @@ class TierAssessR(unittest.TestCase):
                           "changed_paths": sorted(paths if paths is not None else self.paths), "targets": {}}))
         return p
 
-    def manifest(self, version="1.5.0", scope="full", verdict="GO", tag="same", source_commit="tag"):
+    def manifest(self, version="1.5.0", scope="full", verdict="GO", tag="same", source_commit="tag", **extra):
         p = tempfile.mktemp(prefix="m-", suffix=".json", dir=self.t)
         if source_commit == "tag":
             try:
@@ -713,7 +713,7 @@ class TierAssessR(unittest.TestCase):
         wr(p, json.dumps({"schema": "sinter-acceptance-manifest/2", "acceptance_scope": scope, "verdict": verdict,
                           "candidate": cand, "run": {"finished_at": "2026-11-01T02:00:00Z"},
                           "abi": {"dt_needed": ["libc.so.6", "libgcc_s.so.1", "libm.so.6"],
-                                  "max_glibc": "GLIBC_2.34", "max_openssl": "none"}}))
+                                  "max_glibc": "GLIBC_2.34", "max_openssl": "none"}, **extra}))
         return p
 
     def assess(self, request="R", answers=None, impact="default", full8="default", reference=None):
@@ -785,6 +785,7 @@ class TierAssessR(unittest.TestCase):
         bad = {
             "impact for another diff": dict(impact=self.impact(paths=["src/other.rs"])),
             "full8 is not a full GO": dict(full8=self.manifest(scope="representative")),
+            "full8 ran four targets only": dict(full8=self.manifest(required_targets=LABELS[:4])),
             "full8 NO-GO": dict(full8=self.manifest(verdict="NO-GO")),
             "reference with exceptions": dict(reference=self.manifest(verdict="GO_WITH_OWNER_EXCEPTIONS")),
             # re-audit M-A: the full 8-OS manifest must be a real earlier release

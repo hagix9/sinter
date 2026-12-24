@@ -1331,6 +1331,14 @@ fn f3_probes_outside_the_profile_are_refused_before_contact() {
             probe("    type: file\n    path: /srv/a\n    digest: true\n", "probes.p.sha256 == \"x\""),
             "read and digest are not available",
         ),
+        // v1.23.0: a check could look around or connect through the target.
+        (
+            "checks",
+            &scoped,
+            "version: 1\nchecks:\n  c: { type: tcp, host: db.example.test, port: 5432 }\n"
+                .to_string(),
+            "checks are not available over MCP or the Tunnel",
+        ),
         (
             "bound outside when",
             &scoped,

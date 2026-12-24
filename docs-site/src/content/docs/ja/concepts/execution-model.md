@@ -28,7 +28,7 @@ plan はプレビューであり、承認の根拠となる成果物ではあり
 plan 内の先行リソースが systemd マネージャの入力（ユニットファイル、drop-in、
 alias リンク、`system.conf`）を変更する場合、またはマネージャがすでに
 `NeedDaemonReload=yes` を報告している場合、後続の `service` リソースは
-「変更なし」でも失敗でもなく、unknown（`?`、apply 時のマネージャ同期まで
+「変更なし」でも失敗でもなく、unknown（`POSSIBLE`、v1.22.0 までは `?`。apply 時のマネージャ同期まで
 保留）として報告されます。apply が行う reload は `manager_reloads` に別途
 一覧されます。
 
@@ -89,7 +89,7 @@ Ubuntu）または `update-ca-trust extract`（RHEL、Rocky Linux、AlmaLinux）
   限定的な観測であり、読み込まれている定義がディスク上のファイルと等しい
   ことの証明ではありません。
 - 終了コードは判定を表します: drift も観測エラーもなければ `0`、
-  drift があれば `7`、観測エラーがあれば `6`（エラーは drift より
+  drift か `UNHEALTHY` の check があれば `7`、観測エラーがあれば `6`（エラーは drift より
   優先）。終了コード 0 の audit にも `NOT_AUDITABLE` や
   `NOT_APPLICABLE` のリソースが含まれ得るため、全リソースが検証
   されたと想定せず summary を確認してください。

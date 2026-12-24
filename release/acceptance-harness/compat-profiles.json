@@ -1,7 +1,7 @@
 {
   "schema": "sinter-acceptance-profiles/1",
-  "version": "5",
-  "note": "acceptance-model.md \u00a72.2 (Owner decision OD-9) and audit-artifacts research H \u00a72: compatibility subsets per EL major. A profile lists the harness blocks (if acc_run <block> ... fi # acc_run <block> in acceptance-target.sh) that do not run on its labels; every check of such a block is NOT_RUN, never PASS and never NOT_APPLICABLE. run_checks is the resulting check set (a test keeps it equal to expected-check-ids.txt minus the not_run blocks). Changing this file selects full acceptance scope (release/acceptance-impact.toml). Version 2 (v1.17.0 checks): the MCP block is COMMON and NOT_RUN on Alma/RHEL; the package (timeout_seconds, multi-version kernel-core) and SSH observation batching blocks run there, because RPM package handling is distribution-specific. Version 3 (v1.22.0 OD-P2B-2 kit revision, docs/design/v1.22.0/phase2b-scope-and-acceptance.md \u00a74): the v116-writable block holds v122-writable-publish (replacing v116-writable-publish), v122-writable-half-refused and v122-writable-old-form-refused; the gated block v116-dnf-repository-gpgcheck is gone: its replacements v122-dnf-repository-package-trust-refused and -allowed run on every label like v116-dnf-repository, because DNF repository handling is distribution-specific; v116-crypto-policy is replaced by v122-crypto-policy and v122-crypto-policy-old-form-refused (ungated). Version 4 (v1.22.0 DNF arch-qualified names, docs/design/v1.22.0/v1-acceptance-plan.md \u00a74.4): the new block v122-dnf-multiarch (v122-dnf-arch-qualified-unavailable, v122-dnf-arch-qualified, v122-dnf-arch-qualified-remove) runs on every label, like the v117-package block, because RPM package handling is distribution-specific. Version 5 (v1.22.0 Phase 2-D-R1, v1-acceptance-plan.md \u00a74.1-\u00a74.3): the new blocks v122-weak-deps, v122-package-trust, v122-pkg-lock, v122-pkg-side-effects and v122-target-dep run on every label, because package-manager behaviour is distribution-specific. Also in version 5 (v1.22.0 2-D-R1 configuration groups, docs/design/v1.22.0/v1-acceptance-plan.md \u00a74.5): the new blocks v122-ansible, v122-account-names, v122-user-fields, v122-sysctl-slash, v122-service-masked, v122-selinux-boolean, v122-nm-mtu-zone and v122-crypto-el10 run on every label: they are the first real-host checks of new v1.22.0 behaviour on systemd, SELinux, NetworkManager and crypto-policies, which differ per distribution.",
+  "version": "6",
+  "note": "acceptance-model.md \u00a72.2 (Owner decision OD-9) and audit-artifacts research H \u00a72: compatibility subsets per EL major. A profile lists the harness blocks (if acc_run <block> ... fi # acc_run <block> in acceptance-target.sh) that do not run on its labels; every check of such a block is NOT_RUN, never PASS and never NOT_APPLICABLE. run_checks is the resulting check set (a test keeps it equal to expected-check-ids.txt minus the not_run blocks). Changing this file selects full acceptance scope (release/acceptance-impact.toml). Version 2 (v1.17.0 checks): the MCP block is COMMON and NOT_RUN on Alma/RHEL; the package (timeout_seconds, multi-version kernel-core) and SSH observation batching blocks run there, because RPM package handling is distribution-specific. Version 3 (v1.22.0 OD-P2B-2 kit revision, docs/design/v1.22.0/phase2b-scope-and-acceptance.md \u00a74): the v116-writable block holds v122-writable-publish (replacing v116-writable-publish), v122-writable-half-refused and v122-writable-old-form-refused; the gated block v116-dnf-repository-gpgcheck is gone: its replacements v122-dnf-repository-package-trust-refused and -allowed run on every label like v116-dnf-repository, because DNF repository handling is distribution-specific; v116-crypto-policy is replaced by v122-crypto-policy and v122-crypto-policy-old-form-refused (ungated). Version 4 (v1.22.0 DNF arch-qualified names, docs/design/v1.22.0/v1-acceptance-plan.md \u00a74.4): the new block v122-dnf-multiarch (v122-dnf-arch-qualified-unavailable, v122-dnf-arch-qualified, v122-dnf-arch-qualified-remove) runs on every label, like the v117-package block, because RPM package handling is distribution-specific. Version 5 (v1.22.0 Phase 2-D-R1, v1-acceptance-plan.md \u00a74.1-\u00a74.3): the new blocks v122-weak-deps, v122-package-trust, v122-pkg-lock, v122-pkg-side-effects and v122-target-dep run on every label, because package-manager behaviour is distribution-specific. Also in version 5 (v1.22.0 2-D-R1 configuration groups, docs/design/v1.22.0/v1-acceptance-plan.md \u00a74.5): the new blocks v122-ansible, v122-account-names, v122-user-fields, v122-sysctl-slash, v122-service-masked, v122-selinux-boolean, v122-nm-mtu-zone and v122-crypto-el10 run on every label: they are the first real-host checks of new v1.22.0 behaviour on systemd, SELinux, NetworkManager and crypto-policies, which differ per distribution. Version 6 (v1.23.0): the blocks v123-audit-running and v123-backup-history run on every label.",
   "blocks": {
     "progress-extra": [
       "package-progress-off-by-default",
@@ -138,6 +138,14 @@
     ],
     "v122-crypto-el10": [
       "v122-crypto-policy-el10-weaker"
+    ],
+    "v123-audit-running": [
+      "v123-audit-running-state",
+      "v123-audit-detail-levels",
+      "v123-audit-loaded-config"
+    ],
+    "v123-backup-history": [
+      "v123-backup-history"
     ],
     "v122-weak-deps": [
       "v122-weak-deps-cli-refused",
@@ -285,6 +293,10 @@
         "v122-weak-deps-approval-bound",
         "v122-weak-deps-cli-refused",
         "v122-weak-deps-dnf",
+        "v123-audit-detail-levels",
+        "v123-audit-loaded-config",
+        "v123-audit-running-state",
+        "v123-backup-history",
         "version-output"
       ]
     },
@@ -402,6 +414,10 @@
         "v122-weak-deps-approval-bound",
         "v122-weak-deps-cli-refused",
         "v122-weak-deps-dnf",
+        "v123-audit-detail-levels",
+        "v123-audit-loaded-config",
+        "v123-audit-running-state",
+        "v123-backup-history",
         "version-output"
       ]
     }

@@ -32,6 +32,10 @@ backup:
   宣言できますが一意でなければならず、重なり合うパスは拒否されます。
 - 保存先の優先順位: パスの `directory`、そのファイルの `backup.directory`、
   プロジェクトファイルの `backup.directory`、既定の保存先。
+- `timestamp`（v1.23.0+、プロジェクトファイルにも書ける）: `true` は `<保存先>/<ホスト>/<run-id>/`
+  の下に保存。`false` は `<保存先>/<ホスト>/` の下に同じ状態を 1 つだけ保存する。元の名前が常に
+  最新、過去のものは `<名前>.<YYYYMMDD-HHMMSSZ>` で、変化がなければ増えない。書かなければ従来の
+  `<保存先>/<run-id>/`。既存のコピーは移動しない。
 
 ## apply が行うこと
 
@@ -77,7 +81,7 @@ backup:
 - 部分実行（v1.16.0+）: 実行されるものが必要としないバックアップは取得されず、
   `skipped`（`SKIPPED_BY_USER`）と報告されます。
 - JSON: `backup.run_id`、`backup.directory`、`backup.entries[]`（`path`、
-  `status` は `planned` / `backed_up` / `absent` / `skipped`、`kind`、
+  `status` は `planned` / `backed_up` / `updated` / `unchanged`（v1.23.0+） / `absent` / `skipped`、`kind`、
   `destination`）。
 
 ## 説明すべき復旧手順

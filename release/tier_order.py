@@ -26,7 +26,8 @@ Usage
       every check below with started_at = now; writes BUILD-START.json (never overwrites one) and prints
       TIER_RECORD_SHA256=... for the builder record. Exit 0 the builder may start; 1 refused; 64 usage.
   tier_order.py verify --tier-record F --build-start F [--tier-approval F] [--rc-commit SHA]
-                       [--manifest-scope full|representative|patch] [--owner-exception F]
+                       [--manifest-scope full|representative|patch] [--manifest-targets A,B,...]
+                       [--owner-exception F]
       the same order, read back from the records (step 13). Exit 0 ORDER_OK, or ORDER_EXCEPTION_OWNER when
       a valid Owner exception names exactly this tier record and build start; 1 refused; 64 usage.
 
@@ -38,7 +39,8 @@ Checks (all fail closed: a missing, unreadable, duplicated-key or unknown-schema
   B  the build start names the same tier record and tier approval (SHA-256), the RC commit (when given),
      the same tier and scope; recorded_at <= approved_at <= started_at
   N  (pre-build) no record lies in the future (60 s clock tolerance)
-  M  (--manifest-scope) the accepted scope is never lower than the approved tier (F > R > P)
+  M  (--manifest-scope) the accepted scope is never lower than the approved tier (F > R > P);
+     (--manifest-targets) the manifest requires every approved target
 """
 import argparse
 import datetime
@@ -214,6 +216,11 @@ def verify(a):
     if a.manifest_scope is not None and RANK[a.manifest_scope] < RANK[rec["acceptance_scope"]]:
         raise Refused(f"the accepted scope {a.manifest_scope} is lower than the approved tier "
                       f"({rec['acceptance_scope']}): a tier is never lowered")
+    if a.manifest_targets is not None:
+        # from v1.23.0 full scope no longer means one fixed set: every approved target must be required
+        missing = [t for t in rec["required_targets"] if t not in a.manifest_targets.split(",")]
+        if missing:
+            raise Refused("the manifest does not require these approved targets: " + ", ".join(missing))
     start, _ = load(a.build_start, "build start record")
     # integrity of the build start record: never covered by an exception
     started = check_start(start, rec, rec_sha, None, rc)
@@ -257,6 +264,7 @@ def main(argv):
     v.add_argument("--tier-approval")
     v.add_argument("--rc-commit")
     v.add_argument("--manifest-scope", choices=sorted(RANK))
+    v.add_argument("--manifest-targets", help="the manifest's required_targets, comma-separated")
     v.add_argument("--owner-exception")
     try:
         a = ap.parse_args(argv)

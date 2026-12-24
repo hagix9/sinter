@@ -94,6 +94,42 @@ A safety rule that is classified "B" (safe default plus limited allowance) has a
 A declaration without the run flag, or the flag without a declaration, changes nothing and the rule refuses as before, naming the missing half. `plan` lists every allowance it used, per resource and host, with the rule and the reason the rule would otherwise refuse. The allowances used are part of the applied digest of the resource only when present (existing digests are unchanged), so `apply --approval` refuses (`approved_plan_mismatch`) when the run flags differ from the approved plan. The run report of `plan` and `apply` (text and JSON) records them, and with `--approval-request` / `--approval` the local approval record binds them through the digest. MCP manifests and tunnel requests that carry `accept_risk` are refused, and those paths have no way to pass the run flag. The detailed rule list and the migration of earlier per-type switches are in docs/design/v1.22.0/safe-system-config-edit.md.
 
 
+1.7 Purpose of audit (Owner decision 2026-12-24; permanent)
+
+audit is not a read-only variant of plan. plan says what apply would change. audit verifies the system: that it agrees with the declared configuration, and that what was built is running as expected.
+
+Two uses have equal rank: checking a host after apply, and accepting an existing server that Sinter never configured, with audit alone and no apply before it.
+
+One definition serves both. What a recipe already declares is what audit checks; an expectation that is not configuration (a port that answers, a name that resolves) belongs beside the resource it is about. A second file that repeats the configuration as tests is to be avoided.
+
+Status. The first column is what this version does (IMPLEMENTED); the second is a design goal: not designed in detail, not accepted for a release, not available. A recipe cannot ask for it, and audit must say so rather than let a PASS suggest it.
+
+| Subject | IMPLEMENTED | Design goal |
+|---|---|---|
+| Packages | installed or absent (`package`), module streams (`dnf_module`) | - |
+| Files and attributes | type, content, owner, mode, link target; managed parts of a file | validity of a whole live configuration |
+| Services | active, enabled, masked, manager reload pending; a managed file newer than the last start or reload (reported as not confirmed, §72.4) | proof, per service, that the present configuration is loaded |
+| Processes | a declared program file is running (§72) | - |
+| Ports and listening state | declared port, address and service (§72) | - |
+| Network | NetworkManager profiles and their activation (`nm_connection`), firewalld permanent and runtime; a declared interface and a declared TCP destination (§72) | - |
+| DNS | a declared name resolves, to the declared addresses (§72) | - |
+| HTTP response | one declared GET gets the declared status (§72) | - |
+| Users and groups | declared attributes and membership | - |
+| Kernel parameters and modules | persistent and running value (`sysctl`), loaded (`kernel_module`) | - |
+| Mounts | a declared mount, its type and options (§72) | - |
+| Agreement between resources | manager reload, last file that wins (`sysctl`), loaded configuration (`nginx.site`, `apache.vhost`) | wider, per subject |
+
+Limits that every step towards the goal keeps:
+
+- Read-only. audit never restarts, reloads, repairs or writes, and runs no command of the recipe's choice (§28.6, §36).
+- A check that sends traffic runs only when the recipe declares it, with its destination and time limit. No standard port or default setting is assumed; a customised one is not an error.
+- What could not be observed is reported as such and never as good.
+- Drift from the declared configuration and an abnormal running state are different results and are shown apart.
+- Observed values keep the sensitivity rules of §31; exit codes and JSON grow only by addition.
+- No resident monitoring, schedule or notification.
+
+Each check needs its own design and approval before it is built. Candidates and their order: `docs/design/v1.23.0/approval-summary-backup.md` §3.
+
 2. Six v0.1 contracts
 
 Sinter v0.1 is defined by:
@@ -487,7 +523,7 @@ apply copies every declared path, in order, on the target before the first resou
 
 audit ignores the declaration; backups are not desired state.
 
-Store: with --sudo `/var/lib/sinter/backups/<run-id>/`, otherwise `<target-user-home>/.sinter/backups/<run-id>/`, on the target. Inside the run directory the original absolute path is reproduced. `<run-id>` is `<UTC YYYYMMDDTHHMMSSZ>-<8 hex>`, one per invocation and shared by all its targets; when several recipes run (§19.3) it is suffixed `-<NN>-<recipe>` per recipe. Backups run only for executions selected by target resolution (§19.2). Store directories created by Sinter are mode 0700; every ancestor of the run directory and of each source path must pass the §23 trust check, except that a source path below a directory that does not exist yet is absent (v1.14.1): the first ancestor the walk cannot accept must not exist (decided by single `stat`s as the invocation, so a parent that cannot be read stays a failure), and every ancestor above it must pass the §23 walk; nothing is read or created for it, and no store directory is made for it. An existing run directory is a collision and fails. A declared path that contains, or lies inside, the store fails. `--backup-dir` or a project file can name another store on the target (§40.6); a recipe cannot.
+Store: with --sudo `/var/lib/sinter/backups/<run-id>/`, otherwise `<target-user-home>/.sinter/backups/<run-id>/`, on the target. Inside the run directory the original absolute path is reproduced. `<run-id>` is `<UTC YYYYMMDDTHHMMSSZ>-<8 hex>`, one per invocation and shared by all its targets; when several recipes run (§19.3) it is suffixed `-<NN>-<recipe>` per recipe. Backups run only for executions selected by target resolution (§19.2). Store directories created by Sinter are mode 0700; every ancestor of the run directory and of each source path must pass the §23 trust check, except that a source path below a directory that does not exist yet is absent (v1.14.1): the first ancestor the walk cannot accept must not exist (decided by single `stat`s as the invocation, so a parent that cannot be read stays a failure), and every ancestor above it must pass the §23 walk; nothing is read or created for it, and no store directory is made for it. An existing run directory is a collision and fails. A declared path that contains, or lies inside, the store fails. A recipe or a project file can name another store on the target (§40.6), and choose a directory per host (§40.12).
 
 Copy rules: a regular file in another account's tree is copied as §40.7 says, and nothing else in such a tree is copied. Elsewhere, regular files, directories (recursively) and symlinks (as links, never followed) are copied; mode (including POSIX ACLs), ownership and timestamps must be preserved or the backup fails; other extended attributes and SELinux labels are preserved on a best-effort basis. Other object types fail. An absent path, including one whose parent or a higher directory does not exist yet (above), is recorded as absent and is not a failure; a directory resource of the same recipe can then create the missing directories. Before v1.14.1 a missing parent made the backup, and so apply, fail before any resource ran.
 
@@ -1594,7 +1630,7 @@ Remote execution must preserve exact argv values without unintended shell evalua
 
 Limited exception (FS-2, §23.5). The staging, publication and cleanup of a file or a link run as steps of one fixed shell script that is a constant of the Sinter binary (`src/fsstage.sh`, run as `sh -c <script> sh <operation> <arguments…>`). It is the only shell script Sinter sends to a target. The text is never built at run time, never extended, and is not a way to run a recipe's shell: every value reaches it as an argument, so no value can become shell syntax. A test pins the SHA-256 of the script, and the command log names it by that digest instead of repeating it. Nothing else in Sinter uses a shell string; this exception does not widen the argv contract anywhere else.
 
-The same limited exception covers, with the same rules (constant text, SHA-256 pinned by a test, logged by digest, every value an argument), the backup-tree script `src/fsbackup.sh` (§40.7) and, since v1.18.0 P2 (Owner decision OD-P11), the validation-tree script `src/fsvtree.sh` (§38.18): `make`, `put` and `discard` of the private staged tree a plugin validator checks. It never renames anything to a live name, never publishes, never follows a symbolic link and never reads a file (its only input is `put`'s standard input). No other script is added.
+The same limited exception covers, with the same rules (constant text, SHA-256 pinned by a test, logged by digest, every value an argument), the backup-tree script `src/fsbackup.sh` (§40.7), since v1.23.0 the backup-directory script `src/fsdedup.sh` (§40.12), and, since v1.18.0 P2 (Owner decision OD-P11), the validation-tree script `src/fsvtree.sh` (§38.18): `make`, `put` and `discard` of the private staged tree a plugin validator checks. It never renames anything to a live name, never publishes, never follows a symbolic link and never reads a file (its only input is `put`'s standard input). No other script is added.
 
 The implementation may choose its encoding mechanism internally.
 
@@ -2474,9 +2510,9 @@ Stable v0.1 meanings:
 
 6: apply became indeterminate
 
-7: audit detected drift, with no observation error
+7: audit detected drift, or a declared check found the running state unhealthy (§72), with no observation error
 
-8: strict audit (`sinter audit --audit-policy strict`) found not-auditable resources, with no drift and no error
+8: strict audit (`sinter audit --audit-policy strict`) found not-auditable resources or checks that are not confirmed (§72), with no drift and no error
 
 Plan finding desired-state differences still exits 0.
 
@@ -3521,6 +3557,24 @@ Tests: `tests/cli_recipe_resolve.rs` (SR-2: names, bundle directories, the searc
 
 2026-12-15 (v1.19.0 batch 1, not released): §40.1 gained `defaults` (V19-UX-02); §40.4 refuses `@all` in `default_target`. A project file without `defaults` behaves as before.
 
+v1.23.0: §40.12 added (`backup.timestamp`); §40.1 `backup` takes `timestamp`.
+
+40.12 Backup directories per host, one copy per state (v1.23.0)
+
+`backup.timestamp` (a literal boolean; the recipe document's, else the project file's) chooses the layout below a store. Absent: §40.6 unchanged, byte for byte the same paths. `true`: `<store>/<host>/<run-id>/<path>`. `false`: `<store>/<host>/<path>`, each state once. The copies stay on the managed host in all three; there is no central store, no restore and no pruning.
+
+Host component. The inventory name, else the `--host` value, else `localhost`; used as it is when it is `[A-Za-z0-9_][A-Za-z0-9._-]*` of a bounded length, else `h<cleaned>-<8 hex of its SHA-256>`, so two names never share a directory and a name can never be a path. The directory holds `.sinter-host` (the name and the SHA-256 of `/etc/machine-id`): a directory of another machine, or one with content that is not Sinter's, is refused in plan and apply. Machines cloned with their machine-id cannot be told apart.
+
+The fixed script `src/fsdedup.sh` (§20's limited exception, pinned by digest, every value an argument) has four operations. `check` is read-only and is what plan runs. `open` makes or checks the directory and its marker. The copy itself is the existing one (§4.12, §40.7), into the private stage `.sinter-stage-<run-id>` below the host directory. `settle` takes one staged copy, under `flock` on `.sinter-lock`:
+
+- Same as the newest copy: the staged one is dropped (UNCHANGED). Compared are, for every entry, type, mode, owner, group, size, link target, the modification time of what is not a directory, the names in a directory, the SHA-256 of content and all extended attributes (ACL included, `security.evm` left out). Access times and directory times are not compared. A comparison that cannot be made, for example without `getfattr`, is never "same": the copy is kept with a note.
+- Different: the newest copy gets the name `<name>.<YYYYMMDD-HHMMSSZ>[-n]`, never one that exists, and the staged copy takes the original name (UPDATED). For a file or a link the dated name is made first as a hard link and the new copy is renamed over the old name, so the original name exists at every moment. A directory needs two renames; if the second fails the first is undone, and after a kill between them the dated copy is complete and the next run makes a new newest one.
+- A copy taken before the present newest one (two runs at once) is stored under a dated name and does not replace it.
+
+`drop` removes the stage. A run that died leaves a stage nobody reads; it is never taken for a copy. `.sinter-paths/` records which names are copies, so a declared path whose copy would take the name of another copy, or lie inside or above one, is refused. A declared path directly named `/.sinter-*` is refused. A failure at any step stops apply before the first resource, and every earlier copy stays. A source that is absent changes nothing in the store.
+
+Existing stores are never converted: changing `timestamp` starts a new layout beside the old one.
+
 41. `sinter serve`: ChatGPT through the OpenAI Secure MCP Tunnel (ADR 0002 Option B)
 
 IMPLEMENTED, released in Sinter v1.14.0 (2026-11-16; Owner decision 2026-11-15). Decision record: `docs/adr/0002-chatgpt-secure-mcp-tunnel.md` (r5). User documentation: `guides/chatgpt-tunnel` (added in the v1.15.0 development, P6: the guide the v1.14.0 unit template points to was not part of the v1.14.x documentation).
@@ -3730,6 +3784,8 @@ Applied content (v1.18.0 LOW-3 stage 2 AB1; design `low3-approval-binding.md` §
 Ledger. `$XDG_STATE_HOME/sinter/approval-ledger.jsonl`, append-only, one JSON line per event (`requested`, `approved`, `used`, `mismatch`, `applied`, `failed`, `indeterminate`) with time, approval id, request digest, host and the SHA-256 of the previous line; writers take a lock. The chain detects edits to individual lines; someone who can write the file can rewrite it entirely (tamper-evident, not tamper-proof). A `used` without a final event is shown by `sinter approvals list` as interrupted, state unknown; it needs a new plan and a new approval.
 
 No request, approval or ledger file contains a secret value, a decrypted secret or an unkeyed digest of one.
+
+Approval modes (v1.23.0). How the local `sinter approve <request>` asks is the approver's own choice: `strict` (above; the default), `short` (a random 4-character code of 24 unambiguous characters, shown alone, compared without case), `confirm` (`y` or `yes`) or `auto` (no question). The code only shows that the screen was read; it is not a secret and no substitute for the digest, which every approval holds and `apply` checks as before. The mode comes from `--mode`, else from `[approval] mode` in the user's `$XDG_CONFIG_HOME/sinter/config.toml` (else `~/.config`), else strict. That file must be a regular file owned by the user, without group or other write, in such a directory, at most 64 KiB, with known keys only; otherwise approve stops with exit 2, and nothing makes it fall back to an easier mode. No recipe, project file, inventory, target, plugin or MCP client sets it, and no environment variable names a mode. `confirm` and `auto` become `short` for a request that has a resource of class R or C, or that accepts a risk (the request's summary lists them as `allowances`), or whose class cannot be read. Terminal, one-time use, expiry, bindings and refusals are the same in all modes; the record and the ledger say which one was used. `--sign`, `--cosign`, run cancellation and plugin installation are not affected.
 
 43.5 Exit codes and JSON
 
@@ -5310,3 +5366,19 @@ IMPLEMENTED on the v1.22.0 development line, not released, not independently aud
 71.3 `nm_connection` `mtu` (`802-3-ethernet.mtu`, 68–65535) and `zone` (`connection.zone`, a firewalld zone name or `""`). They are added to the profile read only when declared, so the measured read form (`PROFILE_FIELDS`), the observed summary and the change digest of every recipe without them are unchanged. §45's rule already makes every change of a management-interface profile `Affects`, so a change of either there needs an approval and `active: true` and runs inside the checkpoint; no new risk rule was needed. `zone` overlaps with the firewalld plugin's `firewalld.interface`; declaring both for one interface is the operator's responsibility (not detected).
 
 71.4 NOT VERIFIED on a real host: the output and exit codes of `getenforce`, `getsebool -a` and `setsebool` on EL 9 / 10; the format, path and permissions of `booleans.local`; whether `setsebool -P` writes a local customization when the value equals the policy default; how long `setsebool -P` takes; the refusal on Ubuntu; how `nmcli` prints an automatic MTU (assumed `auto`) and an empty zone, and whether asking `802-3-ethernet.mtu` of a non-Ethernet profile fails; a checkpoint rollback of an MTU or zone change on a real management interface.
+
+72. Running-state checks of audit and detail levels (v1.23.0 Phase 2)
+
+IMPLEMENTED on the v1.23.0 development line, not released, not independently audited. Owner decisions 2026-12-24: exit 7 for an abnormal running state, told apart from drift; two detail levels.
+
+72.1 Declaration. `checks:` is a top-level map (name to check) of the entry recipe only, at most 64. The types are closed: `port`, `process`, `mount`, `interface`, `dns`, `tcp`, `http`; none runs a command. Values are static (variables, no facts or registers) and never sensitive, because an audit shows them. plan and apply parse and resolve the declaration and do nothing else with it; it is not part of what an approval binds, since it changes nothing. An MCP or Tunnel recipe with `checks` is refused: no profile says where a caller may look or connect.
+
+72.2 Observation. Every check uses fixed argument lists through one read-only channel of the target (`check_observe`), which refuses any other program or form: `ss -H -l -n -p -t|-u`; `systemctl show --property=<fixed> -- <unit>`; `cat -- /proc/<pid>/cgroup`; `readlink -e`; `find /proc` for the program of each process (never arguments or environments); `ip -j addr show`; `head` of `/proc/self/mountinfo`; and under `timeout`: `getent ahosts`, one fixed bash text that opens a TCP connection and sends nothing, and one curl GET (`-q`, no proxy, no redirect, certificates verified, body to `/dev/null`). One attempt each; `timeout_seconds` 1 to 60; no check starts after 180 seconds.
+
+72.3 Results. `PASS`, `UNHEALTHY` (established to be otherwise), `NOT_CONFIRMED` (could not be established) and `ERROR` (the observation could not be made at all, like a lost connection; it counts as an observation error, exit 6). `UNHEALTHY` needs an observation that worked and says so: that something is missing is concluded only from a whole answer without it. So `interface` reads one list of every interface, and a result other than `PASS` is confirmed by a second look; `port` does not trust an empty list with an error message; `process` needs every process readable (ended ones and kernel threads aside); `mount` reads the options of the mount and of its file system; a program that was killed is no timeout. They are not resources: the resource summary keeps its meaning, a `checks:` line and the JSON keys `checks` and `check_summary` are added only when there is a result, and `status` gains `unhealthy` for a report without drift or error. Exit: 6 over 7 (drift or unhealthy) over 8 (strict: not auditable or not confirmed) over 0. A timeout or refusal of a declared destination is `UNHEALTHY`; a missing program, missing permission or unreadable answer is `NOT_CONFIRMED`. A listener held by systemd for a unit started on demand is `NOT_CONFIRMED`. A service owns a listener when each holding process is in the unit's control group.
+
+72.4 A file newer than its service (FR-038). For each `service` handler notified by a `file`, `template`, `file_merge` or `ini_file` that this audit observed, the file's modification time is compared with `ActiveEnterTimestamp` (restart) or `StateChangeTimestamp` (reload, which systemd records) of the active unit. A newer file is `NOT_CONFIRMED <service> [loaded_config]`. It is never `UNHEALTHY`, because a process may have been told without systemd, and its absence is no proof, because of included files outside the recipe, changes within one second and reloads that the program refused. Only `nginx.site` and `apache.vhost` establish the loaded state. Making up for a lost handler at the next apply is not solved: the Owner moved it to v1.24.0 (2026-12-24), because it changes what apply does.
+
+72.5 Detail levels (Owner decision 2026-12-24; permanent). No option: the previous text for resources; a check that passed is only counted, and drift, `UNHEALTHY`, `NOT_CONFIRMED` and `ERROR` show expected, observed and the reason. `--detail` (`-d`): one line per result. `--full-detail` (`-dd`): a block with expected, observed and evidence. The fuller one wins when several are given; `--detail --detail` is `-dd`. The report is made once and rendered: the levels cannot differ in what is checked, in the verdict or in the exit code. `--verbose` keeps its meaning. Sensitive resources show their id only; JSON has no levels.
+
+72.6 JUnit XML (Owner instruction 2026-12-25). `sinter audit --format junit` writes the run as JUnit XML for CI systems; `plan`, `apply`, `validate` and a project file's `defaults.format` refuse it. It is written from the JSON documents of the run and from nothing else (`src/junit.rs`), so it cannot judge, observe or disclose anything JSON does not. A suite is one recipe on one host, a case one resource or check: compliant and `PASS` succeed; `DRIFT` and `UNHEALTHY` are `failure`; `ERROR`, a host that was not audited and any status the writer does not know are `error`; `NOT_AUDITABLE` and `NOT_CONFIRMED` are `skipped`, under `--audit-policy strict` `failure`; `NOT_APPLICABLE` is `skipped`. The exit code is that of the other formats. A run that ends with an error before any host still writes one `error` case, so that no failure looks like an empty, green result (option errors of the command line parser excepted). No time is written, because none is measured per result. Control characters appear escaped. Elements and attributes are those of `junit-10.xsd`, the schema of Jenkins' xunit plugin (which has no `skipped` on the root). Scheduling, notification and CI plugins stay outside Sinter.

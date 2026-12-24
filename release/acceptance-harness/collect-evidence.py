@@ -3,7 +3,8 @@
 # Sinter release acceptance — evidence collector / GO gate (RELEASE.md
 # steps 7-9). The RC commit and artifact SHA-256 come from SINTER_RC_COMMIT
 # and SINTER_EXP_ART (required). GO requires all eight release target labels
-# (SINTER_ACCEPTANCE_SCOPE=full, the default); a Tier P patch release
+# (SINTER_ACCEPTANCE_SCOPE=full, the default), or the approved Tier F list in
+# SINTER_P5_TARGETS (from v1.23.0; at least FULL_REQUIRED); a Tier P patch release
 # (SINTER_ACCEPTANCE_SCOPE=patch) requires exactly the approved SINTER_P5_TARGETS,
 # which must include ubuntu2404, rocky9 and one newer generation.
 #
@@ -81,6 +82,8 @@ def required_env():
 
 
 NEWER = ["ubuntu2604", "rocky10", "rhel10", "alma10"]
+# Tier F from v1.23.0: the standard required targets (as in check_acceptance_manifest.py)
+FULL_REQUIRED = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10"]
 # Tier R: the minimum level per label and the profile of each compat label
 # (the same matrix as check_acceptance_manifest.py REPRESENTATIVE_LEVELS).
 COMPAT_PROFILE_OF = {"alma9": "compat-alma", "alma10": "compat-alma", "rhel9": "compat-rhel", "rhel10": "compat-rhel"}
@@ -144,9 +147,9 @@ def load_owner_exceptions(path, rc, art, scope, labels):
 
 
 def scope_labels(scope, targets):
-    """The labels the GO gate requires (v1.15.0, Tier F/P). Full (the default,
-    and every minor or major release) is exactly the eight labels; a given
-    target list must name all eight. Patch (Tier P, approved at step 2) is
+    """The labels the GO gate requires (v1.15.0, Tier F/P). Full (the default)
+    is all eight labels unless the approved list is given; from v1.23.0 (Owner
+    ruling 2026-12-25) that list holds at least FULL_REQUIRED. Patch (Tier P, approved at step 2) is
     the approved list: a subset of the eight with ubuntu2404, rocky9 and at
     least one newer generation (ubuntu2604, rocky10, rhel10, alma10).
     Anything else stops (exit 64): the matrix is never narrowed silently."""
@@ -159,9 +162,9 @@ def scope_labels(scope, targets):
     if len(given) != len(set(given)):
         stop("a target label is repeated in SINTER_P5_TARGETS")
     if scope == "full":
-        if given and set(given) != set(DEFAULT_LABELS):
-            stop("full scope needs exactly the eight targets")
-        return list(DEFAULT_LABELS)
+        if given and not set(FULL_REQUIRED) <= set(given):
+            stop("full scope needs at least " + ", ".join(FULL_REQUIRED))
+        return [t for t in DEFAULT_LABELS if t in given] if given else list(DEFAULT_LABELS)
     if scope == "representative":
         if given and set(given) != set(DEFAULT_LABELS):
             stop("representative scope needs exactly the eight targets (at their Tier R levels)")
@@ -504,6 +507,8 @@ def main():
     for p in problems:
         lines.append("  - " + p)
     lines.append("scope: %s" % SCOPE)
+    if SCOPE == "full" and LABELS != DEFAULT_LABELS:
+        lines.append("not required (NOT-RUN, never PASS): " + ", ".join(x for x in DEFAULT_LABELS if x not in LABELS))
     lines.append("environment: " + (", ".join("%s=%s" % (lb, executions[lb]) for lb in sorted(executions)) or "none"))
     if exceptions_file:
         lines.append("owner exceptions: " + (("%s (decision sha256 %s); NOT-RUN, never PASS" % (", ".join(sorted(exceptions)), exceptions_sha))

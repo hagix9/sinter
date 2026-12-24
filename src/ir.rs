@@ -159,11 +159,13 @@ pub const TOP_LEVEL_FIELDS: &[&str] = &[
     "plugins",
     // Declarative read-only probes (v1.18.0 F3), from the entry recipe only.
     "probes",
+    // Running-state checks of audit (v1.23.0), from the entry recipe only.
+    "checks",
 ];
 /// Fields of one `plugins` entry.
 pub const PLUGIN_REF_FIELDS: &[&str] = &["id", "version"];
 /// Fields of the top-level `backup` map.
-pub const BACKUP_FIELDS: &[&str] = &["paths", "directory"];
+pub const BACKUP_FIELDS: &[&str] = &["paths", "directory", "timestamp"];
 pub const BACKUP_PATH_FIELDS: &[&str] = &["path", "directory", "resources"];
 /// Fields of the top-level `targets` map.
 pub const TARGET_FIELDS: &[&str] = &["hosts", "groups"];

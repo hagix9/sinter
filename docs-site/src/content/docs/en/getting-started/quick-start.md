@@ -33,7 +33,7 @@ sinter validate recipe.yaml
 ## 3. Plan
 
 ```sh
-sinter plan --host web01.example.com recipe.yaml
+sinter plan --host web01.example.com --sudo recipe.yaml
 ```
 
 `plan` performs observation only. If `tree` is missing, the plan reports the

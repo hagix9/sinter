@@ -4015,6 +4015,114 @@ fi
 fi # acc_run v122-crypto-el10
 # END v122-kb-crypto
 
+# BEGIN v123-kb-running
+# R: the running-state checks of `sinter audit`, its detail levels and the file newer than its service (DESIGN §72), on a
+# disposable unit that serves one page on the loopback address; and the backup history of `timestamp: false`, whose copy
+# script runs on the target. Nothing else is contacted.
+if acc_run v123-audit-running; then
+KRU=sinter-acc-web.service; KRF=/etc/systemd/system/$KRU; KRD=/opt/sinter-acceptance/state/v123web; KRC=$KRD/app.conf; KRP=18473
+krp() { kbt "systemctl show -p $1 --value -- $KRU"; }
+kr_restore() {
+  kbr "systemctl stop -- $KRU; rm -f /etc/systemd/system/sinter-acc-web.service; rm -rf /opt/sinter-acceptance/state/v123web; systemctl daemon-reload; systemctl reset-failed -- $KRU; true" > /dev/null 2>&1
+  local l; l=$(kbleft $KRF $KRD); echo "V123_KB_RUNNING_RESTORE left=[$l]"; [ -z "$l" ]; }
+kra() { # kra <tag> <recipe> [args]: one text audit; output, then its exit code
+  local t=$1 f=$2 n x; shift 2; n=$(kbcap 300); [ "$n" = 0 ] && n=1
+  timeout -k 5 "$n" "$EXE" audit "$KB/$f.yaml" "${KB_SSH[@]}" --sudo "$@" > "$KB/$t.out" 2> "$KB/$t.err" < /dev/null; x=$?; echo "$x" > "$KB/$t.rc"; }
+krxml() { # krxml <junit tag> <json tag>: does the XML say what the JSON says
+  python3 - "$KB/$1.out" "$KB/$2.out" <<'PY' 2> /dev/null || echo UNREADABLE
+import json, sys, xml.etree.ElementTree as E
+x = E.parse(sys.argv[1]).getroot(); d = json.load(open(sys.argv[2])); s, c = d["summary"], d["check_summary"]
+want = {"tests": s["total"] + c["total"], "failures": s["drifted"] + c["unhealthy"], "errors": s["errors"] + c["errors"],
+        "skipped": s["not_auditable"] + s["not_applicable"] + c["not_confirmed"]}
+tag = {"tests": "testcase", "failures": "failure", "errors": "error", "skipped": "skipped"}
+ok = x.tag == "testsuites" and all(sum(int(t.get(k)) for t in x) == v == len(list(x.iter(tag[k]))) for k, v in want.items())
+print("agree" if ok and want["tests"] else "DIFFER")
+PY
+}
+krst() { kbj "$1" '",".join("%s=%s" % (c.get("name"), c.get("status")) for c in d.get("checks") or [] if c.get("declared"))'; }
+krlc() { kbj "$1" '",".join("%s:%s" % (c.get("name"), c.get("status")) for c in d.get("checks") or [] if c.get("type") == "loaded_config") or "none"'; }
+krsame() { # the text of two runs without what a clock decides
+  [ -s "$KB/$1.out" ] && cmp -s <(sed '/Latency/d' "$KB/$1.out") <(sed '/Latency/d' "$KB/$2.out") && echo same || echo DIFFERENT; }
+krunit() { kbt "systemctl show -p MainPID,ActiveEnterTimestamp,StateChangeTimestamp,NRestarts -- $KRU; sha256sum $KRF $KRC; stat -c '%Y %a %u' $KRF $KRC"; }
+KRPRE="[$(kbleft $KRF $KRD)] port=$(kbt "ss -Hltn | awk '{ print \$4 }' | grep -c ':$KRP\$'")"
+printf 'version: 1\nchecks:\n  a_port: { type: port, port: %s, address: 127.0.0.1, service: %s }\n  b_process: { type: process, program: /usr/bin/python3 }\n  c_mount: { type: mount, path: /, options: [rw] }\n  d_link: { type: interface, name: lo, address: 127.0.0.1 }\n  e_name: { type: dns, name: localhost }\n  f_tcp: { type: tcp, host: %s, port: %s }\n  g_http: { type: http, url: "http://127.0.0.1:%s/ok?q=sacquery" }\n' $KRP $KRU 127.0.0.1 $KRP $KRP > "$KB/r-ok.yaml"
+printf 'version: 1\nchecks:\n  a_port: { type: port, port: %s, service: systemd-journald }\n  b_process: { type: process, program: /usr/bin/sinter-acc-absent }\n  c_mount: { type: mount, path: /opt/sinter-acceptance }\n  d_link: { type: interface, name: sacnone0 }\n  e_name: { type: dns, name: sinter-acc.invalid }\n  f_tcp: { type: tcp, host: %s, port: 1 }\n  g_http: { type: http, url: "http://127.0.0.1:%s/missing" }\n' $KRP 127.0.0.1 $KRP > "$KB/r-bad.yaml"
+printf 'version: 1\nresources:\n  - id: conf\n    type: file\n    with: { path: %s, content: "v = 1\\n", owner: root, group: root, mode: "0644" }\n    notify: [again]\nhandlers:\n  - { id: again, service: %s, action: restart }\n' $KRC $KRU > "$KB/r-conf.yaml"
+
+# ---- v123-audit-running-state
+kbb r
+kbe free "$KRPRE" "[] port=0"
+if [ -z "$KBBAD" ]; then
+  kb_arm kr_restore
+  kbt "mkdir -m 755 $KRD && echo ok > $KRD/ok"; kbput $KRC 644 $'v = 1\n'
+  kbput $KRF 644 $'[Unit]\nDescription=Sinter acceptance web test\n[Service]\nExecStart=/usr/bin/python3 -m http.server '$KRP' --bind 127.0.0.1 --directory '$KRD$'\n'
+  kbt "sleep 2; systemctl daemon-reload; systemctl start -- $KRU; for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null http://127.0.0.1:$KRP/ok && break; sleep 1; done"
+  kbe setup "$(krp ActiveState)" active
+  KRU0=$(krunit)
+  kbs ro audit r-ok; kbe normal "$(kbrc ro):$(kbj ro 'd["status"]') $(krst ro)" "0:no_drift a_port=pass,b_process=pass,c_mount=pass,d_link=pass,e_name=pass,f_tcp=pass,g_http=pass"
+  kra ro0 r-ok; kbe normal-text "$(kbrc ro0) listed=$(grep -c '^PASS' "$KB/ro0.out") $(grep '^checks:' "$KB/ro0.out")" "0 listed=0 checks: 7 total, 7 pass, 0 unhealthy, 0 not_confirmed, 0 errors"
+  kbs rb audit r-bad; kbe abnormal "$(kbrc rb):$(kbj rb 'd["status"]') $(krst rb)" "7:unhealthy a_port=unhealthy,b_process=unhealthy,c_mount=unhealthy,d_link=unhealthy,e_name=unhealthy,f_tcp=unhealthy,g_http=unhealthy"
+  kra rb0 r-bad; kbe abnormal-text "$(kbrc rb0) listed=$(grep -cE '^UNHEALTHY [a-g]_[a-z]+ \[' "$KB/rb0.out") $(kbhas rb0 '127.0.0.1:'$KRP'/missing: observed=HTTP 404 desired=HTTP 200')" "7 listed=7 yes"
+  KB_NOSUDO=1 kbs rn audit r-ok; KB_NOSUDO=1 kbs rs audit r-ok --audit-policy strict
+  kbe without-root "$(kbrc rn) $(krst rn | cut -d, -f1) strict=$(kbrc rs)" "0 a_port=not_confirmed strict=8"
+  kbs rp plan r-ok; kbs ra apply r-ok; kbe plan-and-apply-look-at-nothing "$(kbrc rp)$(kbrc ra) $(kbj rp 'str("checks" in d)')$(kbj ra 'str("checks" in d)')" "00 FalseFalse"
+  kbe nothing-changed "$([ -n "$KRU0" ] && [ "$(krunit)" = "$KRU0" ] && echo same || echo CHANGED) query=$(cat "$KB"/r[a-z]*.out "$KB"/r[a-z]*.err | grep -c 'sacquery')" "same query=0"
+fi
+if kbok 9; then check v123-audit-running-state ok "seven check types on a disposable unit: as declared (exit 0, only counted), not as declared (exit 7, each with what was observed), not known without root (exit 0, strict 8); plan and apply ignore them; unit, files and times unchanged"
+else check v123-audit-running-state FAIL "$(kbwhy 9)"; kbdiag ro rb rn; fi
+
+# ---- v123-audit-detail-levels
+kbb rd
+kbe unit "$([ -n "${KRU0:-}" ] && krp ActiveState)" active
+if [ -z "$KBBAD" ]; then
+  kra d1 r-ok --detail; kra d1s r-ok -d; kra d2 r-ok --full-detail; kra d2s r-ok -dd; kra e1 r-bad -d; kra e2 r-bad -dd
+  kbe exit-codes "$(kbrc d1)$(kbrc d1s)$(kbrc d2)$(kbrc d2s)$(kbrc e1)$(kbrc e2)" 000077
+  sed -i 's/  [0-9]* ms$//' "$KB/d1.out" "$KB/d1s.out"
+  kbe short-forms "$(krsame d1 d1s) $(krsame d2 d2s) levels=$(krsame d1 d2)" "same same levels=DIFFERENT"
+  kbe one-line-each "$(grep -cE '^PASS +(port|process|mount|interface|dns|tcp|http) ' "$KB/d1.out") $(grep -cE "^PASS +port +127\.0\.0\.1 $KRP/tcp +listening \(python3" "$KB/d1.out") expected=$(grep -c 'Expected' "$KB/d1.out")" "7 1 expected=0"
+  kbe full "$(grep -c '^ *Expected : ' "$KB/d2.out") $(grep -c '^ *Observed : ' "$KB/d2.out") $(grep -cE '^ *PID +: [0-9]+' "$KB/d2.out" | awk '{ print ($1 >= 2) ? "pid" : "NO-PID" }')" "7 7 pid"
+  kbs j0 audit r-bad; kbs j2 audit r-bad --full-detail; kbe json-has-no-levels "$(krsame j0 j2)" same
+  kbs j1 audit r-ok; kra x1 r-ok --format junit; kra x2 r-bad --format junit; kbe junit-xml "$(kbrc x1)$(kbrc x2) $(krxml x1 j1) $(krxml x2 j0)" "07 agree agree"
+fi
+if kbok 7; then check v123-audit-detail-levels ok "-d is --detail and -dd is --full-detail; one line, then expected, observed and evidence; the same exit codes, JSON unchanged; --format junit counts what JSON counts"
+else check v123-audit-detail-levels FAIL "$(kbwhy 7)"; kbdiag d1 d2 e1 j2 x2; fi
+
+# ---- v123-audit-loaded-config: FR-038, the finding only
+kbb rl
+kbe unit "$([ -n "${KRU0:-}" ] && krp ActiveState)" active
+if [ -z "$KBBAD" ]; then
+  kbs l1 audit r-conf; kbe service-newer "$(kbrc l1) $(krlc l1)" "0 none"
+  kbt "sleep 2; printf 'v = 1\n' > $KRC"; KRU1=$(krunit)
+  kbs l2 audit r-conf; kbs l3 audit r-conf --audit-policy strict
+  kbe file-newer "$(kbrc l2) $(krlc l2) strict=$(kbrc l3) $([ "$(krunit)" = "$KRU1" ] && echo untouched || echo TOUCHED)" "0 $KRU:not_confirmed strict=8 untouched"
+  kbs l4 apply r-conf; kbs l5 audit r-conf; kbe apply-does-not-make-up "$(kbrc l4):$(kbj l4 'ch("conf")') $(krlc l5)" "0:none $KRU:not_confirmed"
+  kbt "sleep 2; systemctl restart -- $KRU"; kbs l6 audit r-conf; kbe after-restart "$(kbrc l6) $(krlc l6)" "0 none"
+fi
+kb_undo kr_restore; kbe restored "$?" 0
+if kbok 6; then check v123-audit-loaded-config ok "a file written after the last start of the service it notifies is NOT_CONFIRMED (strict: exit 8), never unhealthy, and not after a restart; audit restarts nothing; a later apply does not run the handler (known limit FR-038)"
+else check v123-audit-loaded-config FAIL "$(kbwhy 6)"; kbdiag l1 l2 l5 l6; fi
+fi # acc_run v123-audit-running
+
+if acc_run v123-backup-history; then
+KHD=/opt/sinter-acceptance/state/v123bk; KHF=$KHD/app.conf; KHS=$KHD/store
+kh_restore() { kbr "rm -rf /opt/sinter-acceptance/state/v123bk"; local l; l=$(kbleft $KHD); echo "V123_KB_BACKUP_RESTORE left=[$l]"; [ -z "$l" ]; }
+khrec() { printf 'version: 1\nbackup:\n  directory: %s\n  timestamp: false\n  paths: [%s]\nresources:\n  - id: conf\n    type: file\n    with: { path: %s, content: "v = %s\\n", owner: root, group: root, mode: "0640" }\n' $KHS $KHF $KHF "$1" > "$KB/h$1.yaml"; }
+khls() { kbt "cd $KHS 2> /dev/null && find . -type f -name 'app.conf*' -exec cat {} + | sort | tr '\n' ',' ; find . -type f -name app.conf -exec stat -c '%a:%u' {} \; ; find . -type f -name app.conf -exec cat {} \;" | tr '\n' ' '; }
+kbb h
+kbe free "[$(kbleft $KHD)]" "[]"
+if [ -z "$KBBAD" ]; then
+  kb_arm kh_restore; kbt "mkdir -m 755 $KHD"; kbput $KHF 640 $'v = 0\n'; for i in 1 2 3; do khrec $i; done
+  kbs h1 apply h1; kbe first "$(kbrc h1) $(khls)" "0 v = 0,640:0 v = 0 "
+  kbt "sleep 2"; kbs h2 apply h2; kbe changed "$(kbrc h2) $(khls)" "0 v = 0,v = 1,640:0 v = 1 "
+  kbs h3 apply h2; kbe current-state "$(kbrc h3):$(kbj h3 'ch("conf")') $(khls)" "0:none v = 0,v = 1,v = 2,640:0 v = 2 "
+  kbs h4 apply h2; kbe same-state-once "$(kbrc h4) $(khls)" "0 v = 0,v = 1,v = 2,640:0 v = 2 "
+fi
+kb_undo kh_restore; kbe restored "$?" 0
+if kbok 6; then check v123-backup-history ok "timestamp: false keeps each state once, the newest under the original name with its mode and owner, earlier ones beside it; the same state again adds no copy"
+else check v123-backup-history FAIL "$(kbwhy 6)"; kbdiag h1 h2 h3 h4; fi
+fi # acc_run v123-backup-history
+# END v123-kb-running
+
 # BEGIN v122-kb-end
 kb_undo_all; trap - EXIT TERM HUP INT
 rm -rf "${S:?}/v122kb"

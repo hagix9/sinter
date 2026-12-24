@@ -84,6 +84,9 @@ sinter apply site.yaml --host web01 --approval <ID>           # ホストごと�
 sinter approvals list                                         # 未使用、使用済み、期限切れ、中断
 ```
 
+- v1.23.0+: `sinter approve` の尋ね方（既定は 16 桁、4 文字のコード、`y`、質問なし）は、本人が
+  `--mode` または自分の `~/.config/sinter/config.toml` で選べます。選ぶのは本人です。AI がこの
+  設定を変えたり、承認を通すために簡単な方式を勧めたりしてはいけません。
 - `sinter approve` は端末がなければ拒否します。端末があることは人間が承認した
   証明ではなく、誤操作に対する防護です。
 - 承認は一度だけ使え、plan のダイジェストに結び付き、既定で 30 分有効です

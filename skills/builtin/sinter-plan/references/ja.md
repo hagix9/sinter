@@ -24,14 +24,14 @@ plan を得る方法:
 ## テキスト出力
 
 `== Sinter PLAN ==` と `target facts:` 行（ホスト名、OS、ファミリ、バージョン、
-アーキテクチャ）で始まります。各リソースは `CHANGED  motd [file] known/normal`
+アーキテクチャ）で始まります。各リソースは `WILL CHANGE  motd [file] known/normal`（v1.23.0 から。以前は `CHANGED`）
 のような 1 行と、差分または理由を表示します。
 
 | ステータス | plan での意味 |
 |---|---|
 | `ok` | 既にあるべき状態。 |
-| `CHANGED` | 変更される予定。エラーではない。 |
-| `POSSIBLE` | 変更が起こり得るが確認できない。 |
+| `WILL CHANGE` | 変更される予定（v1.23.0 から。以前は `CHANGED`）。エラーではない。 |
+| `POSSIBLE` | 変更の可能性がある。apply の前には分からない（v1.23.0 から。以前は多くが `?`）。 |
 | `FAILED` | plan できない。後続のリソースは blocked。 |
 | `INDET` | 結果不明（主に apply のステータス）。 |
 | `skip` | `when` が偽。 |
@@ -44,7 +44,7 @@ plan を得る方法:
 - `pending handlers` には通知されたハンドラがすべて並びます。plan はハンドラを
   実行しません。
 - `manager reloads (systemd daemon-reload):` は apply が行う reload の一覧です。
-  未適用のユニット変更に依存するサービスは `?`（"deferred/unknown until manager
+  未適用のユニット変更に依存するサービスは `POSSIBLE`（v1.23.0 から。以前は `?`、"deferred/unknown until manager
   synchronization at apply"）と表示されます。「変更なし」でも失敗でもありません。
 - `needs root:` の注記（v1.5.2 から既定で表示）は、root ログインも `--sudo` も
   使っていない場合に root でしかできない変更を示します。実行する人が権限を加え
@@ -79,7 +79,7 @@ stdout に 1 つのオブジェクト: `mode: "plan"`、`status`（`success` 終
 
 ## unknown、possible、indeterminate
 
-- **plan 側の unknown**（`?`、`unknown: true`）: そのリソースのプレビューが不完全
+- **plan 側の unknown**（`POSSIBLE`、`unknown: true`）: そのリソースのプレビューが不完全
   です。何も変更されていません。plan を示すときはそのようなリソースをすべて挙げて
   ください。効果は apply 後にしか分かりません。
 - **possible な変更**（`change: possible`）: 変更が起きた・起き得るが確認できません。
@@ -99,7 +99,7 @@ SSH 接続を切る可能性のあるリソース（firewalld 0.3.0、`nm_connec
 
 | コード | 意味 |
 |---|---|
-| 0 | plan 完了。差分（`CHANGED`）があっても 0。 |
+| 0 | plan 完了。差分（`WILL CHANGE`）があっても 0。 |
 | 2 | 接続前の検証・使用法のエラー。 |
 | 3 | 接続・能力・セキュリティのエラー。 |
 | 4 | plan を安全に完了できなかった（`plan_error`）。v1.18.0 からは、plan で失敗した `when` はそのリソースだけを `FAILED`（`condition.result` が `error`）にし、依存先は blocked、ほかは plan を続けます。 |
@@ -113,6 +113,6 @@ SSH 接続を切る可能性のあるリソース（firewalld 0.3.0、`nm_connec
    では実行していないと説明）、停止・無効化されるサービス、再起動や reload を行う
    ハンドラ、既存ファイルの内容の置き換え、owner / group / mode の変更、接続リスク
    リソース、root が必要なもの。
-3. unknown（`?`）と possible の結果をすべて挙げます。
+3. unknown と possible（`POSSIBLE`） の結果をすべて挙げます。
 4. plan はプレビューであり、適用するかどうかはコントローラ上で CLI を使うその人
    自身の判断であると伝えます。apply を行わず、拒否を回避する方法も提案しません。

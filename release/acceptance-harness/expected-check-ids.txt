@@ -151,4 +151,8 @@ v122-weak-deps-dnf
 v122-writable-half-refused
 v122-writable-old-form-refused
 v122-writable-publish
+v123-audit-detail-levels
+v123-audit-loaded-config
+v123-audit-running-state
+v123-backup-history
 version-output

@@ -280,7 +280,7 @@ impl Engine {
     /// others (`stat` without following a final link); anything else (a
     /// link, another type, another owner, a writable file, a failed or
     /// ambiguous observation) stops here: the path stays unknown.
-    fn risk_ss_program(&mut self) -> Option<&'static str> {
+    pub(crate) fn risk_ss_program(&mut self) -> Option<&'static str> {
         use crate::targetfs::ObjKind;
         for p in ["/usr/bin/ss", "/usr/sbin/ss"] {
             match self.fs.inspect(p) {

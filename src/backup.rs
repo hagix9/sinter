@@ -52,6 +52,11 @@ pub enum BackupStatus {
     Planned,
     /// Apply: copied into the run directory.
     BackedUp,
+    /// Apply, `timestamp: false`: it differed from the last backup, which
+    /// keeps a dated name; the new copy has the undated one.
+    Updated,
+    /// Apply, `timestamp: false`: the same as the last backup; nothing kept.
+    Unchanged,
     /// Apply: the path did not exist; nothing to copy.
     Absent,
     /// Apply: copying this path failed (backup failure report only).
@@ -69,6 +74,8 @@ impl BackupStatus {
         match self {
             BackupStatus::Planned => "planned",
             BackupStatus::BackedUp => "backed_up",
+            BackupStatus::Updated => "updated",
+            BackupStatus::Unchanged => "unchanged",
             BackupStatus::Absent => "absent",
             BackupStatus::Failed => "failed",
             BackupStatus::NotRun => "not_run",
@@ -85,8 +92,134 @@ pub struct BackupEntry {
     pub kind: Option<&'static str>,
     /// Copy location on the target when copied.
     pub destination: Option<String>,
-    /// The store this path goes to, when known.
+    /// The store this path goes to, when known (with `timestamp`, the host's
+    /// directory in it).
     pub store: Option<String>,
+    /// `updated`: where the backup that was the last one until now is kept.
+    pub previous: Option<String>,
+    /// Something the reader should know about this backup.
+    pub note: Option<String>,
+}
+
+impl BackupEntry {
+    fn bare(path: &str, status: BackupStatus) -> BackupEntry {
+        BackupEntry {
+            path: path.to_string(),
+            status,
+            kind: None,
+            destination: None,
+            store: None,
+            previous: None,
+            note: None,
+        }
+    }
+}
+
+/// How one path is stored (DESIGN §40.12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    /// No `timestamp`: `<store>/<run id>/<path>`, as before v1.23.0.
+    Run,
+    /// `timestamp: true`: `<store>/<host>/<run id>/<path>`.
+    HostRun,
+    /// `timestamp: false`: `<store>/<host>/<path>`, kept once per state.
+    HostLatest,
+}
+
+/// Where a run stores its backups: what the recipe says per path, then the
+/// project file, then the defaults.
+#[derive(Debug, Clone, Copy)]
+pub struct Settings<'a> {
+    pub stores: &'a BTreeMap<String, String>,
+    /// `backup.timestamp` of the recipe that declares the path.
+    pub timestamps: &'a BTreeMap<String, bool>,
+    /// The project file's `backup.directory` and `backup.timestamp`.
+    pub named_store: Option<&'a str>,
+    pub timestamp: Option<bool>,
+    /// The name the inventory (or `--host`) gives this target.
+    pub host: &'a str,
+}
+
+impl Settings<'_> {
+    fn layout(&self, path: &str) -> Layout {
+        match self.timestamps.get(path).copied().or(self.timestamp) {
+            None => Layout::Run,
+            Some(true) => Layout::HostRun,
+            Some(false) => Layout::HostLatest,
+        }
+    }
+
+    fn root<'b>(&'b self, path: &str, default: &'b str) -> &'b str {
+        self.stores
+            .get(path)
+            .map(String::as_str)
+            .or(self.named_store)
+            .unwrap_or(default)
+    }
+
+    /// The host's directory in a store.
+    fn host_dir(&self, root: &str) -> String {
+        format!("{}/{}", root, host_component(self.host))
+    }
+
+    /// The stores the run uses with a per-host directory, each once, with
+    /// the paths kept once per state there.
+    fn host_stores<'p>(&self, paths: &'p [String], default: &str) -> Vec<(String, Vec<&'p str>)> {
+        let mut out: Vec<(String, Vec<&str>)> = Vec::new();
+        for p in paths {
+            let layout = self.layout(p);
+            if layout == Layout::Run {
+                continue;
+            }
+            let root = self.root(p, default);
+            let i = out.iter().position(|(r, _)| r == root).unwrap_or_else(|| {
+                out.push((root.to_string(), Vec::new()));
+                out.len() - 1
+            });
+            if layout == Layout::HostLatest {
+                out[i].1.push(p);
+            }
+        }
+        out
+    }
+}
+
+/// The directory name of a host: the inventory's name when it is a plain one,
+/// else its plain characters and a digest, so that no name can lead anywhere
+/// else and two names never share a directory by accident (the directory's
+/// marker records the whole name as well).
+pub fn host_component(name: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    if name.len() <= 100
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name.chars().all(plain)
+    {
+        return name.to_string();
+    }
+    let kept: String = name
+        .chars()
+        .map(|c| if plain(c) { c } else { '_' })
+        .take(80)
+        .collect();
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(name.as_bytes());
+    let hex: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+    format!("h{kept}-{hex}")
+}
+
+/// The first component of a path may not be one of the names Sinter uses in a
+/// host's directory.
+fn check_reserved(paths: &[&str]) -> Result<()> {
+    match paths.iter().find(|p| p.starts_with("/.sinter-")) {
+        Some(p) => Err(SinterError::apply(format!(
+            "backup path {p}: names that start with .sinter- at the root are Sinter's own in a \
+             per-host backup directory"
+        ))),
+        None => Ok(()),
+    }
+}
+
+fn relative<'a>(paths: &[&'a str]) -> Vec<&'a str> {
+    paths.iter().map(|p| p.trim_start_matches('/')).collect()
 }
 
 #[derive(Debug, Clone)]
@@ -186,13 +319,7 @@ pub fn with_skipped(report: Option<BackupReport>, skipped: &[String]) -> Option<
     });
     for p in skipped {
         if !r.entries.iter().any(|e| &e.path == p) {
-            r.entries.push(BackupEntry {
-                path: p.clone(),
-                status: BackupStatus::Skipped,
-                kind: None,
-                destination: None,
-                store: None,
-            });
+            r.entries.push(BackupEntry::bare(p, BackupStatus::Skipped));
         }
     }
     Some(r)
@@ -216,17 +343,31 @@ pub fn planned_in(
         entries: paths
             .iter()
             .map(|p| BackupEntry {
-                path: p.clone(),
-                status: BackupStatus::Planned,
-                kind: None,
-                destination: None,
                 store: stores
                     .get(p)
                     .cloned()
                     .or_else(|| fallback.map(str::to_string)),
+                ..BackupEntry::bare(p, BackupStatus::Planned)
             })
             .collect(),
     }
+}
+
+/// [`planned_in`] for every layout: where apply would keep each path.
+pub(crate) fn planned_for(paths: &[String], set: &Settings<'_>, default: &str) -> BackupReport {
+    let mut r = planned_in(paths, set.stores, Some(set.named_store.unwrap_or(default)));
+    for e in &mut r.entries {
+        let layout = set.layout(&e.path);
+        if layout == Layout::Run {
+            continue;
+        }
+        let dir = set.host_dir(set.root(&e.path, default));
+        if layout == Layout::HostLatest {
+            e.destination = Some(format!("{dir}{}", e.path));
+        }
+        e.store = Some(dir);
+    }
+    r
 }
 
 /// A store path from a recipe or a project file: absolute, normalized, not
@@ -535,16 +676,11 @@ pub fn check_declared_stores(paths: &[String], stores: &BTreeMap<String, String>
     Ok(())
 }
 
-/// The stores of one run in the order of the declaration, each once, and the store
-/// of each path: its own, else `fallback`.
-fn stores_of<'a>(
-    paths: &'a [String],
-    stores: &'a BTreeMap<String, String>,
-    fallback: &'a str,
-) -> Vec<&'a str> {
+/// The stores of one run in the order of the declaration, each once.
+fn roots_of<'a>(paths: &'a [String], set: &'a Settings<'a>, default: &'a str) -> Vec<&'a str> {
     let mut roots: Vec<&str> = Vec::new();
     for p in paths {
-        let root = stores.get(p).map_or(fallback, String::as_str);
+        let root = set.root(p, default);
         if !roots.contains(&root) {
             roots.push(root);
         }
@@ -552,17 +688,21 @@ fn stores_of<'a>(
     roots
 }
 
+/// Whether the operator named this store, so that only its last directory is
+/// Sinter's to make.
+fn is_named(root: &str, default: &str, set: &Settings<'_>) -> bool {
+    root != default || set.named_store == Some(root) || set.stores.values().any(|d| d == root)
+}
+
 /// The checks of every store a plan would use, read-only: what apply would refuse
 /// before it makes anything. `named` is the project file's store.
 pub(crate) fn check_planned_stores(
     fs: &mut TargetFs,
     paths: &[String],
-    stores: &BTreeMap<String, String>,
-    named: Option<&str>,
+    set: &Settings<'_>,
 ) -> Result<()> {
     let default = store_root(fs.sudo(), &fs.home_env());
-    let fallback = named.unwrap_or(&default);
-    let roots = stores_of(paths, stores, fallback);
+    let roots = roots_of(paths, set, &default);
     for (i, a) in roots.iter().enumerate() {
         for b in &roots[i + 1..] {
             check_stores_apart(a, b)?;
@@ -574,8 +714,33 @@ pub(crate) fn check_planned_stores(
     // In the order apply checks: the content of `.pem` paths before any store.
     check_backup_contents(fs, paths)?;
     for root in &roots {
-        if *root != default || named == Some(*root) || stores.values().any(|d| d == root) {
+        if is_named(root, &default, set) {
             check_named_store(fs, root, paths)?;
+        }
+    }
+    // A host's directory that is there already: whose it is, and whether each
+    // path has its name to itself. Read-only.
+    for (root, latest) in set.host_stores(paths, &default) {
+        check_reserved(&latest)?;
+        let dir = set.host_dir(&root);
+        let st = match fs.inspect(&root)?.kind {
+            ObjKind::Dir => fs.inspect(&dir)?,
+            _ => continue,
+        };
+        match st.kind {
+            ObjKind::Absent => {}
+            ObjKind::Dir => {
+                check_existing_store_dir(fs, &dir, &st)?;
+                fs.check_trusted_parents_strict(&format!("{dir}/run"))?;
+                fs.dedup_check(&dir, set.host, &relative(&latest))?;
+            }
+            other => {
+                return Err(SinterError::apply(format!(
+                    "backup store path {} is a {}, not a directory",
+                    dir,
+                    other.describe()
+                )))
+            }
         }
     }
     Ok(())
@@ -624,13 +789,7 @@ fn fail(p: &Progress<'_>, e: SinterError) -> SinterError {
         } else {
             BackupStatus::NotRun
         };
-        entries.push(BackupEntry {
-            path: path.clone(),
-            status,
-            kind: None,
-            destination: None,
-            store: None,
-        });
+        entries.push(BackupEntry::bare(path, status));
     }
     let mut err = SinterError::apply(format!(
         "backup failed; no resource was executed: {}{}",
@@ -708,15 +867,59 @@ fn check_existing_store_dir(fs: &TargetFs, dir: &str, st: &crate::targetfs::Stat
 pub(crate) fn perform(
     fs: &mut TargetFs,
     paths: &[String],
-    stores: &BTreeMap<String, String>,
+    set: &Settings<'_>,
     run_id: &str,
-    named_store: Option<&str>,
     stage: &mut StageTracker<'_>,
+) -> Result<BackupReport> {
+    // The private directories of a `timestamp: false` run. They never hold a
+    // finished backup, so they go when the run is done with them.
+    let mut stages: Vec<String> = Vec::new();
+    let out = perform_in(fs, paths, set, run_id, stage, &mut stages);
+    let name = stage_dir(run_id);
+    let mut left: Option<String> = None;
+    for dir in &stages {
+        let gone = fs
+            .mutation_permit()
+            .and_then(|permit| fs.dedup_drop(&permit, dir, &name));
+        if gone.is_err() {
+            left = Some(format!("{dir}/{name}"));
+        }
+    }
+    match (out, left) {
+        (Ok(mut r), Some(l)) => {
+            if let Some(e) = r.entries.last_mut() {
+                e.note = Some(format!(
+                    "the working directory {l} could not be removed; it is not a backup"
+                ));
+            }
+            Ok(r)
+        }
+        (Err(mut e), Some(l)) => {
+            e.message = format!(
+                "{}; the working directory {l} is left, it is not a backup",
+                e.message
+            );
+            Err(e)
+        }
+        (out, None) => out,
+    }
+}
+
+fn stage_dir(run_id: &str) -> String {
+    format!(".sinter-stage-{run_id}")
+}
+
+fn perform_in(
+    fs: &mut TargetFs,
+    paths: &[String],
+    set: &Settings<'_>,
+    run_id: &str,
+    stage: &mut StageTracker<'_>,
+    stages: &mut Vec<String>,
 ) -> Result<BackupReport> {
     let sudo = fs.sudo();
     let home = fs.home_env();
     let default = store_root(sudo, &home);
-    let fallback = named_store.unwrap_or(&default);
     let before_store = Progress {
         run_id,
         paths,
@@ -726,7 +929,7 @@ pub(crate) fn perform(
     };
     check_declared_overlap(paths).map_err(|e| fail(&before_store, e))?;
     check_backup_contents(fs, paths).map_err(|e| fail(&before_store, e))?;
-    let roots = stores_of(paths, stores, fallback);
+    let roots = roots_of(paths, set, &default);
     for (i, a) in roots.iter().enumerate() {
         for b in &roots[i + 1..] {
             check_stores_apart(a, b).map_err(|e| fail(&before_store, e))?;
@@ -734,6 +937,10 @@ pub(crate) fn perform(
         for p in paths {
             check_overlap(p, a).map_err(|e| fail(&before_store, e))?;
         }
+    }
+    let host_stores = set.host_stores(paths, &default);
+    for (_, latest) in &host_stores {
+        check_reserved(latest).map_err(|e| fail(&before_store, e))?;
     }
     // Every store is checked and made before the first copy, so a store that
     // cannot be used stops the apply with nothing copied.
@@ -743,7 +950,7 @@ pub(crate) fn perform(
             run_dirs: &run_dirs,
             ..before_store
         };
-        if *root == default && named_store != Some(*root) && !stores.values().any(|d| d == root) {
+        if !is_named(root, &default, set) {
             // Create the store chain below an existing trusted base.
             for d in &store_chain(sudo, &home) {
                 ensure_dir(fs, d).map_err(|e| fail(&failing, e))?;
@@ -753,42 +960,92 @@ pub(crate) fn perform(
             check_named_store(fs, root, paths).map_err(|e| fail(&failing, e))?;
             ensure_dir(fs, root).map_err(|e| fail(&failing, e))?;
         }
-        let run_dir = format!("{}/{}", root, run_id);
-        fs.check_trusted_parents_strict(&run_dir)
-            .map_err(|e| fail(&failing, e))?;
-        let permit = fs.mutation_permit()?;
-        // Plain (non `-p`) mkdir, mode 0700 from the start: an existing run
-        // directory is a collision and fails. It is not ours, so the failure
-        // report does not name it.
-        fs.mkdir_private(&permit, &run_dir).map_err(|e| {
-            fail(
-                &failing,
-                SinterError::apply(format!(
-                    "cannot create backup run directory {} (collision or store error): {}",
-                    run_dir, e.message
-                )),
-            )
-        })?;
-        run_dirs.push(run_dir.clone());
-        let created = Progress {
-            run_dirs: &run_dirs,
-            ..before_store
-        };
-        fs.chmod(&permit, &run_dir, 0o700)
-            .map_err(|e| fail(&created, e))?;
+        // The directories this run copies into.
+        let mut bases: Vec<String> = Vec::new();
+        if paths
+            .iter()
+            .any(|p| set.root(p, &default) == *root && set.layout(p) == Layout::Run)
+        {
+            bases.push(format!("{root}/{run_id}"));
+        }
+        if let Some((_, latest)) = host_stores.iter().find(|(r, _)| r == root) {
+            let dir = set.host_dir(root);
+            ensure_dir(fs, &dir).map_err(|e| fail(&failing, e))?;
+            fs.check_trusted_parents_strict(&format!("{dir}/run"))
+                .map_err(|e| fail(&failing, e))?;
+            let permit = fs.mutation_permit()?;
+            fs.dedup_open(&permit, &dir, set.host, &relative(latest))
+                .map_err(|e| fail(&failing, e))?;
+            if paths
+                .iter()
+                .any(|p| set.root(p, &default) == *root && set.layout(p) == Layout::HostRun)
+            {
+                bases.push(format!("{dir}/{run_id}"));
+            }
+            if !latest.is_empty() {
+                bases.push(format!("{dir}/{}", stage_dir(run_id)));
+            }
+        }
+        for run_dir in bases {
+            let failing = Progress {
+                run_dirs: &run_dirs,
+                ..before_store
+            };
+            fs.check_trusted_parents_strict(&run_dir)
+                .map_err(|e| fail(&failing, e))?;
+            let permit = fs.mutation_permit()?;
+            // Plain (non `-p`) mkdir, mode 0700 from the start: an existing run
+            // directory is a collision and fails. It is not ours, so the failure
+            // report does not name it.
+            fs.mkdir_private(&permit, &run_dir).map_err(|e| {
+                fail(
+                    &failing,
+                    SinterError::apply(format!(
+                        "cannot create backup run directory {} (collision or store error): {}",
+                        run_dir, e.message
+                    )),
+                )
+            })?;
+            match run_dir.strip_suffix(&format!("/{}", stage_dir(run_id))) {
+                Some(dir) => stages.push(dir.to_string()),
+                None => run_dirs.push(run_dir.clone()),
+            }
+            let created = Progress {
+                run_dirs: &run_dirs,
+                ..before_store
+            };
+            fs.chmod(&permit, &run_dir, 0o700)
+                .map_err(|e| fail(&created, e))?;
+        }
     }
 
     let permit = fs.mutation_permit()?;
     let mut entries: Vec<BackupEntry> = Vec::new();
     for p in paths {
         stage.item_started(None);
-        let root = stores.get(p).map_or(fallback, String::as_str);
-        let run_dir = format!("{}/{}", root, run_id);
-        match copy_one(fs, &permit, p, &run_dir) {
-            Ok(mut entry) => {
-                entry.store = Some(root.to_string());
-                entries.push(entry);
+        let root = set.root(p, &default);
+        let layout = set.layout(p);
+        let (base, store) = match layout {
+            Layout::Run => (format!("{root}/{run_id}"), root.to_string()),
+            Layout::HostRun => (
+                format!("{}/{run_id}", set.host_dir(root)),
+                set.host_dir(root),
+            ),
+            Layout::HostLatest => (
+                format!("{}/{}", set.host_dir(root), stage_dir(run_id)),
+                set.host_dir(root),
+            ),
+        };
+        let copied = copy_one(fs, &permit, p, &base).and_then(|mut entry| {
+            // Compared and published only once the whole copy is there.
+            if layout == Layout::HostLatest && entry.status == BackupStatus::BackedUp {
+                settle(fs, &permit, &store, &stage_dir(run_id), &mut entry)?;
             }
+            entry.store = Some(store);
+            Ok(entry)
+        });
+        match copied {
+            Ok(entry) => entries.push(entry),
             Err(e) => {
                 let at = Progress {
                     run_dirs: &run_dirs,
@@ -796,13 +1053,21 @@ pub(crate) fn perform(
                     failed: Some(p),
                     ..before_store
                 };
+                let kept = if layout == Layout::HostLatest {
+                    "; the earlier backups of this path are kept"
+                } else {
+                    ""
+                };
                 return Err(fail(
                     &at,
-                    SinterError::apply(format!("{}: {}", p, e.message)),
+                    SinterError::apply(format!("{}: {}{kept}", p, e.message)),
                 ));
             }
         }
     }
+    // Where the backups of this run are: its run directories and the host
+    // directories it published into.
+    run_dirs.extend(stages.iter().cloned());
     Ok(BackupReport {
         run_id: Some(run_id.to_string()),
         directory: match &run_dirs[..] {
@@ -812,6 +1077,45 @@ pub(crate) fn perform(
         directories: run_dirs,
         entries,
     })
+}
+
+/// Compare a staged copy with the last backup of its path and publish it if
+/// it is not the same (`fsdedup.sh`, on the target).
+fn settle(
+    fs: &mut TargetFs,
+    permit: &crate::targetfs::MutationPermit,
+    dir: &str,
+    stage: &str,
+    entry: &mut BackupEntry,
+) -> Result<()> {
+    use crate::targetfs::Settled;
+    let rel = entry.path.trim_start_matches('/').to_string();
+    let (settled, verified) = fs.dedup_settle(permit, dir, stage, &rel)?;
+    let undated = format!("{dir}/{rel}");
+    entry.destination = Some(undated.clone());
+    match settled {
+        Settled::New => {}
+        Settled::Unchanged => entry.status = BackupStatus::Unchanged,
+        Settled::Updated(suffix) => {
+            entry.status = BackupStatus::Updated;
+            entry.previous = Some(format!("{undated}.{suffix}"));
+        }
+        Settled::Older(suffix) => {
+            entry.destination = Some(format!("{undated}.{suffix}"));
+            entry.note = Some(
+                "another run made a later backup meanwhile, which stays the undated one"
+                    .to_string(),
+            );
+        }
+    }
+    if !verified {
+        entry.note = Some(
+            "kept as a new backup because it could not be compared in full with the last one \
+             (is getfattr, package attr, installed on the target?)"
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 fn copy_one(
@@ -838,13 +1142,7 @@ fn copy_one(
         if e.kind != crate::error::ErrorKind::Indeterminate
             && fs.absent_below_trusted_ancestors(path)
         {
-            return Ok(BackupEntry {
-                path: path.to_string(),
-                status: BackupStatus::Absent,
-                kind: None,
-                destination: None,
-                store: None,
-            });
+            return Ok(BackupEntry::bare(path, BackupStatus::Absent));
         }
         return Err(e);
     }
@@ -874,15 +1172,7 @@ fn copy_one(
         ));
     }
     let kind = match st.kind {
-        ObjKind::Absent => {
-            return Ok(BackupEntry {
-                path: path.to_string(),
-                status: BackupStatus::Absent,
-                kind: None,
-                destination: None,
-                store: None,
-            })
-        }
+        ObjKind::Absent => return Ok(BackupEntry::bare(path, BackupStatus::Absent)),
         ObjKind::File => "file",
         ObjKind::Dir => "directory",
         ObjKind::Symlink => "symlink",
@@ -900,11 +1190,9 @@ fn copy_one(
     }
     fs.backup_copy(permit, path, &dest)?;
     Ok(BackupEntry {
-        path: path.to_string(),
-        status: BackupStatus::BackedUp,
         kind: Some(kind),
         destination: Some(dest),
-        store: None,
+        ..BackupEntry::bare(path, BackupStatus::BackedUp)
     })
 }
 
@@ -935,13 +1223,7 @@ fn copy_from_tree(
     match st.kind {
         ObjKind::Absent => {
             fs.leave_tree();
-            return Ok(BackupEntry {
-                path: path.to_string(),
-                status: BackupStatus::Absent,
-                kind: None,
-                destination: None,
-                store: None,
-            });
+            return Ok(BackupEntry::bare(path, BackupStatus::Absent));
         }
         ObjKind::File => {}
         ObjKind::Dir => {
@@ -988,11 +1270,9 @@ fn copy_from_tree(
     fs.mkdir_p(permit, &format!("{}{}", run_dir, parent))?;
     fs.backup_tree_copy(permit, tree, path, &dest, acl)?;
     Ok(BackupEntry {
-        path: path.to_string(),
-        status: BackupStatus::BackedUp,
         kind: Some("file"),
         destination: Some(dest),
-        store: None,
+        ..BackupEntry::bare(path, BackupStatus::BackedUp)
     })
 }
 

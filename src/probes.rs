@@ -983,6 +983,8 @@ pub struct MountEntry {
     pub fstype: String,
     pub source: String,
     pub options: Vec<String>,
+    /// Options of the file system itself; a `mount` probe does not show them.
+    pub super_options: Vec<String>,
 }
 
 /// Undo the octal escapes of mountinfo (`\040` space, `\011` tab, `\012`
@@ -1032,6 +1034,10 @@ pub fn parse_mountinfo(text: &str) -> std::result::Result<Vec<MountEntry>, &'sta
             options: f[5].split(',').map(str::to_string).collect(),
             fstype: unescape_mount(f[sep + 1]).ok_or(cause::MALFORMED)?,
             source: unescape_mount(f[sep + 2]).ok_or(cause::MALFORMED)?,
+            super_options: f
+                .get(sep + 3)
+                .map(|o| o.split(',').map(str::to_string).collect())
+                .unwrap_or_default(),
         });
     }
     Ok(out)

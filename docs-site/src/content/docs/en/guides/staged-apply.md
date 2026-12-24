@@ -314,7 +314,8 @@ sinter apply network.yaml --inventory hosts.yaml --sudo web02 --approval <ID>
 ## Also good to know
 
 - `sinter apply` takes no lock on a host. Do not run two applies against the same host at
-  the same time, and do not run the script while someone else applies.
+  the same time, and do not run the script while someone else applies. See
+  [One apply per host at a time](/en/reference/cli/#one-apply-per-host-at-a-time).
 - [Tunnel apply](/en/guides/tunnel-apply/) refuses `command` resources and handlers, so a
   recipe cannot carry this health check there. Request the first host alone, check it from
   outside, then request the others.

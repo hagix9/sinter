@@ -40,6 +40,8 @@ NATIVE = "== observe platform arch=x86_64 virt=kvm cpu_tcg=no"
 STATEMENT = ("The listed required targets were not run for this candidate. They are recorded NOT-RUN, never PASS, "
              "and I accept the publication of this candidate without them.")
 REASON = "no approved RHEL subscription path"
+NOT_REQUIRED = "NOT-RUN: supported, not a standard acceptance target of this release (Owner ruling 2026-12-25)"
+FOUR = ["ubuntu2404", "ubuntu2604", "rocky9", "rocky10"]
 
 
 def load(path, name):
@@ -53,7 +55,8 @@ class RFixture(tvas.Fixture):
     """A complete /4 approval set: Tier R (or Tier F) with optional NOT-RUN
     targets, every target emulated under lima-qemu (or native under ssh)."""
 
-    def __init__(self, root, scope="representative", not_run=(), native=False):
+    def __init__(self, root, scope="representative", not_run=(), native=False, required=None):
+        self.required = list(required or LABELS)  # v1.23.0: Tier F may leave supported targets out
         self.na = 0
         self.marker = "tier-r"
         self.scope, self.not_run, self.native = scope, list(not_run), native
@@ -103,12 +106,12 @@ class RFixture(tvas.Fixture):
         (release/tier_order.py; synthetic, fixed times before the fixture runs)."""
         tier = {"full": "F", "representative": "R", "patch": "P"}[self.scope]
         rec = (json.dumps({"schema": "sinter-tier-assessment/1", "tier": tier, "acceptance_scope": self.scope,
-                           "required_targets": list(LABELS), "recorded_at": "2025-12-31T20:00:00Z"},
+                           "required_targets": list(self.required), "recorded_at": "2025-12-31T20:00:00Z"},
                           indent=2, sort_keys=True) + "\n").encode()
         self.tier_record = os.path.join(self.root, "tier", "TIER_ASSESSMENT.json")
         write(self.tier_record, rec)
         appr = (json.dumps({"schema": "sinter-tier-approval/1", "tier_record_sha256": H(rec), "tier": tier,
-                            "acceptance_scope": self.scope, "required_targets": list(LABELS),
+                            "acceptance_scope": self.scope, "required_targets": list(self.required),
                             "approved_at": "2025-12-31T21:00:00Z", "approved_by": "Owner",
                             "owner_statement_ref": "SYNTHETIC-TIER-APPROVAL"}, indent=2, sort_keys=True) + "\n").encode()
         self.tier_approval = os.path.join(self.root, "tier", "TIER-APPROVAL.json")
@@ -123,7 +126,7 @@ class RFixture(tvas.Fixture):
         return LEVELS[lb] if self.scope == "representative" else "full"
 
     def ran(self):
-        return [lb for lb in LABELS if lb not in self.not_run]
+        return [lb for lb in self.required if lb not in self.not_run]
 
     def _evidence(self):
         hdir = os.path.join(self.repo, "release/acceptance-harness")
@@ -131,7 +134,7 @@ class RFixture(tvas.Fixture):
         sums = "".join(f"{H(read(os.path.join(hdir, n), 'rb'))}  ./{n}\n" for n in sorted(RECORD))
         self.runtime_record = sums.encode()
         for i, lb in enumerate(LABELS):
-            if lb in self.not_run:
+            if lb not in self.ran():
                 continue
             rid = f"fixture-run-{lb}"
             d = os.path.join(self.evidence, "runs", rid)
@@ -172,6 +175,8 @@ class RFixture(tvas.Fixture):
     def _collect(self, rid, write_verdict=False):
         env = clean_env(SINTER_RC_COMMIT=self.rc, SINTER_EXP_ART=self.art_sha, SINTER_EXP_VER=f"sinter {VERSION}",
                         SINTER_ACCEPTANCE_SCOPE=self.scope)
+        if self.required != LABELS:
+            env["SINTER_P5_TARGETS"] = ",".join(self.required)
         p = run([sys.executable, "-I", os.path.join(self.repo, "release/acceptance-harness/collect-evidence.py"),
                  self.evidence] + (["--owner-exceptions", self.decision_path] if self.not_run else [])
                 + (["--write-verdict"] if write_verdict else []), env=env)
@@ -239,7 +244,7 @@ class RFixture(tvas.Fixture):
             targets.append(t)
         files["validation/linux-gate.log"] = b"== step root-test start\n== step root-test rc=0 end\n"
         man = {"schema": "sinter-acceptance-manifest/2", "acceptance_scope": self.scope,
-               "required_targets": list(LABELS),
+               "required_targets": list(self.required),
                "candidate": {"version": VERSION, "tag": f"v{VERSION}", "source_commit": self.rc,
                              "artifact": {"filename": os.path.basename(self.artifact), "sha256": self.art_sha,
                                           "size_bytes": os.path.getsize(self.artifact)},
@@ -249,6 +254,8 @@ class RFixture(tvas.Fixture):
                                      if p.startswith("harness/")]},
                "run": {"started_at": "2026-01-01T00:00:00Z", "finished_at": "2026-01-01T08:00:00Z"},
                "targets": targets, "verdict": "GO", "evidence_bundle": f"{stem}.tar.gz"}
+        if self.required != LABELS:
+            man["not_required_targets"] = [{"label": lb, "reason": NOT_REQUIRED} for lb in LABELS if lb not in self.required]
         if rep:
             man["target_levels"] = dict(LEVELS)
             man["compat_profile"] = {"version": self.profiles["version"], "sha256": psha}
@@ -392,8 +399,8 @@ class TierRGo(Base):
         self.assertNotIn("FAIL", p.stderr)
         self.assertIn("RESULT: PENDING_OWNER_APPROVAL (set valid", p.stdout)
         self.assertNotIn("WITH_EXCEPTIONS", p.stdout)
-        for line in (# the shipped profile: version 5 (v1.22.0 Phase 2-D-R1; version 4 was DNF NAME.ARCH, version 3 was the OD-P2B-2 kit revision)
-                     f"ACCEPTANCE scope=representative verdict=GO compat_profile=5 {H(self.f.profiles_raw)}",
+        for line in (# the shipped profile: version 6 (v1.23.0; version 5 was v1.22.0 Phase 2-D-R1; version 4 was DNF NAME.ARCH, version 3 was the OD-P2B-2 kit revision)
+                     f"ACCEPTANCE scope=representative verdict=GO compat_profile=6 {H(self.f.profiles_raw)}",
                      "TARGET alma9 level=compat profile=compat-alma verdict=PASS_PROFILE execution=emulated driver=lima-qemu",
                      "TARGET rocky9 level=full profile=- verdict=PASS execution=emulated driver=lima-qemu",
                      "G run 01 (last): one row per label that ran, PASS or (compat level) PASS_PROFILE",
@@ -629,6 +636,40 @@ class TierFWithExceptions(Base):
                          ("sinter-approval-set/4", "full", None))
         p = self.verify("--approved-digest", self.f.digest, "--approved-owner-exceptions-sha256", H(self.f.decision))
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+
+class TierFFourTargets(Base):
+    """v1.23.0 (Owner ruling 2026-12-25): the standard Tier F targets."""
+    KW = {"scope": "full", "native": True, "required": FOUR}
+
+    def test_four_targets_are_a_plain_go_set_that_names_the_not_run_targets(self):
+        p = self.verify(evidence=True)
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+        self.assertNotIn("FAIL", p.stderr)
+        self.assertEqual(self.meta()["schema"], "sinter-approval-set/3")
+        self.assertIn("not required (NOT-RUN, never PASS): rhel9, rhel10, alma9, alma10",
+                      read(os.path.join(self.set, "collector-record/runs/01/collect.txt")))
+        p = self.verify("--approved-digest", self.f.digest)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_a_dropped_standard_target_or_a_hidden_not_run_target_is_refused(self):
+        self.edit_manifest(lambda m: m.update(required_targets=FOUR[:3]), meta_too=False)
+        self.assertInvalid(self.verify(), "must require at least ubuntu2404, ubuntu2604, rocky9, rocky10")
+        self.setUp()
+        self.edit_manifest(lambda m: m.pop("not_required_targets"), meta_too=False)
+        self.assertInvalid(self.verify(), "not_required_targets must name exactly")
+
+    def test_make_refuses_a_manifest_without_an_approved_added_target(self):
+        f, keep = self.f, (self.f.tier_record, self.f.tier_approval, self.f.build_start)
+        f.root, root, f.required = self.work, f.root, FOUR + ["rhel9"]  # the Owner approved one more target
+        try:
+            f._tier_order()
+            p = f.make(os.path.join(self.work, "refused"))
+        finally:
+            f.root, f.required = root, list(FOUR)
+            f.tier_record, f.tier_approval, f.build_start = keep
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("does not require these approved targets: rhel9", p.stderr)
 
 
 class OldSetsUnchanged(unittest.TestCase):

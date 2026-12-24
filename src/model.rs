@@ -191,6 +191,9 @@ pub struct Model {
     /// The store a recipe names for a path of `backups` (DESIGN §40.6). A path not
     /// here goes to the project file's store, else the default one.
     pub backup_stores: BTreeMap<String, String>,
+    /// `backup.timestamp` of the recipe that declares a path (DESIGN §40.12);
+    /// a path not here follows the project file, else the layout without it.
+    pub backup_timestamps: BTreeMap<String, bool>,
     /// The resources a path of `backups` is declared for (`resources` of a
     /// `backup.paths` entry, DESIGN §49.6). A path not here belongs to the
     /// recipe as a whole.
@@ -223,6 +226,9 @@ pub struct Model {
     /// The probes the entry recipe declares (v1.18.0 F3), resolved. Empty
     /// without `probes:`.
     pub probes: Vec<crate::probes::ProbeSpec>,
+    /// The checks the entry recipe declares for audit (v1.23.0), resolved.
+    /// Plan and apply never read them.
+    pub checks: Vec<crate::checks::CheckSpec>,
 }
 
 #[derive(Debug, Clone)]
@@ -277,6 +283,7 @@ impl Model {
             register_producers: BTreeMap::new(),
             backups: Vec::new(),
             backup_stores: BTreeMap::new(),
+            backup_timestamps: BTreeMap::new(),
             backup_resources: BTreeMap::new(),
             backups_skipped: Vec::new(),
             secret_writes: Vec::new(),
@@ -285,6 +292,7 @@ impl Model {
             plugins: None,
             var_files: Vec::new(),
             probes: Vec::new(),
+            checks: Vec::new(),
         }
     }
 
@@ -404,6 +412,7 @@ fn prepare_in_budget(
     let mut pre_seen: HashSet<PathBuf> = HashSet::new();
     collect_sensitive_vars(entry, &mut pre_seen, &mut global_sensitive_vars)?;
     let mut state = LoadState {
+        check_decls: Vec::new(),
         seen: HashSet::new(),
         vars: Vec::new(),
         resources: Vec::new(),
@@ -413,6 +422,7 @@ fn prepare_in_budget(
         global_sensitive_vars,
         backups: Vec::new(),
         backup_stores: BTreeMap::new(),
+        backup_timestamps: BTreeMap::new(),
         backup_resources: BTreeMap::new(),
         entry: None,
         targets: None,
@@ -979,6 +989,7 @@ struct LoadState {
     backups: Vec<(String, String)>,
     /// The stores the documents name for those paths.
     backup_stores: BTreeMap<String, String>,
+    backup_timestamps: BTreeMap<String, bool>,
     backup_resources: BTreeMap<String, Vec<String>>,
     /// Canonical path of the entry recipe (the first document loaded).
     entry: Option<PathBuf>,
@@ -988,6 +999,8 @@ struct LoadState {
     recipe_env: Option<Value>,
     /// `probes` of the entry recipe (v1.18.0 F3), resolved when frozen.
     probe_decls: Vec<crate::probes::ProbeDecl>,
+    /// `checks` of the entry recipe (v1.23.0), resolved when frozen.
+    check_decls: Vec<crate::checks::CheckDecl>,
     /// How strictly secret references are checked (strict unless listing).
     refs: crate::secret_source::ReferenceCheck,
     /// Where plugins may come from for this load (DESIGN §38.7).
@@ -1114,6 +1127,7 @@ impl LoadState {
             self.targets = doc.targets.clone();
             self.recipe_env = doc.env.clone();
             self.probe_decls = doc.probes.clone();
+            self.check_decls = doc.checks.clone();
             // Only a recipe that enables plugins reads the plugin root.
             if !doc.plugins.is_empty() {
                 self.plugins = Some(std::sync::Arc::new(self.plugin_ctx.load(&doc.plugins)?));
@@ -1129,6 +1143,11 @@ impl LoadState {
             // fragment pulled in by `include` (no implicit merging).
             return Err(SinterError::schema(format!(
                 "{}: targets may only be declared in the top-level recipe, not in an included file",
+                canon.display()
+            )));
+        } else if !doc.checks.is_empty() {
+            return Err(SinterError::schema(format!(
+                "{}: checks may only be declared in the top-level recipe, not in an included file",
                 canon.display()
             )));
         } else if !doc.probes.is_empty() {
@@ -1274,6 +1293,10 @@ fn expand_document(canon: &Path, doc: Document, state: &mut LoadState) -> Result
             .iter()
             .map(|(p, d)| (p.clone(), d.clone())),
     );
+    if let Some(t) = doc.backup_timestamp {
+        let own = doc.backup_paths.iter().map(|p| (p.clone(), t));
+        state.backup_timestamps.extend(own);
+    }
     state.backup_resources.extend(
         doc.backup_resources
             .iter()
@@ -3189,6 +3212,48 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                         &mut lenient,
                     )?);
                 }
+                Err(e) => return Err(e),
+            }
+        }
+        out
+    };
+
+    // v1.23.0: the values of `checks` are static too, and never sensitive
+    // (an audit shows them). A structure-only check leaves out a check whose
+    // variables it cannot resolve; its type and fields are still checked.
+    let check_specs: Vec<crate::checks::CheckSpec> = {
+        let scope = Scope {
+            vars: Some(&static_vars),
+            absent_vars: Some(&absent_vars),
+            facts: None,
+            registers: None,
+            resources: None,
+            item: None,
+            result: None,
+            template: None,
+            unresolved: None,
+        };
+        let mut out = Vec::new();
+        for d in &state.check_decls {
+            let mut value = |key: &str, raw: &Value| {
+                let ctx = format!("{}: check {}: {}", d.origin, d.name, key);
+                let ev = eval_value_interpolated(raw, &scope).map_err(|e| {
+                    SinterError::schema(format!(
+                        "{ctx} must be known when the recipe is loaded ({e}); facts and registers may not form it"
+                    ))
+                })?;
+                if ev.sensitive {
+                    return Err(SinterError::schema(format!(
+                        "{ctx} may not be built from sensitive values"
+                    )));
+                }
+                ev.val.ok_or_else(|| {
+                    SinterError::schema(format!("{ctx} must be known when the recipe is loaded"))
+                })
+            };
+            match crate::checks::resolve(d, &mut value) {
+                Ok(s) => out.push(s),
+                Err(_) if overrides.structure_only => {}
                 Err(e) => return Err(e),
             }
         }
@@ -5207,6 +5272,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
         register_producers,
         backups: state.backups.into_iter().map(|(p, _)| p).collect(),
         backup_stores: state.backup_stores,
+        backup_timestamps: state.backup_timestamps,
         backup_resources: state.backup_resources,
         backups_skipped: Vec::new(),
         secret_writes,
@@ -5215,6 +5281,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
         plugins: state.plugins,
         var_files: Vec::new(),
         probes: probe_specs,
+        checks: check_specs,
     })
 }
 

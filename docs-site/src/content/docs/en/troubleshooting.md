@@ -13,7 +13,8 @@ description: Common Sinter failures and what they mean.
 | 4 | Plan incomplete | Unsafe to produce a plan |
 | 5 | Apply failed | A resource failed |
 | 6 | Apply indeterminate / audit ERROR | Apply: timeout after dispatch, lost response, signal uncertainty. Audit: one or more ERROR results — errors dominate DRIFT |
-| 7 | Audit DRIFT | One or more DRIFT results and no ERROR |
+| 7 | Audit DRIFT or UNHEALTHY | One or more DRIFT results or UNHEALTHY checks, and no ERROR |
+| 8 | Audit, strict policy | A resource cannot be audited or a check is NOT_CONFIRMED, with no drift or error |
 
 ## SSH / known_hosts
 

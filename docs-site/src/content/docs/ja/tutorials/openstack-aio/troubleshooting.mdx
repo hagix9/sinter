@@ -191,7 +191,7 @@ sudo journalctl -u openstack-nova-compute -n 50 --no-pager
 **確認方法**（ビルダー）:
 
 ```sh title="ビルダー"
-grep -E '^CHANGED' ~/os-apply2.log
+grep -E '^CHANGED  ' ~/os-apply2.log
 ```
 
 - 1 回目の apply が失敗していた場合は、残りの変更が 2 回目で適用されます。もう一度 apply を実行し、`0 changed` になるか確認してください。

@@ -166,6 +166,9 @@ fn audit_result(
         details: Vec::new(),
         reason,
         loop_index: res.loop_index,
+        name: None,
+        seen: None,
+        want: None,
     }
 }
 

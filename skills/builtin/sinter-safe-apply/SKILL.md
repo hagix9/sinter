@@ -97,6 +97,10 @@ sinter apply site.yaml --host web01 --approval <ID>           # one approval per
 sinter approvals list                                         # unused, used, expired, interrupted
 ```
 
+- v1.23.0+: the person can choose how `sinter approve` asks (16 digits by
+  default, a 4-character code, `y`, or no question) with `--mode` or in their
+  own `~/.config/sinter/config.toml`. That choice is theirs: do not set it,
+  edit that file or suggest an easier mode to get past an approval.
 - `sinter approve` refuses without a terminal. A terminal is not proof that
   a person approved; it is a guard against mistakes.
 - An approval is single-use, bound to the plan digest, valid 30 minutes by
