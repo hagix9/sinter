@@ -1,0 +1,22 @@
+== Sinter PLAN ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+WILL CHANGE  time [package] known/normal 
+    current: absent
+    desired: installed
+    package side effects (plan preview, apt-get -s simulation): remove 1, install 0 other, change version 0
+      remove systemd-timesyncd 255.4-1ubuntu8
+
+summary: 1 changed, 0 possible, 0 failed, 0 indeterminate, 1 total
+status: success
+
+== Sinter PLAN SUMMARY ==
+HOST         OK  WILL CHANGE  POSSIBLE  FAILED  RESULT
+localhost     0            1         0       0  PLANNED
+
+RESOURCES THAT WILL CHANGE (1)
+localhost
+  package: chrony
+
+RESULT: PLANNED (nothing was changed)
+Hosts: 1 / OK: 0 / Will change: 1 / Possible: 0 / Failed: 0

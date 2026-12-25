@@ -370,8 +370,15 @@ fn worst<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> End {
         .unwrap_or(End::Done)
 }
 
-/// The summary, ending with its result line.
+/// The summary, ending with its result line, with everything it has.
 pub fn render(command: Command, entries: &[Entry], color: bool) -> String {
+    render_detail(command, entries, color, 2)
+}
+
+/// [`render`] at a detail level of plan and apply (v1.24.0 B2). Below level 2
+/// the backups are one line of counts, and only when one was made, is
+/// planned or failed; a failed backup is listed in full at every level.
+pub fn render_detail(command: Command, entries: &[Entry], color: bool, level: u8) -> String {
     let mut out = String::new();
     let hosts = by_host(entries);
     let all: Vec<&Entry> = entries.iter().collect();
@@ -380,7 +387,7 @@ pub fn render(command: Command, entries: &[Entry], color: bool) -> String {
         Command::Apply => "APPLY",
         Command::Audit => "AUDIT",
     };
-    render_backups(&hosts, color, &mut out);
+    render_backups(&hosts, color, level, &mut out);
     let _ = writeln!(out, "== Sinter {title} SUMMARY ==");
     let columns: Vec<State> = STATES
         .into_iter()
@@ -549,7 +556,7 @@ pub fn backup_word(s: BackupStatus) -> (&'static str, Tone) {
     }
 }
 
-fn render_backups(hosts: &[(&str, Vec<&Entry>)], color: bool, out: &mut String) {
+fn render_backups(hosts: &[(&str, Vec<&Entry>)], color: bool, level: u8, out: &mut String) {
     let with: Vec<(&str, Vec<&BackupReport>)> = hosts
         .iter()
         .map(|(h, es)| (*h, es.iter().filter_map(|e| e.backup.as_ref()).collect()))
@@ -558,8 +565,27 @@ fn render_backups(hosts: &[(&str, Vec<&Entry>)], color: bool, out: &mut String) 
     if with.is_empty() {
         return;
     }
-    out.push_str("== BACKUP SUMMARY ==\n");
-    for (h, reports) in &with {
+    let any = |s: &[BackupStatus]| {
+        with.iter()
+            .flat_map(|(_, b)| b)
+            .flat_map(|b| &b.entries)
+            .any(|e| s.contains(&e.status))
+    };
+    // An entry that was not reached means that the backup step stopped.
+    let full = level > 1 || any(&[BackupStatus::Failed, BackupStatus::NotRun]);
+    if !full
+        && !any(&[
+            BackupStatus::Planned,
+            BackupStatus::BackedUp,
+            BackupStatus::Updated,
+        ])
+    {
+        return;
+    }
+    if full {
+        out.push_str("== BACKUP SUMMARY ==\n");
+    }
+    for (h, reports) in with.iter().filter(|_| full) {
         let _ = writeln!(out, "{}", sanitize_line(h));
         let mut stores: Vec<&str> = Vec::new();
         let mut previous: Vec<&str> = Vec::new();
@@ -568,10 +594,11 @@ fn render_backups(hosts: &[(&str, Vec<&Entry>)], color: bool, out: &mut String) 
                 let (word, tone) = backup_word(e.status);
                 let _ = writeln!(
                     out,
-                    "  {}{} {}",
+                    "  {}{} {}{}",
                     paint(word, tone, color),
                     " ".repeat(9usize.saturating_sub(word.len())),
-                    sanitize_line(&e.path)
+                    sanitize_line(&e.path),
+                    if e.encrypted { " (encrypted)" } else { "" }
                 );
                 if let Some(n) = &e.note {
                     let _ = writeln!(out, "            {}", sanitize_line(n));

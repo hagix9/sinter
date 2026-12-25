@@ -1,0 +1,110 @@
+== bundle stops (<DIR>/stops.yaml) ==
+== target resolution ==
+recipe tree (<DIR>/tree.yaml)
+  db01   SKIP   no matching target
+  web01  MATCH  group:web
+  web02  MATCH  group:web
+  selected 2, excluded 1
+recipe bad (<DIR>/bad.yaml)
+  db01   SKIP   no matching target
+  web01  MATCH  group:web
+  web02  MATCH  group:web
+  selected 2, excluded 1
+recipe second (<DIR>/second.yaml)
+  db01   SKIP   no matching target
+  web01  MATCH  group:web
+  web02  MATCH  group:web
+  selected 2, excluded 1
+executions: 6 (3 recipe(s), 3 host(s))
+
+== tree @ web01 (admin@192.0.2.1:22) ==
+== Sinter PLAN ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+backup: planned (nothing is copied during plan)
+BACKUP  /etc/app/conf [planned] -> /var/backups/s/web01
+
+WILL CHANGE  conf [file] known/normal 
+    - old line
+    + new line
+
+summary: 1 changed, 0 possible, 0 failed, 0 indeterminate, 1 total
+status: success
+
+== tree @ web02 (admin@192.0.2.2:22) ==
+== Sinter PLAN ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+backup: planned (nothing is copied during plan)
+BACKUP  /etc/app/conf [planned] -> /var/backups/s/web02
+
+WILL CHANGE  conf [file] known/normal 
+    - old line
+    + new line
+
+summary: 1 changed, 0 possible, 0 failed, 0 indeterminate, 1 total
+status: success
+
+== bad @ web01 (admin@192.0.2.1:22) ==
+error: gone: cannot inspect the parent paths of /etc/app/none/b: stat exited with status 1 (a parent directory may be missing or inaccessible) (plan: Sinter's parent path check would refuse this change at apply)
+
+== bad @ web02 (admin@192.0.2.2:22) ==
+error: gone: cannot inspect the parent paths of /etc/app/none/b: stat exited with status 1 (a parent directory may be missing or inaccessible) (plan: Sinter's parent path check would refuse this change at apply)
+
+== second @ web01 (admin@192.0.2.1:22) ==
+== Sinter PLAN ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+ok    same [file] known/normal file already matches desired state
+
+summary: 0 changed, 0 possible, 0 failed, 0 indeterminate, 1 total
+status: success
+
+== second @ web02 (admin@192.0.2.2:22) ==
+== Sinter PLAN ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+ok    same [file] known/normal file already matches desired state
+
+summary: 0 changed, 0 possible, 0 failed, 0 indeterminate, 1 total
+status: success
+
+== executions ==
+tree    web01  success  exit=0  admin@192.0.2.1:22
+tree    web02  success  exit=0  admin@192.0.2.2:22
+bad     web01  error  exit=4  admin@192.0.2.1:22
+bad     web02  error  exit=4  admin@192.0.2.2:22
+second  web01  success  exit=0  admin@192.0.2.1:22
+second  web02  success  exit=0  admin@192.0.2.2:22
+executions: 6 total, 4 exit 0, 2 non-zero, 0 not run
+
+== BACKUP SUMMARY ==
+web01
+  PLANNED   /etc/app/conf
+  Store:
+    /var/backups/s/web01
+web02
+  PLANNED   /etc/app/conf
+  Store:
+    /var/backups/s/web02
+Backup result: Planned: 2 / New: 0 / Updated: 0 / Unchanged: 0 / Absent: 0 / Failed: 0 / Skipped: 0
+
+== Sinter PLAN SUMMARY ==
+HOST     OK  WILL CHANGE  POSSIBLE  FAILED  RESULT
+web01     1            1         0       0  FAILED
+web02     1            1         0       0  FAILED
+
+RESOURCES THAT WILL CHANGE (2)
+web01
+  file: /etc/app/conf
+web02
+  file: /etc/app/conf
+
+ERRORS (2)
+web01
+  gone: cannot inspect the parent paths of /etc/app/none/b: stat exited with status 1 (a parent directory may be missing or inaccessible) (plan: Sinter's parent path check would refuse this change at apply)
+web02
+  gone: cannot inspect the parent paths of /etc/app/none/b: stat exited with status 1 (a parent directory may be missing or inaccessible) (plan: Sinter's parent path check would refuse this change at apply)
+
+RESULT: FAILED (0 of 2 hosts completed)
+Hosts: 2 / OK: 2 / Will change: 2 / Possible: 0 / Failed: 0 / Errors: 2

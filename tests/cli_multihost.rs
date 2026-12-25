@@ -644,7 +644,7 @@ fn text_output_shows_resolution_and_summary() {
     let f = Fx::new();
     let r = f.recipe("nginx.yaml", WEB);
     let inv = f.inventory();
-    let o = f.run(&["plan", &r, "--hosts", &inv, "--no-ssh-config"]);
+    let o = f.run(&["plan", "-d", &r, "--hosts", &inv, "--no-ssh-config"]);
     let out = stdout(&o);
     assert_no_ansi(&o.stdout, "piped text");
     assert!(out.contains("== target resolution =="), "{out}");
@@ -1009,7 +1009,7 @@ fn tty_output_is_colored() {
     let inv = f.inventory();
     let r = f.recipe("n.yaml", WEB);
     let out = pty_or_skip!(run_in_pty(
-        &["plan", &r, "--hosts", &inv, "--no-ssh-config"],
+        &["plan", "-d", &r, "--hosts", &inv, "--no-ssh-config"],
         None
     ));
     let text = String::from_utf8_lossy(&out);
@@ -1339,7 +1339,7 @@ fn a_nested_bundle_resolves_each_recipe_against_its_own_targets() {
     assert_eq!(res[2]["bundle"], "os/net");
     assert!(res[0]["bundle"].is_null());
     // Text: the full label in the resolution and the execution headers.
-    let o = f.run(&["plan", &b, "--hosts", &inv, "--no-ssh-config"]);
+    let o = f.run(&["plan", "-d", &b, "--hosts", &inv, "--no-ssh-config"]);
     let out = stdout(&o);
     assert!(out.contains("recipe os/net/hosts ("), "{out}");
     assert!(out.contains("== os/net/hosts @ db01 ("), "{out}");

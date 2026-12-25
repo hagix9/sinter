@@ -537,6 +537,45 @@ impl PackageSideEffects {
         out
     }
 
+    /// The lines of the normal output (v1.24.0 B2), all of them also in
+    /// [`Self::text_lines`]: an install that removes other packages or
+    /// changes their version, a change that differs from the prediction, a
+    /// simulation without a usable answer, and an apply that could not
+    /// establish what it changed.
+    pub fn notable_lines(&self) -> Vec<String> {
+        let notable = |k: &Knowledge| match k {
+            Knowledge::Determined { set, .. } => {
+                set.others.iter().any(|e| e.kind != EffectKind::Install)
+            }
+            // A plan that never asks says so with -d; one that asked and got
+            // no usable answer says so always.
+            Knowledge::NotDetermined { reason } => {
+                self.stage == Stage::Apply
+                    || (*reason != REASON_DNF_AT_APPLY && *reason != REASON_PLAN_NO_SIMULATION)
+            }
+        };
+        let differs = matches!(self.comparison(), Some(Comparison::Differs { .. }));
+        if differs {
+            return self.text_lines();
+        }
+        // What really changed, else what is expected to.
+        let known = |k: &&Knowledge| matches!(k, Knowledge::Determined { .. });
+        let mut out = Vec::new();
+        let label = match self.stage {
+            Stage::Plan => "plan preview",
+            Stage::Apply => "predicted by apply right before the change",
+        };
+        let sides = match &self.actual {
+            Some(a) if known(&a) => vec![("actual", a)],
+            Some(a) => vec![(label, &self.preview), ("actual", a)],
+            None => vec![(label, &self.preview)],
+        };
+        for (label, k) in sides.into_iter().filter(|(_, k)| notable(k)) {
+            knowledge_lines(&mut out, label, k, self.sensitive);
+        }
+        out
+    }
+
     /// The `package_side_effects` member of a resource in the JSON report.
     pub fn to_json(&self) -> J {
         let mut v = json!({

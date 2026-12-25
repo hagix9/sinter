@@ -96,7 +96,7 @@ fn render(rep: &RunReport, format: OutputFormat) -> Vec<u8> {
     render_apply(
         rep,
         &RenderOptions {
-            verbose: false,
+            verbose: true,
             format,
             color: false,
         },

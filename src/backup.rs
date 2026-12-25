@@ -2,23 +2,30 @@
 //!
 //! This is deliberately not a backup product and not a rollback mechanism:
 //! before `apply` mutates anything, each declared path is copied, on the
-//! target itself, into a fresh per-invocation directory so an operator can
-//! inspect or restore the previous state by hand. Sinter never restores,
-//! prunes, or reads back backup content.
+//! target itself, so an operator can inspect the previous state or put a file
+//! back ([`crate::backup_restore`]). Sinter never restores on its own and never
+//! prunes.
 //!
 //! Store (on the target):
 //!
-//! * `--sudo`: `/var/lib/sinter/backups/<run-id>/`
-//! * otherwise: `$HOME/.sinter/backups/<run-id>/` of the target user
+//! * `--sudo`: `/var/lib/sinter/backups`
+//! * otherwise: `$HOME/.sinter/backups` of the target user
 //! * a path's `directory`, else its recipe's `backup.directory`, else a project
-//!   file's: `<that directory>/<run-id>/` (DESIGN §40.6). One apply can use several.
+//!   file's (DESIGN §40.6). One apply can use several.
 //!
-//! Inside the run directory the original absolute path is reproduced, e.g.
-//! `/var/lib/sinter/backups/20260928T101530Z-3f9a2c1d/etc/ssh/sshd_config`.
-//! The run id is `<UTC timestamp>-<random>`, shared by every target of one
-//! invocation; each target stores on its own host, so hosts are separated
-//! physically. Store directories Sinter creates are mode 0700 and every
-//! ancestor must pass the DESIGN §23 trust check.
+//! Below a store (DESIGN §40.12), with the original absolute path reproduced:
+//!
+//! * `timestamp: false` or absent: `<store>/<host>/latest/<path>`, one copy per
+//!   state; the copy that was the newest gets a dated name when the path changed.
+//! * `timestamp: true`: `<store>/<host>/<run-id>/<path>`, one copy per run, e.g.
+//!   `/var/lib/sinter/backups/web01/20260928T101530Z-3f9a2c1d/etc/ssh/sshd_config`.
+//!
+//! `<host>` is the inventory's name of the target, never a group. The run id is
+//! `<UTC timestamp>-<random>`, shared by every target of one invocation. The
+//! layouts of earlier versions (`<store>/<run-id>/<path>`, and `<store>/<host>/<path>`
+//! of v1.23.0) are never written again, moved or deleted. Store directories
+//! Sinter creates are mode 0700 and every ancestor must pass the DESIGN §23
+//! trust check.
 //!
 //! Semantics:
 //!
@@ -44,18 +51,18 @@
 use crate::error::{Result, SinterError};
 use crate::progress::StageTracker;
 use crate::targetfs::{ObjKind, TargetFs};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackupStatus {
     /// Plan: would be copied by apply.
     Planned,
-    /// Apply: copied into the run directory.
+    /// Apply: copied; with one copy per state, the first of this path.
     BackedUp,
-    /// Apply, `timestamp: false`: it differed from the last backup, which
+    /// Apply, one copy per state: it differed from the last backup, which
     /// keeps a dated name; the new copy has the undated one.
     Updated,
-    /// Apply, `timestamp: false`: the same as the last backup; nothing kept.
+    /// Apply, one copy per state: the same as the last backup; nothing kept.
     Unchanged,
     /// Apply: the path did not exist; nothing to copy.
     Absent,
@@ -92,13 +99,17 @@ pub struct BackupEntry {
     pub kind: Option<&'static str>,
     /// Copy location on the target when copied.
     pub destination: Option<String>,
-    /// The store this path goes to, when known (with `timestamp`, the host's
-    /// directory in it).
+    /// The store this path goes to, when known: the host's directory in it,
+    /// once the host is known.
     pub store: Option<String>,
     /// `updated`: where the backup that was the last one until now is kept.
     pub previous: Option<String>,
     /// Something the reader should know about this backup.
     pub note: Option<String>,
+    /// The copy is encrypted to `backup.recipients` (DESIGN §40.13).
+    pub encrypted: bool,
+    /// Copied out of another account's directory tree.
+    in_tree: bool,
 }
 
 impl BackupEntry {
@@ -111,20 +122,115 @@ impl BackupEntry {
             store: None,
             previous: None,
             note: None,
+            encrypted: false,
+            in_tree: false,
         }
     }
+}
+
+/// Which copies are encrypted, and to whom (DESIGN §40.13).
+#[derive(Debug, Clone, Copy)]
+pub struct Encryption<'a> {
+    /// The age public keys of a path's copies (`backup.recipients`).
+    pub recipients: &'a BTreeMap<String, Vec<String>>,
+    /// The paths declared with `encrypt: true`.
+    pub declared: &'a BTreeSet<String>,
+    /// The files the recipe that declares the backups writes as secrets.
+    pub secrets: &'a [SecretWrite],
+}
+
+impl Encryption<'_> {
+    fn recipients_of(&self, path: &str) -> &[String] {
+        self.recipients.get(path).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether the declaration alone makes this path's copy an encrypted one:
+    /// it has recipients, and it is declared so, is exactly a file the recipe
+    /// writes as a secret, or has a name that says secret. What no recipient
+    /// makes acceptable (a directory that holds keys or password hashes) never is.
+    pub fn covers(&self, path: &str) -> bool {
+        let named = match system_secret(path) {
+            Some((_, false)) => return false,
+            named => named.is_some() || OLD_PASSWORD_FILES.contains(&path),
+        };
+        let written = || self.secrets.iter().any(|s| s.path.as_deref() == Some(path));
+        !self.recipients_of(path).is_empty() && (named || self.declared.contains(path) || written())
+    }
+}
+
+/// The name of an encrypted copy.
+fn encrypted_name(path: &str) -> String {
+    format!("{path}.age")
+}
+
+/// An encrypted copy takes a name that another declared path may have.
+fn age_name_conflict(paths: &[String], encrypted: impl Fn(&str) -> bool) -> Option<String> {
+    for p in paths.iter().filter(|p| encrypted(p)) {
+        let name = encrypted_name(p);
+        if let Some(q) = paths.iter().find(|q| *q != p && inside(q, &name)) {
+            return Some(format!(
+                "backup path {p} is kept encrypted as {name}, which is where the backup of the declared path {q} would be; declare the two with different directories in different recipes, or only one of them; nothing was backed up or changed"
+            ));
+        }
+    }
+    None
+}
+
+/// Public data: which set of recipients a copy was encrypted to.
+fn recipients_digest(recipients: &[crate::secrets::Recipient]) -> String {
+    let mut keys: Vec<String> = recipients.iter().map(|r| r.to_text()).collect();
+    keys.sort();
+    keys.dedup();
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(keys.join("\n").as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `backup.recipients` as a recipe or a project file writes it: a non-empty
+/// list of age public keys. The refusal never repeats the value, which may be
+/// a private key put there by mistake.
+pub fn parse_recipient_list(v: &crate::value::Value) -> std::result::Result<Vec<String>, String> {
+    let bad = || "backup.recipients must be a non-empty list of age public keys (age1...)";
+    let list = v.as_list().filter(|l| !l.is_empty()).ok_or_else(bad)?;
+    let keys: Vec<&str> = list
+        .iter()
+        .map(|i| i.as_str().unwrap_or_default())
+        .collect();
+    parse_recipient_keys("backup.recipients", &keys)
+}
+
+/// The same check for keys given elsewhere; `name` says where in a refusal.
+pub fn parse_recipient_keys(name: &str, keys: &[&str]) -> std::result::Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for (i, key) in keys.iter().enumerate() {
+        let key = key.trim();
+        if key.to_ascii_uppercase().contains("AGE-SECRET-KEY-") {
+            return Err(format!(
+                "{name}[{i}] is a private key, which never belongs in a recipe or a project file: name its public key (age1...), and treat this private key as disclosed"
+            ));
+        }
+        match crate::secrets::parse_recipients(key).as_deref() {
+            Ok([one]) if !key.contains('\n') => out.push(one.to_text()),
+            _ => return Err(format!("{name}[{i}] is not an age public key (age1...)")),
+        }
+    }
+    if out.len() > crate::secrets::MAX_RECIPIENTS {
+        return Err(format!("{name} has too many keys"));
+    }
+    Ok(out)
 }
 
 /// How one path is stored (DESIGN §40.12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Layout {
-    /// No `timestamp`: `<store>/<run id>/<path>`, as before v1.23.0.
-    Run,
     /// `timestamp: true`: `<store>/<host>/<run id>/<path>`.
     HostRun,
-    /// `timestamp: false`: `<store>/<host>/<path>`, kept once per state.
+    /// `timestamp: false`, and the default since v1.24.0:
+    /// `<store>/<host>/latest/<path>`, kept once per state.
     HostLatest,
 }
+
+/// The directory of the newest copies in a host's directory.
+const LATEST: &str = "latest";
 
 /// Where a run stores its backups: what the recipe says per path, then the
 /// project file, then the defaults.
@@ -138,14 +244,14 @@ pub struct Settings<'a> {
     pub timestamp: Option<bool>,
     /// The name the inventory (or `--host`) gives this target.
     pub host: &'a str,
+    pub encryption: Encryption<'a>,
 }
 
 impl Settings<'_> {
     fn layout(&self, path: &str) -> Layout {
         match self.timestamps.get(path).copied().or(self.timestamp) {
-            None => Layout::Run,
             Some(true) => Layout::HostRun,
-            Some(false) => Layout::HostLatest,
+            Some(false) | None => Layout::HostLatest,
         }
     }
 
@@ -162,15 +268,12 @@ impl Settings<'_> {
         format!("{}/{}", root, host_component(self.host))
     }
 
-    /// The stores the run uses with a per-host directory, each once, with
-    /// the paths kept once per state there.
+    /// The stores the run uses, each once, with the paths kept once per state
+    /// there.
     fn host_stores<'p>(&self, paths: &'p [String], default: &str) -> Vec<(String, Vec<&'p str>)> {
         let mut out: Vec<(String, Vec<&str>)> = Vec::new();
         for p in paths {
             let layout = self.layout(p);
-            if layout == Layout::Run {
-                continue;
-            }
             let root = self.root(p, default);
             let i = out.iter().position(|(r, _)| r == root).unwrap_or_else(|| {
                 out.push((root.to_string(), Vec::new()));
@@ -218,8 +321,21 @@ fn check_reserved(paths: &[&str]) -> Result<()> {
     }
 }
 
-fn relative<'a>(paths: &[&'a str]) -> Vec<&'a str> {
-    paths.iter().map(|p| p.trim_start_matches('/')).collect()
+/// The names of copies in a host's directory, one per state; those after `//`
+/// are encrypted.
+fn latest_names(paths: &[&str], encrypted: &BTreeSet<String>) -> Vec<String> {
+    let (secret, plain): (Vec<&str>, Vec<&str>) =
+        paths.iter().partition(|p| encrypted.contains(**p));
+    let mut out: Vec<String> = plain.iter().map(|p| format!("{LATEST}{p}")).collect();
+    if !secret.is_empty() {
+        out.push("//".to_string());
+        out.extend(
+            secret
+                .iter()
+                .map(|p| encrypted_name(&format!("{LATEST}{p}"))),
+        );
+    }
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -354,16 +470,24 @@ pub fn planned_in(
 }
 
 /// [`planned_in`] for every layout: where apply would keep each path.
-pub(crate) fn planned_for(paths: &[String], set: &Settings<'_>, default: &str) -> BackupReport {
+/// `encrypted` is the answer of [`check_planned_stores`].
+pub(crate) fn planned_for(
+    paths: &[String],
+    set: &Settings<'_>,
+    default: &str,
+    encrypted: &BTreeSet<String>,
+) -> BackupReport {
     let mut r = planned_in(paths, set.stores, Some(set.named_store.unwrap_or(default)));
     for e in &mut r.entries {
-        let layout = set.layout(&e.path);
-        if layout == Layout::Run {
-            continue;
-        }
         let dir = set.host_dir(set.root(&e.path, default));
-        if layout == Layout::HostLatest {
-            e.destination = Some(format!("{dir}{}", e.path));
+        e.encrypted = encrypted.contains(&e.path);
+        if set.layout(&e.path) == Layout::HostLatest {
+            let name = if e.encrypted {
+                encrypted_name(&e.path)
+            } else {
+                e.path.clone()
+            };
+            e.destination = Some(format!("{dir}/{LATEST}{name}"));
         }
         e.store = Some(dir);
     }
@@ -419,7 +543,7 @@ pub(crate) fn check_named_store(fs: &mut TargetFs, dir: &str, paths: &[String]) 
 }
 
 /// `a` is `b` or lies inside it.
-fn inside(a: &str, b: &str) -> bool {
+pub(crate) fn inside(a: &str, b: &str) -> bool {
     a == b || a.starts_with(&format!("{}/", b))
 }
 
@@ -445,11 +569,102 @@ pub fn check_declared_overlap(paths: &[String]) -> Result<()> {
 /// `ini_file`, `systemd_timer`, `sysctl` or `dnf_repository`, whatever its
 /// `state`; both files of a sensitive `kernel_module`; `/etc/shadow` and
 /// `/etc/shadow-` for a `user` with `password_hash`. `path: None` is a secret whose path is not
-/// known before the run (it depends on a value only the run computes).
+/// known before the run; `area` then says what is known about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretWrite {
     pub resource: String,
     pub path: Option<String>,
+    pub area: Area,
+}
+
+/// Where a secret whose path is not known can be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Area {
+    /// Nothing is known: every backup can cover it (fail closed).
+    Anywhere,
+    /// The type writes only at or below these paths, or below [`STATE_AREA`].
+    Below(&'static [&'static str]),
+    /// In the data directory of a PostgreSQL cluster. It can be anywhere an
+    /// administrator put it, but `/etc` holds the host's static configuration,
+    /// never a database: `initdb` needs a directory the `postgres` account
+    /// owns. A path strictly below `/etc` therefore cannot cover it, unless a
+    /// part of its name points to PostgreSQL (fail closed for a cluster
+    /// somebody did put there). Everything outside `/etc` conflicts.
+    PostgresData,
+}
+
+/// State and logs of the system, which the tools behind a resource type may
+/// write to as well. Never assumed to be free of a secret one of them got.
+const STATE_AREA: &[&str] = &["/var", "/run", "/boot"];
+
+impl Area {
+    /// The area of a resource type whose files the model does not track. A
+    /// type that is not here can write anywhere. The lists hold more than the
+    /// resource writes itself: also what the system's own tool for it writes.
+    pub fn of_type(type_: &str) -> Self {
+        Area::Below(match type_ {
+            "hostname" => &[
+                "/etc/hostname",
+                "/etc/hosts",
+                "/etc/machine-info",
+                "/etc/mailname",
+                "/etc/resolv.conf",
+                "/etc/sysconfig/network",
+            ],
+            "locale" => &[
+                "/etc/locale.conf",
+                "/etc/locale.gen",
+                "/etc/default",
+                "/etc/environment",
+                "/etc/vconsole.conf",
+                "/etc/X11",
+                "/usr/lib/locale",
+            ],
+            "timezone" => &["/etc/localtime", "/etc/timezone", "/etc/adjtime"],
+            "tuned" => &[
+                "/etc/tuned",
+                "/etc/modprobe.d",
+                "/etc/sysctl.conf",
+                "/etc/sysctl.d",
+                "/etc/systemd",
+                "/etc/default",
+                "/etc/grub.d",
+                "/etc/kernel",
+            ],
+            "crypto_policy" => &["/etc/crypto-policies"],
+            "nm_connection" => &[
+                "/etc/NetworkManager",
+                "/etc/sysconfig/network-scripts",
+                "/etc/resolv.conf",
+            ],
+            "dnf_module" => &["/etc/dnf", "/etc/yum.repos.d"],
+            "selinux_boolean" => &["/etc/selinux"],
+            "kernel_module" => &["/etc/modprobe.d", "/etc/modules-load.d", "/etc/modules"],
+            "postgresql_role" => return Area::PostgresData,
+            _ => return Area::Anywhere,
+        })
+    }
+
+    /// Whether a copy of `b` can hold the secret.
+    fn meets(self, b: &str) -> bool {
+        match self {
+            Area::Anywhere => true,
+            _ if b == "/" => true,
+            Area::Below(dirs) => dirs
+                .iter()
+                .chain(STATE_AREA)
+                .any(|d| inside(d, b) || inside(b, d)),
+            Area::PostgresData => {
+                b == "/etc"
+                    || !inside(b, "/etc")
+                    || b.to_ascii_lowercase().split('/').any(|c| {
+                        ["postgres", "pgsql", "pgdata", "pg_"]
+                            .iter()
+                            .any(|n| c.contains(n))
+                    })
+            }
+        }
+    }
 }
 
 /// The files `/etc/shadow` holds password hashes in (and the copy the shadow
@@ -461,45 +676,104 @@ pub const SHADOW_FILES: &[&str] = &["/etc/shadow", "/etc/shadow-"];
 /// when its path is the secret's path, an ancestor of it, or lies below it
 /// (whole components; every path is a validated absolute path without `.`,
 /// `..`, repeated or trailing separators, so the comparison is exact). A
-/// secret whose path is not known conflicts with every backup (fail closed).
+/// secret whose path is not known conflicts with every backup in its
+/// [`Area`], which is everything when nothing is known (fail closed).
 /// Declaration only: nothing is observed or read, so the refusal comes before
 /// any backup store, copy, secret read or change. The message names the
 /// backup path and the resource, never the secret's path (it may be derived
 /// from a sensitive value) and never a value.
 pub fn secret_backup_conflict(backups: &[String], secrets: &[SecretWrite]) -> Option<String> {
+    backup_conflict(
+        backups,
+        secrets,
+        &Encryption {
+            recipients: &BTreeMap::new(),
+            declared: &BTreeSet::new(),
+            secrets,
+        },
+    )
+}
+
+/// [`secret_backup_conflict`] for backups that can be encrypted (DESIGN
+/// §40.13): a path whose copy is encrypted may be exactly a secret file, and a
+/// secret whose place is unknown is no conflict for an encrypted copy. A directory that contains a secret, and a path inside one, stay
+/// refused. `secrets` may hold those of other recipes of the run, which
+/// `enc.secrets` does not: such a file needs `encrypt: true` where it is
+/// declared.
+pub fn backup_conflict(
+    backups: &[String],
+    secrets: &[SecretWrite],
+    enc: &Encryption<'_>,
+) -> Option<String> {
+    let never = |b: &str| matches!(system_secret(b), Some((_, false)));
     for b in backups {
         for s in secrets {
-            let hit = match &s.path {
-                None => true,
-                Some(p) => b == "/" || inside(p, b) || inside(b, p),
-            };
-            if hit {
-                let what = if s.path.is_some() {
-                    format!(
+            match &s.path {
+                None if enc.covers(b) || !s.area.meets(b) => {}
+                None => {
+                    let place = match s.area {
+                        Area::Below(d) => format!(
+                            "; it can be at or below {}, {}",
+                            d.join(", "),
+                            STATE_AREA.join(", ")
+                        ),
+                        Area::PostgresData => "; it is in the data directory of a PostgreSQL cluster, which can be anywhere but in the configuration files below /etc".to_string(),
+                        Area::Anywhere => String::new(),
+                    };
+                    let what = format!(
+                        "may cover the secret resource {} writes, whose location is not known before the run{place}",
+                        s.resource
+                    );
+                    return Some(refusal(b, &what, ENCRYPT_THIS));
+                }
+                Some(p) if p == b && enc.covers(b) => {}
+                Some(p) if b == "/" || inside(p, b) || inside(b, p) => {
+                    let what = format!(
                         "covers a file that resource {} writes as a secret",
                         s.resource
-                    )
-                } else {
-                    format!(
-                        "may cover the secret resource {} writes, whose location is not known before the run",
-                        s.resource
-                    )
-                };
-                return Some(refusal(b, &what));
+                    );
+                    let hint = if never(b) {
+                        ""
+                    } else if p != b {
+                        DECLARE_THE_FILE
+                    } else if enc.secrets.contains(s) {
+                        NAME_RECIPIENTS
+                    } else {
+                        ENCRYPT_TRUE
+                    };
+                    return Some(refusal(b, &what, hint));
+                }
+                Some(_) => {}
             }
         }
     }
-    for b in backups {
-        if let Some(what) = system_secret(b) {
-            return Some(refusal(b, what));
+    for b in backups.iter().filter(|b| !enc.covers(b)) {
+        if let Some((what, encryptable)) = system_secret(b) {
+            return Some(refusal(
+                b,
+                what,
+                if encryptable { NAME_RECIPIENTS } else { "" },
+            ));
+        }
+        if enc.declared.contains(b) {
+            return Some(refusal(
+                b,
+                "is declared with encrypt: true, but there is no recipient to encrypt it to",
+                NAME_RECIPIENTS,
+            ));
         }
     }
-    None
+    age_name_conflict(backups, |p| enc.covers(p))
 }
 
-fn refusal(b: &str, what: &str) -> String {
+const NAME_RECIPIENTS: &str = "; to keep this file encrypted instead, name age public keys in backup.recipients, in the recipe or the project file";
+const DECLARE_THE_FILE: &str = "; to keep the secret file itself encrypted, declare exactly that file and name age public keys in backup.recipients";
+const ENCRYPT_TRUE: &str = "; to keep this file encrypted instead, declare it with encrypt: true, and name age public keys in backup.recipients";
+const ENCRYPT_THIS: &str = "; to keep this path in the same run, declare it with encrypt: true (one regular file), and name age public keys in backup.recipients";
+
+fn refusal(b: &str, what: &str, instead: &str) -> String {
     format!(
-        "backup_covers_secret: backup path {b} {what}; Sinter refuses backups that overlap with known secret paths identified by its safety checks (the backup store is plaintext): remove that path from backup.paths or declare narrower paths that leave the secret out (there is no override); nothing was backed up or changed"
+        "backup_covers_secret: backup path {b} {what}; Sinter refuses backups that overlap with known secret paths identified by its safety checks (a copy without encryption is plaintext): remove that path from backup.paths or declare narrower paths that leave the secret out (there is no override){instead}; nothing was backed up or changed"
     )
 }
 
@@ -507,7 +781,8 @@ fn refusal(b: &str, what: &str) -> String {
 const SSH_HOST_KEY_DIR: &str = "/etc/ssh";
 
 /// Secrets known without any resource (Owner instruction #8 §5, audit A-02):
-/// the shadow files and the SSH host private keys every host has, and a path
+/// the shadow files (`opasswd` is judged on the host, [`OLD_PASSWORDS`]) and the SSH host
+/// private keys every host has, and a path
 /// the existing secret-name classification of `discover`
 /// ([`crate::discover::secret_name`]) names as a secret, except public key
 /// material (`*.pub`, `authorized_keys`, `known_hosts`). A backup that is,
@@ -518,23 +793,28 @@ const SSH_HOST_KEY_DIR: &str = "/etc/ssh";
 /// declared path that is or lies inside a directory named `private` (the
 /// conventional place of TLS private keys, such as `/etc/pki/tls/private`),
 /// are refused; a single public file inside `.ssh` is still allowed.
-fn system_secret(b: &str) -> Option<&'static str> {
+/// `true`: the path itself can be a single secret file, whose copy may be
+/// encrypted (DESIGN §40.13).
+fn system_secret(b: &str) -> Option<(&'static str, bool)> {
     if b == "/" || inside(SSH_HOST_KEY_DIR, b) {
-        return Some("covers the SSH host private keys of the host");
+        return Some(("covers the SSH host private keys of the host", false));
     }
-    if SHADOW_FILES
-        .iter()
-        .chain(["/etc/gshadow", "/etc/gshadow-"].iter())
-        .any(|p| inside(p, b) || inside(b, p))
-    {
-        return Some("covers the shadow password files of the host");
+    let hashes = || {
+        SHADOW_FILES
+            .iter()
+            .chain(["/etc/gshadow", "/etc/gshadow-"].iter())
+    };
+    if hashes().any(|p| inside(p, b) || inside(b, p)) {
+        let exactly = hashes().any(|p| *p == b);
+        return Some(("covers the shadow password files of the host", exactly));
     }
     let base = b.rsplit('/').next().unwrap_or(b).to_ascii_lowercase();
     let in_private = b.split('/').any(|c| c.eq_ignore_ascii_case("private"));
     if base == ".ssh" || in_private {
-        return Some(
+        return Some((
             "is or lies inside a directory that holds private keys by convention (.ssh or private)",
-        );
+            base != ".ssh" && base != "private",
+        ));
     }
     let public = base.ends_with(".pub") || base == "authorized_keys" || base == "known_hosts";
     // v1.21.1 G2-PEM: a declared `.pem` file itself is not refused by its
@@ -551,9 +831,71 @@ fn system_secret(b: &str) -> Option<&'static str> {
         !(deferred && p == b) && !pub_p && crate::discover::secret_name(p) && !p.ends_with("/.ssh")
     });
     if !public && secret_ancestor {
-        return Some("is a file Sinter classifies as a secret by its name");
+        return Some(("is a file Sinter classifies as a secret by its name", true));
     }
     None
+}
+
+/// The old password hashes `pam_pwhistory` and `pam_unix remember=` keep. On most
+/// hosts the file is absent or empty, so its size on the host decides (v1.24.0),
+/// before anything is copied; the copy is then made without reading it
+/// (`fsdedup.sh`, `bare`), so a hash written in between never reaches the store.
+const OLD_PASSWORDS: &str = "/etc/security/opasswd";
+
+/// It, the previous one the modules keep, and the one they are writing.
+const OLD_PASSWORD_FILES: [&str; 3] = [
+    OLD_PASSWORDS,
+    "/etc/security/opasswd.old",
+    "/etc/security/nopasswd",
+];
+
+/// Whether the copy of `path` has a copy of one of [`OLD_PASSWORD_FILES`] in it. A wider
+/// directory is refused for the shadow files.
+fn holds_old_passwords(path: &str) -> bool {
+    OLD_PASSWORD_FILES.iter().any(|f| inside(f, path))
+}
+
+const OLD_PASSWORDS_FOUND: &str =
+    "covers /etc/security/opasswd, which holds old password hashes on this host";
+const OLD_PASSWORDS_INSTEAD: &str = "; the other files of /etc/security can be declared one by one, and /etc/security/opasswd itself is kept encrypted when it is declared and backup.recipients names age public keys";
+
+/// Whether `at` holds nothing. Its size only: the
+/// content is not read.
+fn old_passwords_empty(fs: &mut TargetFs, at: &str) -> Result<bool> {
+    let st = fs.inspect(at)?;
+    match st.kind {
+        ObjKind::Absent => Ok(true),
+        ObjKind::File => Ok(st.size == 0),
+        other => Err(SinterError::apply(format!("it is a {}", other.describe()))),
+    }
+}
+
+/// [`old_passwords_empty`] on the host, before a plain copy.
+fn check_old_passwords(fs: &mut TargetFs, path: &str) -> Result<()> {
+    fs.set_writable_use(crate::targetfs::WritableUse::Refuse("a backup"));
+    let empty = match fs.check_trusted_parents(OLD_PASSWORDS) {
+        Err(e) if e.kind == crate::error::ErrorKind::Indeterminate => return Err(e),
+        Err(_) if fs.absent_below_trusted_ancestors(OLD_PASSWORDS) => Ok(true),
+        Err(e) => Err(e),
+        Ok(_) => OLD_PASSWORD_FILES
+            .iter()
+            .filter(|f| inside(f, path))
+            .try_fold(true, |empty, f| Ok(empty && old_passwords_empty(fs, f)?)),
+    };
+    let what = match empty {
+        Ok(true) => return Ok(()),
+        Ok(false) => OLD_PASSWORDS_FOUND.to_string(),
+        Err(e) if e.kind == crate::error::ErrorKind::Indeterminate => return Err(e),
+        Err(e) => format!(
+            "covers /etc/security/opasswd, the file of old password hashes, which could not be examined ({})",
+            e.message
+        ),
+    };
+    Err(SinterError::schema(refusal(
+        path,
+        &what,
+        OLD_PASSWORDS_INSTEAD,
+    )))
 }
 
 /// A declared backup path whose secrecy its content decides (v1.21.1
@@ -582,15 +924,42 @@ pub(crate) fn content_checked(path: &str) -> bool {
 ///
 /// The content is read once here and copied by `cp -a` afterwards: between
 /// the two only a principal the parent walk trusts can replace the file.
-pub(crate) fn check_backup_contents(fs: &mut TargetFs, paths: &[String]) -> Result<()> {
+///
+/// Answers the paths whose copies are encrypted: those the declaration makes so
+/// (their content is not judged) and, where there are recipients, a file whose
+/// content is not public.
+pub(crate) fn check_backup_contents(
+    fs: &mut TargetFs,
+    paths: &[String],
+    enc: &Encryption<'_>,
+) -> Result<BTreeSet<String>> {
+    let mut encrypted: BTreeSet<String> = paths.iter().filter(|p| enc.covers(p)).cloned().collect();
+    for p in paths {
+        if holds_old_passwords(p) && !encrypted.contains(p) {
+            let verdict = check_old_passwords(fs, p);
+            if fs.tree_identity().is_some() {
+                fs.leave_tree();
+            }
+            verdict?;
+        }
+    }
     for p in paths.iter().filter(|p| content_checked(p)) {
+        if encrypted.contains(p) {
+            continue;
+        }
         let verdict = backup_content_verdict(fs, p);
         if fs.tree_identity().is_some() {
             fs.leave_tree();
         }
         match verdict {
             Ok(None) => {}
-            Ok(Some(what)) => return Err(SinterError::schema(refusal(p, what))),
+            Ok(Some((_, true))) if !enc.recipients_of(p).is_empty() => {
+                encrypted.insert(p.clone());
+            }
+            Ok(Some((what, file))) => {
+                let hint = if file { NAME_RECIPIENTS } else { "" };
+                return Err(SinterError::schema(refusal(p, what, hint)));
+            }
             Err(e) if e.kind == crate::error::ErrorKind::Indeterminate => return Err(e),
             Err(e) => {
                 return Err(SinterError::schema(refusal(
@@ -601,15 +970,20 @@ pub(crate) fn check_backup_contents(fs: &mut TargetFs, paths: &[String]) -> Resu
                          backed up",
                         e.message
                     ),
+                    "",
                 )))
             }
         }
     }
-    Ok(())
+    match age_name_conflict(paths, |p| encrypted.contains(p)) {
+        Some(m) => Err(SinterError::schema(m)),
+        None => Ok(encrypted),
+    }
 }
 
-/// `None` when the path passes the content check, or why it does not.
-fn backup_content_verdict(fs: &mut TargetFs, path: &str) -> Result<Option<&'static str>> {
+/// `None` when the path passes the content check, or why it does not, and
+/// whether it is a regular file.
+fn backup_content_verdict(fs: &mut TargetFs, path: &str) -> Result<Option<(&'static str, bool)>> {
     fs.set_writable_use(crate::targetfs::WritableUse::Refuse("a backup"));
     if let Err(e) = fs.check_trusted_parents(path) {
         if e.kind != crate::error::ErrorKind::Indeterminate
@@ -627,17 +1001,27 @@ fn backup_content_verdict(fs: &mut TargetFs, path: &str) -> Result<Option<&'stat
             if crate::collect_class::is_public_key_material(&bytes) {
                 Ok(None)
             } else {
-                Ok(Some(
+                Ok(Some((
                     "is a .pem or .pub file that holds more than public certificates or public keys \
                      (a private key, a certificate with its key, or content Sinter cannot \
                      classify as public)",
-                ))
+                    true,
+                )))
             }
         }
-        _ => Ok(Some(
+        _ => Ok(Some((
             "is a .pem or .pub name that is not a regular file, so its content cannot be \
              checked",
-        )),
+            false,
+        ))),
+    }
+}
+
+/// [`backup_conflict`] of a recipe with its own secrets, as a refusal.
+pub fn check_backup_secrets(backups: &[String], enc: &Encryption<'_>) -> Result<()> {
+    match backup_conflict(backups, enc.secrets, enc) {
+        Some(m) => Err(SinterError::schema(m)),
+        None => Ok(()),
     }
 }
 
@@ -700,7 +1084,7 @@ pub(crate) fn check_planned_stores(
     fs: &mut TargetFs,
     paths: &[String],
     set: &Settings<'_>,
-) -> Result<()> {
+) -> Result<BTreeSet<String>> {
     let default = store_root(fs.sudo(), &fs.home_env());
     let roots = roots_of(paths, set, &default);
     for (i, a) in roots.iter().enumerate() {
@@ -712,7 +1096,7 @@ pub(crate) fn check_planned_stores(
         }
     }
     // In the order apply checks: the content of `.pem` paths before any store.
-    check_backup_contents(fs, paths)?;
+    let encrypted = check_backup_contents(fs, paths, &set.encryption)?;
     for root in &roots {
         if is_named(root, &default, set) {
             check_named_store(fs, root, paths)?;
@@ -732,7 +1116,7 @@ pub(crate) fn check_planned_stores(
             ObjKind::Dir => {
                 check_existing_store_dir(fs, &dir, &st)?;
                 fs.check_trusted_parents_strict(&format!("{dir}/run"))?;
-                fs.dedup_check(&dir, set.host, &relative(&latest))?;
+                fs.dedup_check(&dir, set.host, &latest_names(&latest, &encrypted))?;
             }
             other => {
                 return Err(SinterError::apply(format!(
@@ -743,7 +1127,7 @@ pub(crate) fn check_planned_stores(
             }
         }
     }
-    Ok(())
+    Ok(encrypted)
 }
 
 /// Reject a declared path that contains, or lies inside, the store root.
@@ -842,7 +1226,11 @@ fn ensure_dir(fs: &mut TargetFs, dir: &str) -> Result<()> {
 /// An existing store directory must be owned by a trusted principal and not
 /// be group/other writable (its ACLs are checked by the later §23 check of
 /// the run directory's ancestors).
-fn check_existing_store_dir(fs: &TargetFs, dir: &str, st: &crate::targetfs::Stat) -> Result<()> {
+pub(crate) fn check_existing_store_dir(
+    fs: &TargetFs,
+    dir: &str,
+    st: &crate::targetfs::Stat,
+) -> Result<()> {
     let trusted = st.uid == 0 || (!fs.sudo() && st.uid == fs.target_uid());
     if !trusted {
         return Err(SinterError::apply(format!(
@@ -871,7 +1259,7 @@ pub(crate) fn perform(
     run_id: &str,
     stage: &mut StageTracker<'_>,
 ) -> Result<BackupReport> {
-    // The private directories of a `timestamp: false` run. They never hold a
+    // The private directories of the copies kept once per state. They never hold a
     // finished backup, so they go when the run is done with them.
     let mut stages: Vec<String> = Vec::new();
     let out = perform_in(fs, paths, set, run_id, stage, &mut stages);
@@ -928,7 +1316,8 @@ fn perform_in(
         failed: None,
     };
     check_declared_overlap(paths).map_err(|e| fail(&before_store, e))?;
-    check_backup_contents(fs, paths).map_err(|e| fail(&before_store, e))?;
+    let encrypted =
+        check_backup_contents(fs, paths, &set.encryption).map_err(|e| fail(&before_store, e))?;
     let roots = roots_of(paths, set, &default);
     for (i, a) in roots.iter().enumerate() {
         for b in &roots[i + 1..] {
@@ -945,6 +1334,8 @@ fn perform_in(
     // Every store is checked and made before the first copy, so a store that
     // cannot be used stops the apply with nothing copied.
     let mut run_dirs: Vec<String> = Vec::new();
+    // The target's time before anything of a store was read, per host directory.
+    let mut clocks: BTreeMap<String, String> = BTreeMap::new();
     for root in &roots {
         let failing = Progress {
             run_dirs: &run_dirs,
@@ -962,20 +1353,16 @@ fn perform_in(
         }
         // The directories this run copies into.
         let mut bases: Vec<String> = Vec::new();
-        if paths
-            .iter()
-            .any(|p| set.root(p, &default) == *root && set.layout(p) == Layout::Run)
-        {
-            bases.push(format!("{root}/{run_id}"));
-        }
         if let Some((_, latest)) = host_stores.iter().find(|(r, _)| r == root) {
             let dir = set.host_dir(root);
             ensure_dir(fs, &dir).map_err(|e| fail(&failing, e))?;
             fs.check_trusted_parents_strict(&format!("{dir}/run"))
                 .map_err(|e| fail(&failing, e))?;
             let permit = fs.mutation_permit()?;
-            fs.dedup_open(&permit, &dir, set.host, &relative(latest))
+            let clock = fs
+                .dedup_open(&permit, &dir, set.host, &latest_names(latest, &encrypted))
                 .map_err(|e| fail(&failing, e))?;
+            clocks.insert(dir.clone(), clock);
             if paths
                 .iter()
                 .any(|p| set.root(p, &default) == *root && set.layout(p) == Layout::HostRun)
@@ -1016,6 +1403,12 @@ fn perform_in(
             };
             fs.chmod(&permit, &run_dir, 0o700)
                 .map_err(|e| fail(&created, e))?;
+            if run_dir.ends_with(&stage_dir(run_id)) {
+                let dir = format!("{run_dir}/{LATEST}");
+                fs.mkdir_private(&permit, &dir)
+                    .and_then(|()| fs.chmod(&permit, &dir, 0o700))
+                    .map_err(|e| fail(&created, e))?;
+            }
         }
     }
 
@@ -1025,24 +1418,40 @@ fn perform_in(
         stage.item_started(None);
         let root = set.root(p, &default);
         let layout = set.layout(p);
-        let (base, store) = match layout {
-            Layout::Run => (format!("{root}/{run_id}"), root.to_string()),
-            Layout::HostRun => (
-                format!("{}/{run_id}", set.host_dir(root)),
-                set.host_dir(root),
-            ),
-            Layout::HostLatest => (
-                format!("{}/{}", set.host_dir(root), stage_dir(run_id)),
-                set.host_dir(root),
-            ),
+        let store = set.host_dir(root);
+        let base = match layout {
+            Layout::HostRun => format!("{store}/{run_id}"),
+            Layout::HostLatest => format!("{store}/{}/{LATEST}", stage_dir(run_id)),
         };
-        let copied = copy_one(fs, &permit, p, &base).and_then(|mut entry| {
-            // Compared and published only once the whole copy is there.
-            if layout == Layout::HostLatest && entry.status == BackupStatus::BackedUp {
-                settle(fs, &permit, &store, &stage_dir(run_id), &mut entry)?;
-            }
+        let clock = clocks.get(&store).map_or("", String::as_str);
+        let copied = if encrypted.contains(p) {
+            let to = Place {
+                dir: &store,
+                run: run_id,
+                layout,
+                clock,
+            };
+            copy_encrypted(fs, &permit, p, &to, set.encryption.recipients_of(p))
+        } else {
+            copy_one(fs, &permit, p, &store, &base).and_then(|mut entry| {
+                // Compared and published only once the whole copy is there.
+                if layout == Layout::HostLatest && entry.status == BackupStatus::BackedUp {
+                    settle(
+                        fs,
+                        &permit,
+                        &store,
+                        &stage_dir(run_id),
+                        clock,
+                        None,
+                        &mut entry,
+                    )?;
+                }
+                Ok(entry)
+            })
+        }
+        .map(|mut entry| {
             entry.store = Some(store);
-            Ok(entry)
+            entry
         });
         match copied {
             Ok(entry) => entries.push(entry),
@@ -1058,10 +1467,25 @@ fn perform_in(
                 } else {
                     ""
                 };
-                return Err(fail(
+                let mut err = fail(
                     &at,
                     SinterError::apply(format!("{}: {}{kept}", p, e.message)),
-                ));
+                );
+                // The copies this run published before the failure stay: the
+                // record names their host directory, as after a completed run.
+                if let Some(b) = &mut err.backup {
+                    let holds = |s: &&String| {
+                        let latest = format!("{s}/{LATEST}/");
+                        let kept = |x: &BackupEntry| matches!(&x.destination, Some(d) if d.starts_with(&latest));
+                        entries.iter().any(kept)
+                    };
+                    b.directories.extend(stages.iter().filter(holds).cloned());
+                    b.directory = match &b.directories[..] {
+                        [one] => Some(one.clone()),
+                        _ => None,
+                    };
+                }
+                return Err(err);
             }
         }
     }
@@ -1080,17 +1504,28 @@ fn perform_in(
 }
 
 /// Compare a staged copy with the last backup of its path and publish it if
-/// it is not the same (`fsdedup.sh`, on the target).
+/// it is not the same (`fsdedup.sh`, on the target). `clock` is the target's
+/// time before the source was read: with it, an unchanged source says
+/// "the same" where the copies cannot be compared, which is always so for an
+/// encrypted copy (`to`: the digest of its recipients).
 fn settle(
     fs: &mut TargetFs,
     permit: &crate::targetfs::MutationPermit,
     dir: &str,
     stage: &str,
+    clock: &str,
+    to: Option<&str>,
     entry: &mut BackupEntry,
 ) -> Result<()> {
     use crate::targetfs::Settled;
-    let rel = entry.path.trim_start_matches('/').to_string();
-    let (settled, verified) = fs.dedup_settle(permit, dir, stage, &rel)?;
+    let name = if to.is_some() {
+        encrypted_name(&entry.path)
+    } else {
+        entry.path.clone()
+    };
+    let rel = format!("{LATEST}{name}");
+    let source = (entry.kind == Some("file") && !entry.in_tree).then_some((&*entry.path, clock));
+    let (settled, verified) = fs.dedup_settle(permit, dir, stage, &rel, source, to)?;
     let undated = format!("{dir}/{rel}");
     entry.destination = Some(undated.clone());
     match settled {
@@ -1118,12 +1553,114 @@ fn settle(
     Ok(())
 }
 
-fn copy_one(
+/// Where one encrypted copy goes.
+struct Place<'a> {
+    /// The host's directory.
+    dir: &'a str,
+    run: &'a str,
+    layout: Layout,
+    clock: &'a str,
+}
+
+/// Keep one regular file encrypted (DESIGN §40.13). The controller reads it
+/// into memory that is cleared, and only ciphertext goes back, into a private
+/// directory of the store; the target puts the file's attributes on it and
+/// refuses the copy when the file changed meanwhile.
+fn copy_encrypted(
     fs: &mut TargetFs,
     permit: &crate::targetfs::MutationPermit,
     path: &str,
-    run_dir: &str,
+    to: &Place<'_>,
+    recipients: &[String],
 ) -> Result<BackupEntry> {
+    if !parents_accepted(fs, path)? {
+        return Ok(BackupEntry::bare(path, BackupStatus::Absent));
+    }
+    if let Some(tree) = fs.tree_identity().cloned() {
+        fs.leave_tree();
+        return Err(SinterError::apply(format!(
+            "in the directory tree of uid {} at {}: a file there is not kept encrypted, because \
+             the account can replace it while it is read",
+            tree.uid, tree.root
+        )));
+    }
+    match fs.inspect(path)?.kind {
+        ObjKind::Absent => return Ok(BackupEntry::bare(path, BackupStatus::Absent)),
+        ObjKind::File => {}
+        other => {
+            return Err(SinterError::apply(format!(
+                "a {} is not kept encrypted, only a regular file; declare the file itself",
+                other.describe()
+            )))
+        }
+    }
+    let secret = |e: crate::secrets::SecretError| SinterError::apply(format!("encryption: {e}"));
+    let keys = crate::secrets::parse_recipients(&recipients.join("\n")).map_err(secret)?;
+    let digest = recipients_digest(&keys);
+    let latest = to.layout == Layout::HostLatest;
+    let name = encrypted_name(path);
+    let mut entry = BackupEntry {
+        kind: Some("file"),
+        encrypted: true,
+        ..BackupEntry::bare(path, BackupStatus::BackedUp)
+    };
+    let rel = format!("{LATEST}{name}");
+    match fs.dedup_seen(to.dir, latest.then_some(&*rel), path, &digest, to.clock)? {
+        None => {
+            entry.status = BackupStatus::Unchanged;
+            entry.destination = Some(format!("{}/{rel}", to.dir));
+        }
+        Some(source) => {
+            let sealed = {
+                let plain = fs.read_private(path, source.size, crate::secrets::MAX_SECRET_BYTES)?;
+                crate::secrets::encrypt_to_recipients(&plain, &keys).map_err(secret)?
+            };
+            let (run, inside_run) = if latest {
+                (stage_dir(to.run), rel.as_str())
+            } else {
+                (to.run.to_string(), name.trim_start_matches('/'))
+            };
+            fs.dedup_put(
+                permit,
+                to.dir,
+                &run,
+                inside_run,
+                path,
+                &source.identity,
+                sealed,
+            )?;
+            entry.destination = Some(format!("{}/{run}/{inside_run}", to.dir));
+            if latest {
+                settle(
+                    fs,
+                    permit,
+                    to.dir,
+                    &run,
+                    to.clock,
+                    Some(&digest),
+                    &mut entry,
+                )?;
+            }
+        }
+    }
+    let (n, first) = fs.dedup_plain(to.dir, path.trim_start_matches('/'))?;
+    if n > 0 {
+        let old = format!(
+            "{n} earlier plaintext {} of this path in the store, the first {first}; Sinter does \
+             not delete a backup: remove what must not stay readable there",
+            if n == 1 { "copy is" } else { "copies are" }
+        );
+        entry.note = Some(match entry.note.take() {
+            Some(note) => format!("{note}; {old}"),
+            None => old,
+        });
+    }
+    Ok(entry)
+}
+
+/// The parent walk of a path to back up; `false` when the path is absent
+/// because a directory above it is.
+fn parents_accepted(fs: &mut TargetFs, path: &str) -> Result<bool> {
     // The walk itself is the invocation's. Inside another account's tree it
     // settles that account's identity, and the path is then handled as that
     // account only (DESIGN §40.7). A non-root invocation has no such tree: for it
@@ -1131,22 +1668,38 @@ fn copy_one(
     // DESIGN §63.2: a backup is a path-based copy of no resource, so the
     // allowance writable-parent (per resource, v1.22.0) never applies to it.
     fs.set_writable_use(crate::targetfs::WritableUse::Refuse("a backup"));
-    if let Err(e) = fs.check_trusted_parents(path) {
-        // v1.14.1 (BK-PARENT-ABSENT): a path below a directory that does not
-        // exist yet is absent (DESIGN §4.12, §23): the first ancestor the walk
-        // cannot accept must not exist, and every ancestor above it must pass
-        // the same trust walk (ACLs included). A parent that cannot be read, a
-        // symbolic link or an untrusted ancestor still fails, and so does an
-        // indeterminate observation. Nothing is read or created for an absent
-        // path, and no directory is created for it.
-        if e.kind != crate::error::ErrorKind::Indeterminate
-            && fs.absent_below_trusted_ancestors(path)
-        {
-            return Ok(BackupEntry::bare(path, BackupStatus::Absent));
-        }
-        return Err(e);
+    let Err(e) = fs.check_trusted_parents(path) else {
+        return Ok(true);
+    };
+    // v1.14.1 (BK-PARENT-ABSENT): a path below a directory that does not
+    // exist yet is absent (DESIGN §4.12, §23): the first ancestor the walk
+    // cannot accept must not exist, and every ancestor above it must pass
+    // the same trust walk (ACLs included). A parent that cannot be read, a
+    // symbolic link or an untrusted ancestor still fails, and so does an
+    // indeterminate observation. Nothing is read or created for an absent
+    // path, and no directory is created for it.
+    if e.kind != crate::error::ErrorKind::Indeterminate && fs.absent_below_trusted_ancestors(path) {
+        return Ok(false);
+    }
+    Err(e)
+}
+
+fn copy_one(
+    fs: &mut TargetFs,
+    permit: &crate::targetfs::MutationPermit,
+    path: &str,
+    store: &str,
+    run_dir: &str,
+) -> Result<BackupEntry> {
+    if !parents_accepted(fs, path)? {
+        return Ok(BackupEntry::bare(path, BackupStatus::Absent));
     }
     if let Some(tree) = fs.tree_identity().cloned() {
+        if holds_old_passwords(path) {
+            return Err(SinterError::apply(
+                "old password hashes are not backed up from another account's tree",
+            ));
+        }
         return copy_from_tree(fs, permit, &tree, path, run_dir);
     }
     let st = fs.inspect(path)?;
@@ -1188,7 +1741,16 @@ fn copy_one(
     if parent != "/" {
         fs.mkdir_p(permit, &format!("{}{}", run_dir, parent))?;
     }
-    fs.backup_copy(permit, path, &dest)?;
+    if holds_old_passwords(path) {
+        let below = dest.strip_prefix(&format!("{store}/")).unwrap_or(&dest);
+        let (run, rel) = below.split_once('/').unwrap_or((below, ""));
+        fs.dedup_bare(permit, store, run, rel, path).map_err(|e| {
+            let message = format!("{}{OLD_PASSWORDS_INSTEAD}", e.message);
+            SinterError { message, ..e }
+        })?;
+    } else {
+        fs.backup_copy(permit, path, &dest)?;
+    }
     Ok(BackupEntry {
         kind: Some(kind),
         destination: Some(dest),
@@ -1270,6 +1832,7 @@ fn copy_from_tree(
     fs.mkdir_p(permit, &format!("{}{}", run_dir, parent))?;
     fs.backup_tree_copy(permit, tree, path, &dest, acl)?;
     Ok(BackupEntry {
+        in_tree: true,
         kind: Some("file"),
         destination: Some(dest),
         ..BackupEntry::bare(path, BackupStatus::BackedUp)
@@ -1366,7 +1929,7 @@ mod tests {
         for dir in ["/tmp/pub", "/tmp/rootdir"] {
             let mut fs = shared_fs();
             let permit = fs.mutation_permit().unwrap();
-            let e = copy_one(&mut fs, &permit, dir, RUN_DIR).unwrap_err();
+            let e = copy_one(&mut fs, &permit, dir, "/root", RUN_DIR).unwrap_err();
             assert!(
                 e.message.contains("directly in a shared directory"),
                 "{dir}: {}",
@@ -1398,7 +1961,7 @@ mod tests {
         ] {
             let mut fs = shared_fs();
             let permit = fs.mutation_permit().unwrap();
-            let entry = copy_one(&mut fs, &permit, path, RUN_DIR)
+            let entry = copy_one(&mut fs, &permit, path, "/root", RUN_DIR)
                 .unwrap_or_else(|e| panic!("{path}: {}", e.message));
             assert_eq!(entry.status, BackupStatus::BackedUp, "{path}");
             assert_eq!(entry.kind, Some(kind), "{path}");
@@ -1415,7 +1978,7 @@ mod tests {
     fn an_entry_of_another_account_in_a_shared_directory_is_still_refused_by_the_gate() {
         let mut fs = shared_fs();
         let permit = fs.mutation_permit().unwrap();
-        let e = copy_one(&mut fs, &permit, "/tmp/theirs.conf", RUN_DIR).unwrap_err();
+        let e = copy_one(&mut fs, &permit, "/tmp/theirs.conf", "/root", RUN_DIR).unwrap_err();
         assert!(e.message.contains("belongs to uid 1001"), "{}", e.message);
         assert_eq!(copies(&fs), 0);
     }
@@ -1482,6 +2045,7 @@ mod tests {
         let sw = |p: Option<&str>| SecretWrite {
             resource: "r1".into(),
             path: p.map(str::to_string),
+            area: Area::Anywhere,
         };
         let k = [sw(Some("/etc/app/k"))];
         let v = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();

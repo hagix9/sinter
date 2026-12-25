@@ -1,0 +1,45 @@
+== Sinter APPLY ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+backup: run <RUN> -> /var/backups/s/localhost/<RUN>
+BACKUP  /etc/app/conf [file] -> /var/backups/s/localhost/<RUN>/etc/app/conf
+BACKUP  /etc/app/same [file] -> /var/backups/s/localhost/<RUN>/etc/app/same
+BACKUP  /etc/app/none [absent] nothing to back up
+
+ok    same [file] known/normal file already matches desired state
+CHANGED  conf [file] known/normal 
+skip  off [file] known/skipped_by_condition condition evaluated to false
+FAILED  run [command] known/normal command exit code 127 is not in success_codes
+
+pending handlers (not run, and the next apply does not run them unless the resource changes again: do what they do by hand): reload
+
+summary: 1 changed, 1 possible, 1 failed, 0 indeterminate, 4 total
+status: apply_failed
+
+== BACKUP SUMMARY ==
+localhost
+  BACKED UP /etc/app/conf
+  BACKED UP /etc/app/same
+  ABSENT    /etc/app/none
+  Store:
+    /var/backups/s/localhost/<RUN>
+Backup result: New: 2 / Updated: 0 / Unchanged: 0 / Absent: 1 / Failed: 0 / Skipped: 0
+
+== Sinter APPLY SUMMARY ==
+HOST         OK  CHANGED  FAILED  SKIPPED  RESULT
+localhost     1        1       1        1  FAILED
+
+CHANGED RESOURCES (1)
+localhost
+  file: /etc/app/conf
+
+FAILED RESOURCES (1)
+localhost
+  command: run
+
+HANDLERS NOT RUN (the next apply does not repeat them by itself) (1)
+localhost
+  handler: reload
+
+RESULT: FAILED
+Hosts: 1 / OK: 1 / Changed: 1 / Failed: 1 / Skipped: 1

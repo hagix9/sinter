@@ -638,7 +638,7 @@ fn validate_contacts_nothing_and_reports_the_selection() {
 #[test]
 fn text_output_names_the_source_and_a_recipe_without_targets() {
     let (f, _ports) = project();
-    let o = f.run(&["plan", "free.yaml", "web01"]);
+    let o = f.run(&["plan", "-d", "free.yaml", "web01"]);
     assert_eq!(o.status.code(), Some(3), "{}", text(&o.stderr));
     let out = text(&o.stdout);
     assert!(out.starts_with("inventory: "), "{out}");
@@ -648,7 +648,7 @@ fn text_output_names_the_source_and_a_recipe_without_targets() {
     assert!(out.contains("not named by the selector"), "{out}");
     assert!(out.contains("selected 1, excluded 2\n"), "{out}");
     assert!(!out.contains("--limit"), "{out}");
-    let o = f.run(&["plan", "web.yaml", "web01"]);
+    let o = f.run(&["plan", "-d", "web.yaml", "web01"]);
     let out = text(&o.stdout);
     assert!(
         out.contains("excluded by the selector (matched: group:web)"),
@@ -656,7 +656,14 @@ fn text_output_names_the_source_and_a_recipe_without_targets() {
     );
     assert!(!out.contains("targets: none declared"), "{out}");
     assert!(!out.contains("--limit"), "{out}");
-    let o = f.run(&["plan", "web.yaml", "web01", "--inventory", "hosts.yaml"]);
+    let o = f.run(&[
+        "plan",
+        "-d",
+        "web.yaml",
+        "web01",
+        "--inventory",
+        "hosts.yaml",
+    ]);
     assert!(text(&o.stdout).contains("hosts.yaml (--inventory)"));
 }
 

@@ -147,7 +147,7 @@ echo "== B-0 literal command of the plan (no --allow-overwrite): plan only, reco
 $S "${RR[@]}" --output-dir $B/rr-literal > $W/out-a11-b-rr-literal.txt 2>&1; echo "   restore-recipe rc=$?"
 if [ -f $B/rr-literal/restore.yaml ]; then
   grep -E 'on_conflict' $B/rr-literal/restore.yaml | sort | uniq -c | sed 's/^/   > /'
-  $S plan $B/rr-literal/restore.yaml snmige-src --inventory $B/hosts.yaml > $W/out-a11-b-literal-plan.txt 2>&1; echo "   plan rc=$?"
+  $S plan $B/rr-literal/restore.yaml snmige-src --inventory $B/hosts.yaml -dd > $W/out-a11-b-literal-plan.txt 2>&1; echo "   plan rc=$?"
   grep -iE 'WARNING|conflict|refus|summary' $W/out-a11-b-literal-plan.txt | head -4 | sed 's/^/   | /'
 fi
 
@@ -163,7 +163,7 @@ ph plan1 plan $B/hosts.yaml; warn plan1
 ph plan1-json plan $B/hosts.yaml --format json; jwarn plan1-json
 echo "== condition 2: apply (expect the WARNING again, the key written)"
 hk_mark_keys_changing
-ph apply1 apply $B/hosts.yaml; warn apply1
+ph apply1 apply $B/hosts.yaml -dd; warn apply1
 echo "   CHANGED lines: $(grep -c '^CHANGED' $W/out-a11-b-apply1.txt)"; grep -vE '^\s*$' $W/out-a11-b-apply1.txt | tail -3 | sed 's/^/   | /'
 echo "== condition 3: key, mode, owner, SELinux context as recorded on (a)"
 ssh-keygen -y -f $HKF > $B/derived.pub 2>/dev/null
@@ -178,7 +178,7 @@ echo "   $HKF.pub recorded (a): $(cat $B/in/hk-pub-record) ; now (b): $NOWP ; eq
 echo "   key pair: fingerprint of $HKF.pub $(ssh-keygen -lf $HKF.pub -E sha256 | awk '{print $2}') equals the one derived from the private key: $([ "$(ssh-keygen -lf $HKF.pub -E sha256 | awk '{print $2}')" = "$FP_R" ] && echo yes || echo NO)"
 echo "   canary file restored: $(grep -cF -- "$(cat $B/in/canary.value)" $CD/canary.conf 2>/dev/null || echo 0) match(es); mode $(stat -c %a $CD/canary.conf 2>/dev/null)"
 echo "== condition 4: re-apply (expect no change; WARNING still shown)"
-ph apply2 apply $B/hosts.yaml; warn apply2
+ph apply2 apply $B/hosts.yaml -dd; warn apply2
 echo "   CHANGED lines: $(grep -c '^CHANGED' $W/out-a11-b-apply2.txt)"
 
 echo "== condition 6: current key = recorded source key (a's key presented after the ssh unit restart)"
@@ -189,9 +189,9 @@ read -r PUB_MODE PUB_OWN PUB_CTX < $B/in/hk-pub-record
 hk_orig_phase "${HKF##*/}" "$(cat $B/in/hk-bytes.sha)" "$REC_MODE $REC_OWN" "$REC_CTX" "$FP_A" \
   "$(cat $B/in/hk-pub-bytes.sha)" "$PUB_MODE $PUB_OWN" "$PUB_CTX"
 inv $B/hosts2.yaml $B/kh2
-ph plan2 plan $B/hosts2.yaml; warn plan2
+ph plan2 plan $B/hosts2.yaml -dd; warn plan2
 ph plan2-json plan $B/hosts2.yaml --format json; jwarn plan2-json
-ph apply3 apply $B/hosts2.yaml; warn apply3
+ph apply3 apply $B/hosts2.yaml -dd; warn apply3
 echo "   CHANGED lines: $(grep -c '^CHANGED' $W/out-a11-b-apply3.txt)"
 
 echo "== secrets in outputs and residue (MIGCLOSE :44: synthetic canary grep, expect 0; names/counts only)"

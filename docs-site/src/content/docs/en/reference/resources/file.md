@@ -93,7 +93,9 @@ configuration together with the staged file, prefer that (for example
 - `program` must be an absolute path. `program`/`args` may interpolate
   `vars`/`facts`. A value derived from a `sensitive` variable makes the
   resource sensitive, and the validation command's output is then never shown.
-- Without `validate`, the file is published exactly as before.
+- Without `validate`, the file is published exactly as before. From v1.24.0
+  `/etc/sudoers` and the files in `/etc/sudoers.d` are then checked with
+  `/usr/sbin/visudo -cf` all the same, so install sudo first.
 
 ### Placing the staged file inside an argument (`{{ staged }}`)
 

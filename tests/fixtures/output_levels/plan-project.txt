@@ -1,0 +1,48 @@
+config: <DIR>/plan-project.sinter.yaml (--config)
+recipe: <DIR>/tree.yaml (as given)
+target: web01 (default_target of the project file)
+inventory: <DIR>/hosts.yaml (project file)
+== target resolution ==
+selector: web01
+recipe tree (<DIR>/tree.yaml)
+  db01   SKIP   no matching target
+  web01  MATCH  group:web
+  web02  SKIP   excluded by the selector (matched: group:web)
+  selected 1, excluded 2 (1 by the selector)
+executions: 1 (1 recipe(s), 3 host(s))
+
+== tree @ web01 (admin@192.0.2.1:22) ==
+== Sinter PLAN ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+backup: planned (nothing is copied during plan)
+BACKUP  /etc/app/conf [planned] -> /var/backups/s/web01
+
+WILL CHANGE  conf [file] known/normal 
+    - old line
+    + new line
+
+summary: 1 changed, 0 possible, 0 failed, 0 indeterminate, 1 total
+status: success
+
+== executions ==
+tree  web01  success  exit=0  admin@192.0.2.1:22
+executions: 1 total, 1 exit 0, 0 non-zero, 0 not run
+
+== BACKUP SUMMARY ==
+web01
+  PLANNED   /etc/app/conf
+  Store:
+    /var/backups/s/web01
+Backup result: Planned: 1 / New: 0 / Updated: 0 / Unchanged: 0 / Absent: 0 / Failed: 0 / Skipped: 0
+
+== Sinter PLAN SUMMARY ==
+HOST     OK  WILL CHANGE  POSSIBLE  FAILED  RESULT
+web01     0            1         0       0  PLANNED
+
+RESOURCES THAT WILL CHANGE (1)
+web01
+  file: /etc/app/conf
+
+RESULT: PLANNED (nothing was changed)
+Hosts: 1 / OK: 0 / Will change: 1 / Possible: 0 / Failed: 0

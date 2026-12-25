@@ -77,27 +77,27 @@ run a01-validate $S validate reg.yaml
 
 echo "== A01-REG register of a sensitive command -> content of a non-sensitive file (secret not yet on the host)"
 expect A01-REG "$REF; text, JSON and --verbose alike" "MIG-R1 :103, :98"
-run a01-reg-plan $S plan reg.yaml
+run a01-reg-plan $S plan reg.yaml -dd
 run a01-reg-plan-json $S plan reg.yaml --format json
 run a01-reg-plan-verbose $S plan reg.yaml --verbose
-run a01-reg-apply $S apply reg.yaml
+run a01-reg-apply $S apply reg.yaml -dd
 run a01-reg-apply-json $S apply reg.yaml --format json
 run a01-reg-apply-verbose $S apply reg.yaml --verbose
 state A01-REG $W/ran-reg
 
 echo "== A01-RES result of a sensitive command (resources.gen.changed) -> content of a non-sensitive file"
 expect A01-RES "$REF" "MIG-R1 :103, :98"
-run a01-res-plan $S plan res.yaml
-run a01-res-apply $S apply res.yaml
+run a01-res-plan $S plan res.yaml -dd
+run a01-res-apply $S apply res.yaml -dd
 run a01-res-apply-json $S apply res.yaml --format json
 state A01-RES $W/ran-res
 
 echo "== A01-EXIST the secret file already on the host (first apply, synthetic canary content)"
 install -m 0600 $W/canary.txt $D/app/k; K0=$(stat -c '%i %s %Y %a %U:%G' $D/app/k); C0=$(sha256sum < $D/app/k)
 expect A01-EXIST "$REF; the existing file unchanged" "MIG-R1 :98 (初回 apply、秘密が既にある)"
-run a01-exist-plan $S plan reg.yaml
-run a01-exist-apply $S apply reg.yaml
-run a01-exist-apply-res $S apply res.yaml
+run a01-exist-plan $S plan reg.yaml -dd
+run a01-exist-apply $S apply reg.yaml -dd
+run a01-exist-apply-res $S apply res.yaml -dd
 echo "   OBS A01-EXIST k unchanged: $([ "$(stat -c '%i %s %Y %a %U:%G' $D/app/k)" = "$K0" ] && [ "$(sha256sum < $D/app/k)" = "$C0" ] && echo yes || echo NO)"
 echo "   OBS A01-EXIST producers ran: reg=$([ -e $W/ran-reg ] && echo YES || echo no) res=$([ -e $W/ran-res ] && echo YES || echo no); new backup run dirs: $(comm -13 $W/stores-before.txt <(stores) | wc -l)"
 n=0; for d in $(comm -13 $W/stores-before.txt <(stores)); do grep -rqF -- "$(cat $W/canary.txt)" "$ST/$d" 2>/dev/null && n=$((n+1)); done
@@ -106,6 +106,6 @@ rm -f $D/app/k
 
 echo "== A01-CTRL harness control: the same recipe with a non-sensitive producer (not a plan case)"
 expect A01-CTRL "not refused: apply exit 0, the backup is taken as before (shows that the refusal depends on the sensitivity)" "src/restore_engine_tests.rs:518-522; MIG-R1 :101 (backup that covers no secret works as before)"
-run a01-ctrl-apply $S apply ctrl.yaml
+run a01-ctrl-apply $S apply ctrl.yaml -dd
 state A01-CTRL $W/ran-ctrl
 echo "A01_DONE $(ts)"

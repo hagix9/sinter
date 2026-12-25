@@ -97,7 +97,7 @@ cd $W/r
 echo "SETUP_DONE"
 
 echo "== S1 restore without backup (restore-equivalent recipe: a sensitive file with secret content) $(ts)"
-run s1-apply $S apply nobk.yaml
+run s1-apply $S apply nobk.yaml -dd
 echo "   k exists: $([ -f $D/app/k ] && echo yes || echo no)"
 
 echo "== S2 the restored secret is in place"
@@ -111,7 +111,7 @@ echo "   warning names the refusal: $(grep -c 'backup_covers_secret' $W/out-s3-v
 
 echo "== S4 plan is refused (parent, direct, grandparent; text and JSON)"
 for c in bk-parent bk-direct bk-grand; do
-  run s4-plan-$c $S plan $c.yaml
+  run s4-plan-$c $S plan $c.yaml -dd
   echo "   reason backup_covers_secret: $(grep -c backup_covers_secret $W/out-s4-plan-$c.txt)"
 done
 run s4-plan-json $S plan bk-parent.yaml --format json
@@ -119,17 +119,17 @@ run s4-plan-verbose $S plan bk-parent.yaml --verbose
 
 echo "== S5 apply is refused (parent, direct, grandparent; text and JSON; --sudo)"
 for c in bk-parent bk-direct bk-grand; do
-  run s5-apply-$c $S apply $c.yaml
+  run s5-apply-$c $S apply $c.yaml -dd
 done
 run s5-apply-json $S apply bk-parent.yaml --format json
-run s5-apply-sudo $S apply bk-parent.yaml --sudo
-run s5-bundle-apply $S apply bundle.yaml
-run s5-user-shadow-plan $S plan user-shadow.yaml
-run s5-user-shadow-apply $S apply user-shadow.yaml
+run s5-apply-sudo $S apply bk-parent.yaml --sudo -dd
+run s5-bundle-apply $S apply bundle.yaml -dd
+run s5-user-shadow-plan $S plan user-shadow.yaml -dd
+run s5-user-shadow-apply $S apply user-shadow.yaml -dd
 echo "   synthetic user created: $(getent passwd ${P}u >/dev/null && echo YES || echo no)"
 echo "   /etc/shadow unchanged: $([ "$(sha256sum /etc/shadow | cut -c1-16)" = "$(cat $W/shadow-before.dig)" ] && echo yes || echo NO)"
 echo "   bundle file c.conf created: $([ -e $D/app/c.conf ] && echo YES || echo no)"
-run s5-hostkeys-apply $S apply hostkeys.yaml
+run s5-hostkeys-apply $S apply hostkeys.yaml -dd
 echo "   reason names the host keys: $(grep -c 'SSH host private keys' $W/out-s5-hostkeys-apply.txt)"
 echo "   file c2.conf created: $([ -e $D/app/c2.conf ] && echo YES || echo no)"
 
@@ -144,7 +144,7 @@ echo "   k ident unchanged: $([ "$(ident $D/app/k)" = "$(cat $W/k-ident-before.t
 echo "   k content still the secret: $([ "$(digest $D/app/k)" = "$(digest $W/canary.txt)" ] && echo yes || echo no)"
 
 echo "== S8 an unrelated backup still works"
-run s8-apply $S apply bk-unrel.yaml
+run s8-apply $S apply bk-unrel.yaml -dd
 stores > $W/stores-after-unrel.txt
 NEW=$(comm -13 $W/stores-after-refusal.txt $W/stores-after-unrel.txt)
 echo "   new backup run dirs: $(echo "$NEW" | grep -c .)"
@@ -155,13 +155,13 @@ done
 echo "   files holding a synthetic secret under the stores: $(leak_scan)"
 
 echo "== S9 re-apply without backup: no change"
-run s9-apply $S apply nobk.yaml
+run s9-apply $S apply nobk.yaml -dd
 echo "   k ident unchanged: $([ "$(ident $D/app/k)" = "$(cat $W/k-ident-before.txt)" ] && echo yes || echo NO)"
 
 echo "== S10 first apply with a secret already on the host"
 ident $D/app2/k > $W/k2-ident-before.txt
-run s10-plan $S plan first-existing.yaml
-run s10-apply $S apply first-existing.yaml
+run s10-plan $S plan first-existing.yaml -dd
+run s10-apply $S apply first-existing.yaml -dd
 stores > $W/stores-after-first.txt
 echo "   new backup run dirs: $(comm -13 $W/stores-after-unrel.txt $W/stores-after-first.txt | wc -l)"
 echo "   existing file unchanged: $([ "$(ident $D/app2/k)" = "$(cat $W/k2-ident-before.txt)" ] && [ "$(digest $D/app2/k)" = "$(digest $W/old.txt)" ] && echo yes || echo NO)"
@@ -171,13 +171,13 @@ stores > $W/stores-before-audit.txt
 run s11-audit-secret $S audit bk-parent.yaml
 run s11-audit-secret-json $S audit bk-parent.yaml --format json
 run s11-audit-etc $S audit audit-etc.yaml
-run s11-plan-etc $S plan audit-etc.yaml
+run s11-plan-etc $S plan audit-etc.yaml -dd
 echo "   audit refused with backup_covers_secret: $(cat $W/out-s11-audit-secret.txt $W/out-s11-audit-secret-json.txt $W/out-s11-audit-etc.txt | grep -c backup_covers_secret)"
 echo "   plan of the same /etc recipe refused: $(grep -c backup_covers_secret $W/out-s11-plan-etc.txt)"
 echo "   file c3.conf created: $([ -e $D/app/c3.conf ] && echo YES || echo no)"
 echo "   new backup run dirs: $(comm -13 $W/stores-before-audit.txt <(stores) | wc -l)"
 echo "== S12 a .ssh directory is refused (re-audit N-02)"
-run s12-apply-dotssh $S apply dotssh.yaml
+run s12-apply-dotssh $S apply dotssh.yaml -dd
 echo "   reason names the convention: $(grep -c 'private keys by convention' $W/out-s12-apply-dotssh.txt)"
 echo "   file c4.conf created: $([ -e $D/app/c4.conf ] && echo YES || echo no)"
 echo "   new backup run dirs: $(comm -13 $W/stores-before-audit.txt <(stores) | wc -l)"
@@ -192,19 +192,19 @@ printf 'hosts:\n  bs-unreach:\n    address: 192.0.2.1\n    user: root\n    known
 # They stay in $W/r so that the secret reference secrets/k.age resolves as for the other recipes.
 for f in 01_backup 02_secret; do awk 'NR==1{print; print "targets:"; print "  hosts: [bs-unreach]"; next} {print}' $W/r/$f.yaml > $W/r/ur-$f.yaml; done
 printf 'version: 1\nrecipes: [ur-01_backup.yaml, ur-02_secret.yaml]\n' > $W/r/ur-bundle.yaml
-T0=$(date +%s); run s13a-bundle-unreach timeout -k 5 120 $S apply ur-bundle.yaml bs-unreach --inventory unreach.yaml
+T0=$(date +%s); run s13a-bundle-unreach timeout -k 5 120 $S apply ur-bundle.yaml bs-unreach --inventory unreach.yaml -dd
 echo "   OBS S13a earlier refusals (must be 0): declares-no-targets $(grep -c 'declares no targets' $W/out-s13a-bundle-unreach.txt), secret-reference-invalid $(grep -c 'secret reference invalid' $W/out-s13a-bundle-unreach.txt)"
 echo "   OBS S13a elapsed seconds: $(( $(date +%s) - T0 )); reason backup_covers_secret: $(grep -c backup_covers_secret $W/out-s13a-bundle-unreach.txt)"
 echo "   EXPECT S5-bundle: exit 2 with backup_covers_secret; a contact attempt would end in a connection error (exit 3) or the 120 s bound (124) [ADDENDUM-MIG-R1 :99]"
 echo "-- S13b --skip-recipe leaves the secret recipe out: still refused"
-run s13b-bundle-skip $S apply bundle.yaml --skip-recipe 02_secret
+run s13b-bundle-skip $S apply bundle.yaml --skip-recipe 02_secret -dd
 echo "   OBS S13b reason backup_covers_secret: $(grep -c backup_covers_secret $W/out-s13b-bundle-skip.txt); c.conf created: $([ -e $D/app/c.conf ] && echo YES || echo no)"
 echo "   EXPECT S13b: refused (exit 2) although 02_secret is skipped [ADDENDUM-MIG-R1 :99]"
 echo "-- S13c state: absent of the secret file with a backup over it"
 { echo "version: 1"; echo "backup:"; echo "  paths: [$D/app]"; echo "resources:"; echo "  - id: k"; echo "    type: file"; echo "    sensitive: true"; echo "    with: { path: $D/app/k, state: absent }"; } > $W/r/absent.yaml
-run s13c-absent-plan $S plan absent.yaml
+run s13c-absent-plan $S plan absent.yaml -dd
 if grep -q backup_covers_secret $W/out-s13c-absent-plan.txt; then
-  run s13c-absent-apply $S apply absent.yaml
+  run s13c-absent-apply $S apply absent.yaml -dd
 else
   echo "   OBS S13c plan was NOT refused with backup_covers_secret: apply not run (it would remove the secret and copy it)"
 fi
@@ -214,7 +214,7 @@ echo "-- S13d compatibility: backups of configuration files are still taken (/et
 mkdir -m 0755 /etc/snmigbs-conf; printf 'plain synthetic configuration\n' > /etc/snmigbs-conf/app.conf
 { echo "version: 1"; echo "backup:"; echo "  paths: [/etc/ssh/sshd_config, /etc/snmigbs-conf]"; echo "resources:"; echo "  - id: c"; echo "    type: file"; echo "    with: { path: $D/app/c5.conf, content: \"x\\n\" }"; } > $W/r/compat.yaml
 S13D0=$(stores | tr '\n' ' ')
-run s13d-compat-apply $S apply compat.yaml
+run s13d-compat-apply $S apply compat.yaml -dd
 for n in $(comm -13 <(echo "$S13D0" | tr ' ' '\n' | grep . | sort) <(stores)); do
   echo "   OBS S13d store $n entries: $(cd $ST/$n && find . -mindepth 1 -type f | sort | tr '\n' ' ')"
   echo "   OBS S13d sshd_config copy equals source: $([ "$(digest $ST/$n/etc/ssh/sshd_config 2>/dev/null)" = "$(digest /etc/ssh/sshd_config)" ] && echo yes || echo no); app.conf copy equals source: $([ "$(digest $ST/$n/etc/snmigbs-conf/app.conf 2>/dev/null)" = "$(digest /etc/snmigbs-conf/app.conf)" ] && echo yes || echo no)"
@@ -226,7 +226,7 @@ mkdir -m 0700 $D/private; printf 'plain\n' > $D/private/x.conf
 for pv in $PRIV $D/private; do
   t=s13e-private-$(echo $pv | tr '/' '_')
   { echo "version: 1"; echo "backup:"; echo "  paths: [$pv]"; echo "resources:"; echo "  - id: c"; echo "    type: file"; echo "    with: { path: $D/app/c6.conf, content: \"x\\n\" }"; } > $W/r/$t.yaml
-  run $t-apply $S apply $t.yaml
+  run $t-apply $S apply $t.yaml -dd
   echo "   OBS S13e $pv c6.conf created: $([ -e $D/app/c6.conf ] && echo YES || echo no)"
 done
 echo "   EXPECT S13e: refused (exit 2), nothing created [ADDENDUM-MIG-R1 :104]"

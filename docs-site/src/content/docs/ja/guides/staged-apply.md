@@ -246,9 +246,10 @@ HEALTH=./check-health.sh sh canary.sh "web02 web01 web03" app.yaml --inventory h
      残ります。
    - *バックアップから戻す。* レシピで [`backup`](/ja/reference/cli/#apply-前のバックアップ) を
      宣言していれば、実行前のファイルがホストにあります。`--sudo` での既定の場所は
-     `/var/lib/sinter/backups/<run-id>/` です。自分でコピーして戻し、サービスを再起動します。
-     変更を行った実行のバックアップを使ってください。その後の実行では、変更後のファイルが
-     保存されます。レシピも直さないと、次の apply が同じ内容をまた書きます。
+     `/var/lib/sinter/backups/<ホスト>/latest/` です。
+     [`sinter backup restore`](/ja/reference/cli/#バックアップの一覧と復元) でファイルを戻し、
+     サービスは自分で再起動します。変更を行った apply の後にもう一度 apply していると、最新のコピーは
+     変更後のファイルです。`--from` でそれより前のコピーを選んでください。レシピも直さないと、次の apply が同じ内容をまた書きます。
 4. **保留中のハンドラを手で実行します。** たとえば `sudo systemctl restart myapp.service` です。
    次の apply では実行されません。
    [手動での復旧](/ja/concepts/execution-model/#apply--観測変更検証)を参照してください。

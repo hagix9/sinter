@@ -96,8 +96,8 @@ for u in ${P}ea ${P}ep ${P}ey; do
 done
 
 echo "== A4-H plan, apply, re-apply"
-run a4-h-plan $S plan $A4/rr/restore.yaml snmige-src --inventory $A4/hosts.yaml
-run a4-h-apply $S apply $A4/rr/restore.yaml snmige-src --inventory $A4/hosts.yaml
+run a4-h-plan $S plan $A4/rr/restore.yaml snmige-src --inventory $A4/hosts.yaml -dd
+run a4-h-apply $S apply $A4/rr/restore.yaml snmige-src --inventory $A4/hosts.yaml -dd
 for u in ${P}ea ${P}ep ${P}ey; do
   echo "   OBS A4-H after $u: $(fs4 $u)"
   echo "   OBS A4-H $u hash equals collected: $([ "$(h2 $u)" = "$(cat $A4/h-$u.dig)" ] && echo yes || echo no); aging fields 3-9 as collected: $([ "$(aging $u)" = "$(cat $A4/f-$u.txt)" ] && echo yes || echo NO)"
@@ -105,7 +105,7 @@ done
 echo "   OBS A4-H ${P}ea account still expired (field 8 = 1): $([ "$(getent -s files shadow ${P}ea | cut -d: -f8)" = 1 ] && echo yes || echo NO)"
 echo "   OBS A4-H ${P}ep password still expired (field 3 = 0): $([ "$(getent -s files shadow ${P}ep | cut -d: -f3)" = 0 ] && echo yes || echo NO)"
 echo "   OBS A4-H ${P}e5 record unchanged: $([ "$(h2 ${P}e5)" = "$(cat $A4/h-${P}e5.dig)" ] && [ "$(aging ${P}e5)" = "$(cat $A4/f-${P}e5.txt)" ] && echo yes || echo NO)"
-run a4-h-reapply $S apply $A4/rr/restore.yaml snmige-src --inventory $A4/hosts.yaml
+run a4-h-reapply $S apply $A4/rr/restore.yaml snmige-src --inventory $A4/hosts.yaml -dd
 echo "   OBS A4-H re-apply CHANGED lines: $(grep -c '^CHANGED' $W/out-a4-h-reapply.txt)"
 expect A4-H "expired account and expired password stay expired after the restore (fields 3-9 as collected); \$y\$ and \$6\$ hashes restored; the \$5\$ hash not carried; re-apply changes nothing" "ADDENDUM-MIG :22"
 
@@ -136,12 +136,12 @@ fi
 printf '%s:%s\n' ${P}e5 "$(openssl passwd -5 -stdin <<< "$(openssl rand -hex 16)")" | chpasswd -e; echo "   chpasswd -5 (mutate) rc=$?"
 h2 ${P}e5 > $A4/h-${P}e5-mut.dig
 echo "   OBS A4-5 mutated differs from collected: $([ "$(cat $A4/h-${P}e5.dig)" != "$(cat $A4/h-${P}e5-mut.dig)" ] && echo yes || echo NO); fmt still: $(fs4 ${P}e5 | sed -n 's/.*fmt=\([^ ]*\).*/\1/p')"
-run a4-e5-apply $S apply $A4/rr/restore.yaml snmige-src --inventory $A4/hosts.yaml
+run a4-e5-apply $S apply $A4/rr/restore.yaml snmige-src --inventory $A4/hosts.yaml -dd
 echo "   OBS A4-5 after apply equals mutated (not restored to collected): $([ "$(h2 ${P}e5)" = "$(cat $A4/h-${P}e5-mut.dig)" ] && echo yes || echo NO); equals collected: $([ "$(h2 ${P}e5)" = "$(cat $A4/h-${P}e5.dig)" ] && echo yes || echo no)"
 # Delete the synthetic account and apply again: it must be recreated
 # without the \$5\$ hash (created locked, per the report wording).
 userdel -r ${P}e5 > /dev/null 2>&1; echo "   userdel ${P}e5 rc=$?; passwd entry now: $(getent passwd ${P}e5 >/dev/null && echo present || echo absent)"
-run a4-e5-recreate $S apply $A4/rr/restore.yaml snmige-src --inventory $A4/hosts.yaml
+run a4-e5-recreate $S apply $A4/rr/restore.yaml snmige-src --inventory $A4/hosts.yaml -dd
 if getent passwd ${P}e5 > /dev/null; then
   echo "   OBS A4-5 recreated: yes; $(fs4 ${P}e5)"
   echo "   OBS A4-5 recreated fmt is not \$5\$: $([ "$(fs4 ${P}e5 | sed -n 's/.*fmt=\([^ ]*\).*/\1/p')" != '$5$' ] && echo yes || echo NO)"

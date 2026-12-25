@@ -119,8 +119,9 @@ changes anything; a failed backup stops the apply before any resource runs.
 files but must be unique; `/` is rejected. See
 [Backups before apply](/en/reference/cli/#backups-before-apply).
 
-*From v1.18.0.* **Backups that overlap known secrets are refused.** The store is plaintext on
-the target (mode 0700 is not encryption). `plan` and `apply` refuse a recipe
+*From v1.18.0.* **Backups that overlap known secrets are refused**, unless (from v1.24.0) the
+secret is a single file and `recipients` is given: see [`recipients`](#recipients-and-encrypt). An ordinary
+copy is plaintext on the target (mode 0700 is not encryption). `plan` and `apply` refuse a recipe
 (exit 2, `backup_covers_secret`, before anything is contacted, read, copied
 or changed) when a `backup.paths` entry is, contains or lies inside a known
 secret:
@@ -132,13 +133,18 @@ secret:
   the same condition;
 - `/etc/shadow` and `/etc/shadow-` for a `user` resource with
   `password_hash`;
-- any path for a `postgresql_role` resource with `password_verifier` (the
-  verifier is stored in the cluster's data directory, whose location Sinter
-  does not know) and for a sensitive `hostname`, `locale`, `timezone`,
-  `tuned`, `crypto_policy`, `nm_connection` or `dnf_module` resource: such a
-  recipe, or a bundle on the same host, cannot declare a backup;
-- the host's own secrets, with or without a resource: the shadow files and
-  the SSH host private keys (so `/`, `/etc` and `/etc/ssh` are refused;
+- where a resource can write a secret into a file Sinter does not know. For a
+  sensitive `hostname`, `locale`, `timezone`, `tuned`, `crypto_policy`,
+  `nm_connection`, `dnf_module` or `selinux_boolean`: the files of that type
+  below `/etc` (the message lists them), `/var`, `/run` and `/boot`. For a
+  `postgresql_role` with `password_verifier`, which is stored in the cluster's
+  data directory: everything outside `/etc`, and names with `postgres`,
+  `pgsql`, `pgdata` or `pg_`. Up to v1.23.0 such a recipe could not declare any
+  backup;
+- the host's own secrets, with or without a resource: the shadow files
+  and the SSH host private keys (so `/`, `/etc` and `/etc/ssh` are refused;
+  `/etc/security` is refused only on a host whose `/etc/security/opasswd`, the
+  old password hashes, is not empty;
   `/etc/ssh/sshd_config` is not), and a path named like a secret
   (`ssh_host_*`, `id_*`, a file in a `.ssh` directory, `*.key`,
   `*.p12`, `*.pfx`, `*.jks`, `*.keystore`), except public keys
@@ -158,13 +164,13 @@ secret:
 the refusal (an earlier apply may have written the secret). In a bundle, a
 recipe's backup is also checked against the secrets of the other recipes run
 on the same host. `validate` warns (each recipe on its own); `audit` is not
-affected. There is no override: remove the path or list narrower ones that
-leave the secret out, for example the configuration files under `/etc`
+affected. There is no override: name `recipients` and exactly that file, remove
+the path, or list narrower ones that leave the secret out, for example the configuration files under `/etc`
 instead of `/etc`.
 
 **Limits: this checks for known secrets; it is not a secret detector.**
-Backups keep a copy of what `apply` is about to change. They are not
-encrypted, and Sinter does not offer encrypted backups. The check uses the
+Backups keep a copy of what `apply` is about to change. Only the files it
+finds, and those with `encrypt: true`, are encrypted. The check uses the
 recipe's declarations and the classes above only: it does not read or
 classify the files below a declared directory. It can miss:
 
@@ -181,7 +187,7 @@ The name rule can both refuse a public file named like a key (for example a
 certificate saved as `*.key`) and miss a secret under another name (for example a PostgreSQL `.pgpass`). Do not work around
 a refusal by declaring a wider directory: the directory is copied whole, and
 any secret in it is copied in plaintext. Before declaring a backup path, make
-sure it holds no secret; keep secrets in an encrypted backup of your own.
+sure it holds no secret, or name the secret file itself with `encrypt: true`.
 
 *From v1.10.0.* A recipe may say where the copies go:
 
@@ -199,21 +205,40 @@ not inherit it), then the project file's, then the default store. A store is sta
 on each target, may not overlap a declared path or contain another store, and is checked as the
 default store is. `plan` lists each path with its store: read it before running someone else's
 recipe. Do not use a directory a service reads as a store: a service that includes every entry of
-a directory can fail on the run directory it finds there.
+a directory can fail on the directory it finds there.
 
-*From v1.23.0.* `timestamp: true` keeps a dated directory per run below the
-host's name, `timestamp: false` keeps each state once, with the newest copy
-under the original name. Without it the layout is as before. A recipe's value
+`timestamp` (from v1.23.0): `true` keeps a dated directory per run below the
+host's name; `false`, **the default from v1.24.0**, keeps each state once below
+`<store>/<host>/latest/`, with the newest copy under the original name. (Before,
+the default was `<store>/<run-id>/`.) A recipe's value
 goes before the project file's; an included file has its own. See
 [A directory per host, and each state kept once](/en/reference/cli/#a-directory-per-host-and-each-state-kept-once).
 
 ```yaml
 backup:
   directory: /data/backups/sinter
-  timestamp: false
+  timestamp: true
   paths:
     - /etc/ssh/sshd_config
 ```
+
+### `recipients` and `encrypt`
+
+*From v1.24.0.* `recipients` is a list of age public keys (`age1…`), written in
+the recipe or in the project file. Files that would be refused as a secret are
+then kept encrypted; `encrypt: true` on a path asks for it for any other file.
+
+```yaml
+backup:
+  recipients: [age1...]
+  paths:
+    - /etc/pki/tls/private/web.key
+    - { path: /etc/app/settings.ini, encrypt: true }
+```
+
+Never write a private key here: it is refused. `encrypt: true` without
+`recipients` is refused too. What stays refused, and how it works:
+[Encrypted backups](/en/reference/cli/#encrypted-backups).
 
 A path may also say which resources it is for:
 

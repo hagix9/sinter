@@ -67,7 +67,7 @@ echo "   lines added by the flag (diff of the two recipes, '>' = added):"
 diff $RL/rr-plain/restore.yaml $RL/rr/restore.yaml | grep -E '^[<>]' | sed 's/^/     /'
 export SINTER_IDENTITY=$W/re.key
 echo "== apply"
-$S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply1.txt 2>&1; echo "   rc=$?"
+$S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml -dd > $RL/apply1.txt 2>&1; echo "   rc=$?"
 show_out $RL/apply1.txt
 echo "== labels after apply: restored path, actual context, policy default (matchpathcon), restorecon -n -v"
 MPC=$(command -v matchpathcon || true)
@@ -78,7 +78,7 @@ echo "   restorecon -n -v -R $DST (lines = paths whose label differs from policy
 restorecon -n -v -R $DST 2>&1 | sed 's/^/     | /'
 echo "   restorecon -n -v line count: $(restorecon -n -v -R $DST 2>/dev/null | wc -l)"
 echo "== re-apply"
-$S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply2.txt 2>&1; echo "   rc=$?"
+$S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml -dd > $RL/apply2.txt 2>&1; echo "   rc=$?"
 echo "   CHANGED lines: $(grep -c '^CHANGED' $RL/apply2.txt)"; show_out $RL/apply2.txt
 find $DST 2>/dev/null | sort | while read -r f; do echo "   dst ${f#$DST} actual=$(stat -c '%C' "$f")"; done
 echo "== RL-EFFECT the relabel's own effect (Owner #70 §9 B): a restored file whose label differs from the policy default"
@@ -88,9 +88,9 @@ echo "== RL-EFFECT the relabel's own effect (Owner #70 §9 B): a restored file w
 # put the default back and the relabel resource to report a change).
 chcon -t httpd_sys_content_t $DST/plain.txt; echo "   chcon rc=$?"
 echo "   OBS RL-EFFECT drifted: actual=$(stat -c %C $DST/plain.txt) default=$( [ -n "$MPC" ] && $MPC -n $DST/plain.txt 2>/dev/null || echo matchpathcon-not-installed)"
-$S apply $RL/rr-plain/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply-ctl.txt 2>&1; echo "-- case rl-effect-control (no --selinux-relabel): rc=$?"; show_out $RL/apply-ctl.txt
+$S apply $RL/rr-plain/restore.yaml snmige-src --inventory $RL/hosts.yaml -dd > $RL/apply-ctl.txt 2>&1; echo "-- case rl-effect-control (no --selinux-relabel): rc=$?"; show_out $RL/apply-ctl.txt
 echo "   OBS RL-EFFECT after control apply: actual=$(stat -c %C $DST/plain.txt); restorecon -n lines: $(restorecon -n -v -R $DST 2>/dev/null | wc -l)"
-$S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply-eff.txt 2>&1; echo "-- case rl-effect (with --selinux-relabel): rc=$?"; show_out $RL/apply-eff.txt
+$S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml -dd > $RL/apply-eff.txt 2>&1; echo "-- case rl-effect (with --selinux-relabel): rc=$?"; show_out $RL/apply-eff.txt
 echo "   OBS RL-EFFECT relabel_0 CHANGED lines: $(grep -cE '^CHANGED +relabel_0' $RL/apply-eff.txt)"
 echo "   OBS RL-EFFECT after relabel apply: actual=$(stat -c %C $DST/plain.txt) default=$( [ -n "$MPC" ] && $MPC -n $DST/plain.txt 2>/dev/null || echo matchpathcon-not-installed); restorecon -n lines: $(restorecon -n -v -R $DST 2>/dev/null | wc -l)"
 echo "   EXPECT RL-EFFECT: control leaves the type httpd_sys_content_t (or the file resource restores it itself: recorded); the relabel apply reports relabel_0 changed and the type equals the policy default; restorecon -n then 0 lines [design migration-collect-restore.md:849]"
@@ -114,7 +114,7 @@ echo "   OBS RL2 apply-relabel relabel_0 CHANGED lines: $(grep -cE 'relabel_0.*(
 echo "   OBS RL2 after relabel apply: actual=$(stat -c %C $DST/plain.txt) default=$( [ -n "$MPC" ] && $MPC -n $DST/plain.txt 2>/dev/null || echo matchpathcon-not-installed); restorecon -n lines: $(restorecon -n -v -R $DST 2>/dev/null | wc -l)"
 timeout -k 10 600 $S audit $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit-fixed.txt 2>&1; echo "   audit (after relabel): rc=$?"; show_out $RL/audit-fixed.txt
 echo "   OBS RL2 audit-fixed label-mentions: $(grep -ciE 'selinux|label|context' $RL/audit-fixed.txt)"
-timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply-eff3.txt 2>&1; echo "   re-apply relabel (idempotence): rc=$?"
+timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml -dd > $RL/apply-eff3.txt 2>&1; echo "   re-apply relabel (idempotence): rc=$?"
 echo "   OBS RL2 re-apply relabel_0 CHANGED lines: $(grep -cE '^CHANGED +relabel_0' $RL/apply-eff3.txt); CHANGED lines total: $(grep -c '^CHANGED' $RL/apply-eff3.txt)"; show_out $RL/apply-eff3.txt
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); es=[e for e in d.get("entries",[]) if "selinux" in e.get("not_preserved",[])]; print("   OBS RL2 restore-report entries with selinux not_preserved:", len(es), "of", len(d.get("entries",[])))' $RL/rr/restore-report.json 2>/dev/null || echo "   OBS RL2 restore-report: (not read)"
 echo "   EXPECT RL2: audit and the apply report compare the label (design migration-collect-restore.md:849): the drifted state is shown as differing before the relabel apply and as matching after it; re-apply changes nothing"
@@ -131,14 +131,14 @@ echo "   OBS RL3 audit72-drift summary: $(grep -m 1 -E 'summary:' $RL/audit72-dr
 echo "   OBS RL3 audit72-drift label unchanged after audit: actual=$(stat -c %C $DST/plain.txt)"
 timeout -k 10 600 $S audit $RL/rr-plain/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit72-drift-plain.txt 2>&1; echo "   audit72 (drifted, plain recipe): rc=$?"; show_out $RL/audit72-drift-plain.txt
 echo "   OBS RL3 audit72-plain summary: $(grep -m 1 -E 'summary:' $RL/audit72-drift-plain.txt)"
-timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply72.txt 2>&1; echo "   apply72 (relabel recipe on drift): rc=$?"; show_out $RL/apply72.txt
+timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml -dd > $RL/apply72.txt 2>&1; echo "   apply72 (relabel recipe on drift): rc=$?"; show_out $RL/apply72.txt
 echo "   OBS RL3 after apply72: actual=$(stat -c %C $DST/plain.txt) default=$( [ -n "$MPC" ] && $MPC -n $DST/plain.txt 2>/dev/null || echo matchpathcon-not-installed); restorecon -n lines: $(restorecon -n -v -R $DST 2>/dev/null | wc -l)"
 timeout -k 10 600 $S audit $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit72-fixed.txt 2>&1; echo "   audit72 (after relabel): rc=$?"; show_out $RL/audit72-fixed.txt
-timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply72b.txt 2>&1; echo "   apply72 re-apply (idempotence): rc=$?"
+timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml -dd > $RL/apply72b.txt 2>&1; echo "   apply72 re-apply (idempotence): rc=$?"
 echo "   OBS RL3 re-apply CHANGED lines: $(grep -c '^CHANGED' $RL/apply72b.txt)"
 echo "== RL3 unmanaged custom label is preserved"
 CUST=$W/custom-label.txt; printf 'custom\n' > $CUST; chcon -t httpd_sys_content_t $CUST; echo "   chcon custom rc=$? actual=$(stat -c %C $CUST)"
-timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply72c.txt 2>&1; echo "   apply72 (with custom file nearby): rc=$?"
+timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml -dd > $RL/apply72c.txt 2>&1; echo "   apply72 (with custom file nearby): rc=$?"
 echo "   OBS RL3 custom label after apply: actual=$(stat -c %C $CUST) (unchanged if still httpd_sys_content_t); CHANGED lines: $(grep -c '^CHANGED' $RL/apply72c.txt)"; rm -f $CUST
 echo "== RL3 customizable-default restorecon probe (synthetic subdir only)"
 PROBE=/var/www/html/${P}72probe
@@ -176,12 +176,12 @@ for f in $DST/unmanaged.txt $DST/unmanageddir/inner.txt $DST/link-out; do echo "
 echo "   OBS RL4 pre outside target: type=$(stat -c %C $OUTSIDE | cut -d: -f3)"
 chcon -t httpd_sys_content_t $DST/plain.txt; echo "   chcon managed rc=$? (drift plain.txt again)"
 timeout -k 10 600 $S audit $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit73-drift.txt 2>&1; echo "   audit73 (drift, marked): rc=$?"; show_out $RL/audit73-drift.txt
-timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply73.txt 2>&1; echo "   apply73 (scoped relabel): rc=$?"; show_out $RL/apply73.txt
+timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml -dd > $RL/apply73.txt 2>&1; echo "   apply73 (scoped relabel): rc=$?"; show_out $RL/apply73.txt
 echo "   OBS RL4 managed plain.txt after: actual=$(stat -c %C $DST/plain.txt)"
 for f in $DST/unmanaged.txt $DST/unmanageddir/inner.txt; do echo "   OBS RL4 post $f: type=$(stat -c %C $f | cut -d: -f3) sha=$(sha256sum $f | cut -c1-16) mode=$(stat -c %a $f) owner=$(stat -c %U:%G $f)"; done
 echo "   OBS RL4 symlink still a link: $([ -L $DST/link-out ] && echo yes || echo NO) target type=$(stat -c %C $OUTSIDE | cut -d: -f3)"
 timeout -k 10 600 $S audit $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/audit73-fixed.txt 2>&1; echo "   audit73 (after scoped relabel): rc=$?"; show_out $RL/audit73-fixed.txt
-timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml > $RL/apply73b.txt 2>&1; echo "   apply73 re-apply: rc=$?"
+timeout -k 10 600 $S apply $RL/rr/restore.yaml snmige-src --inventory $RL/hosts.yaml -dd > $RL/apply73b.txt 2>&1; echo "   apply73 re-apply: rc=$?"
 echo "   OBS RL4 re-apply CHANGED lines: $(grep -c '^CHANGED' $RL/apply73b.txt)"
 echo "== RL4 local policy audit (fixture path only)"
 if command -v semanage > /dev/null 2>&1; then

@@ -568,13 +568,15 @@ fn the_command_line_is_not_applied_on_apt_and_plan_says_so_per_host() {
     );
     let text = |r: &RunReport| {
         let mut out = Vec::new();
-        sinter::output::render_plan(
+        sinter::output::render_plan_detail(
             r,
             &sinter::output::RenderOptions {
                 verbose: false,
                 format: sinter::output::OutputFormat::Text,
                 color: false,
             },
+            1,
+            sinter::output::Head::Plain,
             &mut out,
         )
         .unwrap();
@@ -648,13 +650,15 @@ fn per_resource_lines_show_recipe_values_and_overrides() {
     );
     let text = |r: &RunReport| {
         let mut out = Vec::new();
-        sinter::output::render_plan(
+        sinter::output::render_plan_detail(
             r,
             &sinter::output::RenderOptions {
                 verbose: false,
                 format: sinter::output::OutputFormat::Text,
                 color: false,
             },
+            1,
+            sinter::output::Head::Plain,
             &mut out,
         )
         .unwrap();

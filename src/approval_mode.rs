@@ -1,18 +1,28 @@
-//! How `sinter approve REQUEST` asks for the approval of an ordinary request
-//! (v1.23.0 P1-A, DESIGN §43.4).
+//! How an approval of a connection-risk run is given (v1.23.0 P1-A, v1.24.0
+//! B1, DESIGN §43.4).
 //!
-//! The mode is the user's own setting: `[approval] mode` of
-//! `$XDG_CONFIG_HOME/sinter/config.toml` (else `~/.config/sinter/config.toml`),
-//! or `sinter approve --mode` for one approval. Nothing else can set it: not a
-//! recipe, a project file, an inventory, a managed host or a plugin.
+//! The first of these that names a mode decides ([`effective`]): `--mode`; the
+//! project file (`approval.mode`, [`crate::project`]); the user's own
+//! `[approval] mode` of `$XDG_CONFIG_HOME/sinter/config.toml` (else
+//! `~/.config/sinter/config.toml`), a default only; `confirm`. Nothing else can
+//! set it: not a recipe, a bundle, an included or a variables file, an
+//! inventory, a managed host or a plugin.
 //!
-//! The mode changes only what the approver types. The request's integrity, the
-//! content digest, the binding to host and content, the expiry, the single use
-//! and the ledger are the same in every mode, and every mode needs a terminal.
-//! A request with a connection-risk resource (class R or C) or an accepted
-//! risk ([`needs_code`]) always asks for a code: `confirm` and `auto` are
-//! raised to `short` for it. Tunnel approvals (`--sign`, `--cosign`), run
-//! cancellations and plugin confirmations do not read this setting.
+//! `auto` asks nothing, also for a dangerous request ([`needs_code`]), and
+//! works without a terminal; `sinter apply` then makes, approves and uses the
+//! request itself. The other modes ask, on a terminal only, and `confirm` asks
+//! for a code when the request is dangerous. The mode changes only who or what
+//! answers: the request's integrity, the content digest, the binding to host
+//! and content, the expiry, the single use, the ledger and every refusal are
+//! the same in every mode.
+//!
+//! MCP, the tunnel (`--sign`, `--cosign`, the runner), run cancellations and
+//! plugin confirmations never read this setting: no remote or AI path gains
+//! anything by it.
+//!
+//! A project file can come with a cloned repository, and its owner is then the
+//! user who cloned it: the trust checks say nothing about who wrote it. The
+//! line that names the file, `--mode` and `--no-config` are for that case.
 
 use crate::error::{Result, SinterError};
 use serde::Deserialize;
@@ -33,13 +43,13 @@ pub const SHORT_LEN: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// The first 16 hex digits of the content digest (the default).
+    /// The first 16 hex digits of the content digest.
     Strict,
     /// A 4-character code shown on its own line.
     Short,
-    /// `y` or `N`.
+    /// `y` or `N` (the default since v1.24.0; `strict` before).
     Confirm,
-    /// No question.
+    /// No question and no code; works without a terminal.
     Auto,
 }
 
@@ -61,13 +71,67 @@ impl Mode {
             .find(|m| m.label() == s)
     }
 
-    /// The mode used for a request: `confirm` and `auto` never apply to one
-    /// that needs a code.
+    /// What a request is asked with: `confirm` asks for a code when the request
+    /// needs one. `auto` asks nothing for any request.
     pub fn for_request(self, needs_code: bool) -> Mode {
         match self {
-            Mode::Confirm | Mode::Auto if needs_code => Mode::Short,
+            Mode::Confirm if needs_code => Mode::Short,
             m => m,
         }
+    }
+}
+
+/// What named the mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// `--mode`.
+    CommandLine,
+    /// The project file at this path.
+    Project(PathBuf),
+    /// The user's own settings file at this path.
+    User(PathBuf),
+    /// Nothing named one.
+    Default,
+}
+
+/// The mode in effect and what named it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Effective {
+    pub mode: Mode,
+    pub source: Source,
+}
+
+impl Effective {
+    /// The line shown before an operation: `approval: auto (./sinter.yaml)`. A
+    /// file of the current directory is shown relative to it. The caller
+    /// escapes control characters (a path can hold them).
+    pub fn line(&self) -> String {
+        let shown = match &self.source {
+            Source::CommandLine => "--mode".to_string(),
+            Source::Default => "default".to_string(),
+            Source::Project(p) | Source::User(p) => std::env::current_dir()
+                .ok()
+                .and_then(|d| p.strip_prefix(d).ok().map(|r| format!("./{}", r.display())))
+                .unwrap_or_else(|| p.display().to_string()),
+        };
+        format!("approval: {} ({shown})", self.mode.label())
+    }
+
+    /// `{mode, source, file}` for JSON output, the approval record and the
+    /// ledger; `source` is `command_line`, `project_file`, `user_settings` or
+    /// `default`, and `file` is only there for a file.
+    pub fn json(&self) -> serde_json::Value {
+        let (source, file) = match &self.source {
+            Source::CommandLine => ("command_line", None),
+            Source::Project(p) => ("project_file", Some(p)),
+            Source::User(p) => ("user_settings", Some(p)),
+            Source::Default => ("default", None),
+        };
+        let mut v = serde_json::json!({"mode": self.mode.label(), "source": source});
+        if let Some(p) = file {
+            v["file"] = p.display().to_string().into();
+        }
+        v
     }
 }
 
@@ -178,21 +242,50 @@ fn parse_settings(text: &str) -> std::result::Result<Option<Mode>, String> {
     }
 }
 
-/// The mode of this approval and where it came from: `--mode`, else the
-/// settings file, else `strict`.
-pub fn resolve(cli: Option<&str>, settings: Option<&Path>) -> Result<(Mode, String)> {
+/// The mode named by `--mode` (`cli`), else by the project file (its path and
+/// mode, already read and checked), else by the user's settings file, else
+/// `confirm`. The settings file is read only when it decides.
+fn resolve(
+    cli: Option<&str>,
+    project: Option<(&Path, Mode)>,
+    settings: Option<&Path>,
+) -> Result<Effective> {
+    let of = |mode, source| Ok(Effective { mode, source });
     if let Some(m) = cli {
         let mode = Mode::parse(m).ok_or_else(|| {
             SinterError::schema(format!("--mode must be one of {}", Mode::NAMES.join(", ")))
         })?;
-        return Ok((mode, "--mode".to_string()));
+        return of(mode, Source::CommandLine);
+    }
+    if let Some((p, m)) = project {
+        return of(m, Source::Project(p.to_path_buf()));
     }
     if let Some(p) = settings {
         if let Some(m) = from_settings(p)? {
-            return Ok((m, p.display().to_string()));
+            return of(m, Source::User(p.to_path_buf()));
         }
     }
-    Ok((Mode::Strict, "default".to_string()))
+    of(Mode::Confirm, Source::Default)
+}
+
+/// The mode in effect for a command of the local CLI: `cli` is its `--mode`,
+/// `config` its `--config` and `no_config` its `--no-config`. The project file
+/// is read and checked also when `--mode` decides. Anything wrong with a file
+/// that is read (its type, owner or permissions, an unknown key or value) is an
+/// error, never another mode. Never call this for an MCP or tunnel operation.
+pub fn effective(cli: Option<&str>, config: Option<&Path>, no_config: bool) -> Result<Effective> {
+    let project = crate::project::load_project_for_approval(config, no_config)?;
+    let settings = settings_path(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    );
+    resolve(
+        cli,
+        project
+            .as_ref()
+            .and_then(|p| Some((p.path.as_path(), p.approval_mode?))),
+        settings.as_deref(),
+    )
 }
 
 /// A new random short code.
@@ -240,16 +333,83 @@ mod tests {
         d
     }
 
+    const ALL: [Mode; 4] = [Mode::Strict, Mode::Short, Mode::Confirm, Mode::Auto];
+
     #[test]
-    fn without_a_setting_the_mode_is_strict() {
+    fn without_a_setting_the_mode_is_confirm() {
         let d = private_dir();
         let p = d.path().join("config.toml");
-        assert_eq!(resolve(None, None).unwrap().0, Mode::Strict);
-        assert_eq!(resolve(None, Some(&p)).unwrap().0, Mode::Strict);
+        let default = Effective {
+            mode: Mode::Confirm,
+            source: Source::Default,
+        };
+        assert_eq!(resolve(None, None, None).unwrap(), default);
+        assert_eq!(resolve(None, None, Some(&p)).unwrap(), default);
         for text in ["", "[approval]\n"] {
             let p = file(d.path(), text, 0o600);
-            assert_eq!(resolve(None, Some(&p)).unwrap().0, Mode::Strict);
+            assert_eq!(resolve(None, None, Some(&p)).unwrap(), default);
         }
+    }
+
+    #[test]
+    fn the_first_that_names_a_mode_decides_for_every_combination() {
+        let d = private_dir();
+        let project = Path::new("/p/sinter.yaml");
+        let some = || ALL.into_iter().map(Some).chain([None]);
+        for cli in some() {
+            for pm in some() {
+                for um in some() {
+                    let text = um.map_or(String::new(), |m: Mode| {
+                        format!("[approval]\nmode = \"{}\"\n", m.label())
+                    });
+                    let p = file(d.path(), &text, 0o600);
+                    let got =
+                        resolve(cli.map(Mode::label), pm.map(|m| (project, m)), Some(&p)).unwrap();
+                    let want = match (cli, pm, um) {
+                        (Some(m), _, _) => (m, Source::CommandLine),
+                        (None, Some(m), _) => (m, Source::Project(project.to_path_buf())),
+                        (None, None, Some(m)) => (m, Source::User(p)),
+                        (None, None, None) => (Mode::Confirm, Source::Default),
+                    };
+                    assert_eq!((got.mode, got.source), want, "{cli:?} {pm:?} {um:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_settings_file_is_read_only_when_it_decides() {
+        let d = private_dir();
+        let p = file(d.path(), "[approval]\nmode = \"off\"\n", 0o600);
+        let project = Some((Path::new("/p/sinter.yaml"), Mode::Auto));
+        assert!(resolve(None, None, Some(&p)).is_err());
+        assert!(resolve(None, project, Some(&p)).is_ok());
+        assert!(resolve(Some("auto"), None, Some(&p)).is_ok());
+        assert!(resolve(Some("off"), project, None).is_err());
+    }
+
+    #[test]
+    fn the_line_and_the_json_name_the_mode_and_its_source() {
+        let here = std::env::current_dir().unwrap().join("sinter.yaml");
+        let e = |mode, source| Effective { mode, source };
+        let project = e(Mode::Auto, Source::Project(here.clone()));
+        assert_eq!(project.line(), "approval: auto (./sinter.yaml)");
+        assert_eq!(
+            project.json(),
+            json!({"mode": "auto", "source": "project_file", "file": here.display().to_string()})
+        );
+        let user = e(Mode::Short, Source::User("/u/config.toml".into()));
+        assert_eq!(user.line(), "approval: short (/u/config.toml)");
+        assert_eq!(user.json()["source"], "user_settings");
+        let cli = e(Mode::Strict, Source::CommandLine);
+        assert_eq!(cli.line(), "approval: strict (--mode)");
+        assert_eq!(
+            cli.json(),
+            json!({"mode": "strict", "source": "command_line"})
+        );
+        let default = e(Mode::Confirm, Source::Default);
+        assert_eq!(default.line(), "approval: confirm (default)");
+        assert_eq!(default.json()["source"], "default");
     }
 
     #[test]
@@ -261,12 +421,12 @@ mod tests {
                 .zip([Mode::Strict, Mode::Short, Mode::Confirm, Mode::Auto])
         {
             let p = file(d.path(), &format!("[approval]\nmode = \"{name}\"\n"), 0o644);
-            let (m, from) = resolve(None, Some(&p)).unwrap();
-            assert_eq!(m, mode);
-            assert!(from.ends_with("config.toml"));
-            assert_eq!(resolve(Some("strict"), Some(&p)).unwrap().0, Mode::Strict);
+            let got = resolve(None, None, Some(&p)).unwrap();
+            assert_eq!((got.mode, got.source), (mode, Source::User(p.clone())));
+            let cli = resolve(Some("strict"), None, Some(&p)).unwrap();
+            assert_eq!(cli.mode, Mode::Strict);
         }
-        assert!(resolve(Some("none"), None).is_err());
+        assert!(resolve(Some("none"), None, None).is_err());
     }
 
     #[test]
@@ -313,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn a_request_with_a_risk_always_needs_a_code() {
+    fn a_request_with_a_risk_needs_a_code_unless_nothing_is_asked() {
         let req = |class: serde_json::Value| json!({"content": {"resources": [{"class": "-"}, {"class": class}]}, "summary": {}});
         assert!(!needs_code(&req(json!("-"))));
         assert!(!needs_code(&req(json!("N"))));
@@ -329,12 +489,13 @@ mod tests {
         r["summary"]["allowances"] = json!("x");
         assert!(needs_code(&r));
 
-        for m in [Mode::Confirm, Mode::Auto] {
-            assert_eq!(m.for_request(true), Mode::Short);
+        assert_eq!(Mode::Confirm.for_request(true), Mode::Short);
+        for m in ALL {
             assert_eq!(m.for_request(false), m);
         }
-        assert_eq!(Mode::Strict.for_request(true), Mode::Strict);
-        assert_eq!(Mode::Short.for_request(true), Mode::Short);
+        for m in [Mode::Strict, Mode::Short, Mode::Auto] {
+            assert_eq!(m.for_request(true), m);
+        }
     }
 
     #[test]

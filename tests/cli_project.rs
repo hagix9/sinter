@@ -970,7 +970,7 @@ fn an_excluded_recipe_has_no_execution_and_its_only_host_is_not_resolved() {
     assert_eq!(ex[0]["recipe"], "web");
     assert_eq!(ex[0]["target"]["name"], "web01");
     assert_eq!(f.ssh_calls(), 1, "only web01 went through ssh -G");
-    let o = f.run(&["plan", &b, "--inventory", &inv, "--skip-recipe", "db"]);
+    let o = f.run(&["plan", "-d", &b, "--inventory", &inv, "--skip-recipe", "db"]);
     let out = text(&o.stdout);
     assert!(out.contains("SKIPPED_BY_USER   recipe not run"), "{out}");
     assert!(out.contains("PARTIAL_PLAN:"), "{out}");
@@ -1032,7 +1032,7 @@ fn connection_defaults_yield_to_the_command_line_and_the_inventory() {
         &format!("version: 1\ndefaults:\n  user: deploy\n  port: {dp}\n"),
     );
     // A single host: the defaults are what `ssh -G` is asked about.
-    let o = f.run(&["plan", "r.yaml", "--host", "127.0.0.1"]);
+    let o = f.run(&["plan", "-d", "r.yaml", "--host", "127.0.0.1"]);
     let log = ssh_log(&f);
     let want = format!("-G -l deploy -p {dp} -- 127.0.0.1");
     assert!(log.contains(&want), "{log:?}");
@@ -1047,6 +1047,7 @@ fn connection_defaults_yield_to_the_command_line_and_the_inventory() {
     let _ = std::fs::remove_file(f.path("fakebin/ssh.log"));
     let o = f.run(&[
         "plan",
+        "-d",
         "r.yaml",
         "--host",
         "127.0.0.1",

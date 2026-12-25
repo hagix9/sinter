@@ -51,7 +51,7 @@ use zeroize::Zeroizing;
 /// The report's note on backups (design §11.6, MIG-BACKUP-SAFETY): plan and
 /// apply refuse a declared backup that covers a restored secret file.
 pub(crate) const BACKUP_SECRET_NOTE: &str =
-    "plan and apply refuse a declared backup.paths entry that covers a restored secret file (it would copy the secret in plaintext into the backup store)";
+    "plan and apply refuse a declared backup.paths entry that covers a restored secret file (it would copy the secret in plaintext into the backup store), unless the entry is exactly that file and backup.recipients names age public keys, so that the copy is encrypted";
 
 /// V19-MIG-20 F-12 (MIG-E audit C L-3): the refusal of an account with uid 0
 /// under a name other than `root`. uid 0 cannot be declared in a `user`

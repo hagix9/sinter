@@ -473,7 +473,12 @@ fn every_phase_gives_each_recipe_the_same_files() {
     let inv = f.inventory();
     let mut seen: Vec<Vec<String>> = Vec::new();
     for phase in ["validate", "plan", "audit", "apply"] {
-        let o = f.run(&[phase, "site.yaml", "--inventory", &inv]);
+        let mut args = vec![phase, "site.yaml", "--inventory", &inv];
+        // plan and apply name the files with -d; validate has no levels.
+        if phase != "validate" {
+            args.push("-d");
+        }
+        let o = f.run(&args);
         let lines: Vec<String> = text(&o.stdout)
             .lines()
             .filter(|l| l.starts_with("vars: "))

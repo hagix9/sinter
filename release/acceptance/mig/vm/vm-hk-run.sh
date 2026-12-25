@@ -22,10 +22,10 @@ grep -nE '^\s*(path|owner|group|mode|source_host|on_conflict):' $W/rr-hk/restore
 grep -qE 'path: "/etc/ssh/ssh_host_ed25519_key"' $W/rr-hk/restore.yaml || { echo "ABORT: unexpected recipe path"; kill $LONG; exit 3; }
 run() { local name=$1; shift; $S "$@" $W/rr-hk/restore.yaml snmige-src "${INV[@]}" > $W/out-$name.txt 2>&1; local rc=$?
   echo "== $name rc=$rc"; sed 's/\x1b\[[0-9;]*m//g' $W/out-$name.txt | grep -E 'source host|machine_id|entry_0|summary|status|error' | sed 's/^/   | /' | head -8; }
-run plan plan
-run apply apply
+run plan plan -dd
+run apply apply -dd
 run audit audit
-run reapply apply
+run reapply apply -dd
 echo "   reapply CHANGED lines: $(grep -c '^CHANGED' $W/out-reapply.txt)"
 echo "== after"
 for f in /etc/ssh/ssh_host_*; do sha256sum "$f"; done > $W/hk-bytes.after

@@ -568,7 +568,7 @@ fn backups_covering_generated_secret_files_are_refused() {
     // known: any backup of the recipe is refused (fail closed).
     fx.put("v.age", b"SCRAM-SHA-256$4096:c2lu$sinter-canary-verifier\n");
     let r = fx.recipe(
-        "backup:\n  paths: [/etc/unrelated]\nresources:\n  - id: role\n    type: postgresql_role\n    with:\n      name: snbs\n      login: true\n      password_verifier: { secret: secrets/v.age }\n",
+        "backup:\n  paths: [/srv/unrelated]\nresources:\n  - id: role\n    type: postgresql_role\n    with:\n      name: snbs\n      login: true\n      password_verifier: { secret: secrets/v.age }\n",
     );
     let m = load_model(&r).unwrap();
     assert_eq!(m.secret_writes.len(), 1);

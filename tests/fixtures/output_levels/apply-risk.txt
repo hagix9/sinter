@@ -1,0 +1,20 @@
+== Sinter APPLY ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+CHANGED  shared [file] known/normal 
+
+allowance writable-parent on shared (host ubuntu2404.test): parent /opt/app is writable by other accounts
+
+summary: 1 changed, 0 possible, 0 failed, 0 indeterminate, 1 total
+status: success
+
+== Sinter APPLY SUMMARY ==
+HOST         OK  CHANGED  FAILED  RESULT
+localhost     0        1       0  SUCCESS
+
+CHANGED RESOURCES (1)
+localhost
+  file: /opt/app/f
+
+RESULT: SUCCESS
+Hosts: 1 / OK: 0 / Changed: 1 / Failed: 0

@@ -174,6 +174,8 @@ sinter audit --host host.example recipe.yaml
   state (listening ports, processes, mounts, interfaces, DNS, TCP, HTTP) that only `audit` verifies;
   `--detail` (`-d`) and `--full-detail` (`-dd`) show the same results with what was observed,
   and `--format junit` writes them as JUnit XML for CI systems.
+- `plan` and `apply` show what an administrator needs: host, resource, result, failures, warnings
+  and the totals. Since v1.24.0 `-d` adds differences, reasons and paths, `-dd` everything else.
 
 Local targets are used when `--host` is omitted. SSH and passwordless `sudo -n`
 are supported with `--host … --sudo`. From v1.1.0, if `ssh <host>` works,
@@ -236,8 +238,11 @@ sinter apply nginx.yaml --inventory hosts.yaml
   contacted.
 - Since v1.23.0: `plan`, `apply` and `audit` end with a summary per host and the list of what changed;
   `sinter approve` can ask for a 4-character code or `y` instead of 16 digits (your own setting; dangerous
-  requests always need a code); `backup.timestamp: false` keeps each state of a file once, per host, with the
-  newest copy under its own name.
+  requests need a code; from v1.24.0 `y` is the default, a project file can set the mode, and `auto` runs
+  unattended).
+- Since v1.24.0: a backup keeps each state of a file once, per host, below `<store>/<host>/latest/`
+  (`backup.timestamp: true`: a directory per run); `backup.recipients` keeps secret files encrypted; and
+  `sinter backup list` and `sinter backup restore` show the copies and put one file back.
 - `--limit web01` (or `web01,web02`, `group:web`, `'web-*'`) runs only those of
   the selected hosts; the rest are never contacted.
 - Since v1.10.0: a project file, `sinter.yaml` in the current directory or
@@ -336,8 +341,8 @@ sinter apply nginx.yaml --inventory hosts.yaml
   and reports the rest `not_run`; `plan`/`audit` visit every selected host;
   a partial failure never exits 0.
 - `backup.paths` are copied on each selected host before `apply` changes
-  anything (under `~/.sinter/backups/<run-id>/`, or
-  `/var/lib/sinter/backups/<run-id>/` with `--sudo`); a failed backup stops
+  anything (under `~/.sinter/backups/<host>/latest/`, or
+  `/var/lib/sinter/backups/<host>/latest/` with `--sudo`); a failed backup stops
   the apply. Backups are not a rollback.
 
 Details: [CLI reference](https://sinter.fulltrust.co.jp/en/reference/cli/).

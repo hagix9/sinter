@@ -17,7 +17,7 @@ echo "== 15d' restore purpose, right confirmation (recipe targets /etc/ssh: plan
 $S "${RR[@]}" --confirm-source-host-key "$FP" --output-dir $W/rr-hk 2>&1 | grep -E 'not restored|entries' | sed 's/^/   | /'; echo "   rc=${PIPESTATUS[0]}"
 grep -nE '^\s*(path|source_host|on_conflict):' $W/rr-hk/restore.yaml | sed 's/^/   > /'
 echo "== 15e' plan (read-only; expect machine_id: match)"
-$S plan $W/rr-hk/restore.yaml snmige-src "${INV[@]}" > $W/out-plan-hk.txt 2>&1; echo "   rc=$?"
+$S plan $W/rr-hk/restore.yaml snmige-src "${INV[@]}" -dd > $W/out-plan-hk.txt 2>&1; echo "   rc=$?"
 show_out $W/out-plan-hk.txt
 echo "   OBS 15e' machine_id match lines: $(grep -c 'machine_id: match' $W/out-plan-hk.txt)"
 echo "== 15f' machine_id mismatch (synthetic id bind-mounted over /etc/machine-id for one plan)"
@@ -25,7 +25,7 @@ printf '%s\n' "$(openssl rand -hex 16)" > $W/fake-machine-id; chmod 0444 $W/fake
 if [ $IS_EL = 1 ]; then chcon --reference=/etc/machine-id $W/fake-machine-id; else selinux_na "chcon --reference=/etc/machine-id (fake machine-id)"; fi
 trap 'umount /etc/machine-id 2>/dev/null' EXIT
 mount --bind $W/fake-machine-id /etc/machine-id; echo "   bind mount rc=$?"
-$S plan $W/rr-hk/restore.yaml snmige-src "${INV[@]}" > $W/out-plan-hk-mismatch.txt 2>&1; echo "   plan rc=$?"
+$S plan $W/rr-hk/restore.yaml snmige-src "${INV[@]}" -dd > $W/out-plan-hk-mismatch.txt 2>&1; echo "   plan rc=$?"
 umount /etc/machine-id; echo "   umount rc=$?"; trap - EXIT
 show_out $W/out-plan-hk-mismatch.txt
 echo "   machine-id mounts now: $(findmnt -n /etc/machine-id | wc -l)"

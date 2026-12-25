@@ -92,7 +92,7 @@ sinter plan \
 | `--known-hosts` | `known_hosts` file (default `~/.ssh/known_hosts`). |
 | `--sudo` | Run all target-side operations via `sudo -n`. |
 | `--format` | `text` (default) or `json`. |
-| `--verbose` | Verbose output. |
+| `-d`, `-dd` | More detail, for example the differences (from v1.24.0). |
 
 Next: [First Recipe](/en/getting-started/first-recipe/) adds files,
 directories, links, and services.

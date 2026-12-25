@@ -75,14 +75,20 @@ fn the_named_store_is_made_private_and_used() {
     let r = run(Mode::Apply, "/var/backups/sinter", base()).unwrap();
     assert_eq!(r.status, AggregateStatus::Success);
     let b = r.backup.as_ref().unwrap();
-    assert_eq!(b.directory.as_deref(), Some("/var/backups/sinter/run"));
+    assert_eq!(
+        b.directory.as_deref(),
+        Some("/var/backups/sinter/localhost")
+    );
     assert_eq!(
         b.entries[0].destination.as_deref(),
-        Some("/var/backups/sinter/run/etc/app/conf")
+        Some("/var/backups/sinter/localhost/latest/etc/app/conf")
     );
     let fs = r.fake_fs.as_ref().unwrap();
     assert_eq!(fs.nodes["/var/backups/sinter"].mode & 0o777, 0o700);
-    assert_eq!(fs.nodes["/var/backups/sinter/run"].mode & 0o777, 0o700);
+    assert_eq!(
+        fs.nodes["/var/backups/sinter/localhost"].mode & 0o777,
+        0o700
+    );
     assert!(
         !fs.nodes.contains_key("/var/lib/sinter"),
         "not the default store"
@@ -180,7 +186,11 @@ fn a_run_directory_that_exists_is_a_collision() {
     let mut t = base();
     let fs = t.fs.as_mut().unwrap();
     fs.mkdir_node("/var/backups/sinter", 0o700, 0, 0);
-    fs.mkdir_node("/var/backups/sinter/run", 0o700, 0, 0);
+    let host = "/var/backups/sinter/localhost";
+    fs.mkdir_node(host, 0o700, 0, 0);
+    fs.put_file(&format!("{host}/.sinter-host"), b"localhost", 0o600, 0, 0);
+    // The working directory of the same run.
+    fs.mkdir_node(&format!("{host}/.sinter-stage-run"), 0o700, 0, 0);
     let e = run(Mode::Apply, "/var/backups/sinter", t)
         .err()
         .expect("collision");

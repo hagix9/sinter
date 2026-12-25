@@ -461,76 +461,113 @@ def screen(checker, text, name, today):
 
 
 # The PostgreSQL bundle embedded in acceptance-target.sh names the PGDG host
-# and the `postgres` account. With no recorded exception the checker reports
-# exactly these (category, literal) pairs and nothing else.
+# and the `postgres` account: documented public values (PUBLIC_VALUES), six lines.
 PGDG = {("hostname", "download.postgresql.org"), ("username", "postgres")}
 # A synthetic exception record: the mechanism is tested with it, never with a
 # real entry (none is recorded, see the checker).
 FIXTURE = ({
     "path": "harness/acceptance-target.sh",
-    "literals": (("hostname", "download.postgresql.org"), ("username", "postgres")),
+    "literals": (("hostname", "repo.vendor-fixture.org"), ("username", "fixtureacct")),
     "reason": "test fixture",
     "approval": "test fixture",
     "expiry": "test fixture, at the latest 2027-01-31",
     "expires": "2027-01-31"},)
+FIXTURE_TEXT = "baseurl: https://repo.vendor-fixture.org/x\nowner: fixtureacct\n"
 
 
 class PublishableHarness(unittest.TestCase):
     """Every harness file that runs in steps 7-9 is bundled verbatim, so it must
-    pass the release checker's sensitive-content scan as it is. No exception is
-    recorded: acceptance-target.sh is refused until the Owner approves one or
-    the check no longer needs it."""
+    pass the release checker's sensitive-content scan as it is, without any
+    exception."""
     BUNDLED = ["acceptance-target.sh", "run-acceptance-wrapper.sh", "remote-cleanup.sh", "target-prep.sh",
                "raw-verdict.py", "expected-check-ids.txt", "run-all.sh", "run-target.sh", "sanitize.py"]
 
     def test_bundled_harness_files_pass_the_checker_scan(self):
         checker = load_checker()
-        for name in self.BUNDLED:
-            if name == "acceptance-target.sh":
-                continue   # see the next test: refused while no exception is recorded
-            with self.subTest(file=name):
-                errors = []
-                checker.scan(read(os.path.join(HARNESS, name)), f"harness/{name}", set(), set(), errors)
-                self.assertEqual(errors, [])
-
-    def test_no_exception_is_recorded_and_the_pgdg_literals_are_reported(self):
-        checker = load_checker()
         self.assertEqual(checker.SCREENING_EXCEPTIONS, ())
+        for name in self.BUNDLED:
+            for day in (None, datetime.date(2026, 12, 25), datetime.date(2036, 1, 1)):   # no end date
+                with self.subTest(file=name, day=day):
+                    self.assertEqual(screen(checker, read(os.path.join(HARNESS, name)), name, day), [])
+
+    def test_only_the_two_public_values_are_recognised_and_the_rules_still_match_them(self):
+        checker = load_checker()
+        self.assertEqual({(c, v) for c, v, _ in checker.PUBLIC_VALUES}, PGDG)
+        for domain in ("postgresql.org", "download.postgresql.org"):
+            self.assertFalse(checker._domain_allowed(domain))
+        self.assertNotIn("postgres", checker.ALLOWED_USERS)
+        # without the table exactly the six lines of the embedded bundle are findings: the rules did not change
+        checker.PUBLIC_VALUES = ()
         text = read(os.path.join(HARNESS, "acceptance-target.sh"))
         lines = text.splitlines()
-        # inside the validity of the removed v1.23.0 record, on its last day, and later
-        for day in (datetime.date(2026, 12, 25), datetime.date(2027, 1, 31), datetime.date(2028, 1, 1)):
-            errors = screen(checker, text, "acceptance-target.sh", day)
-            self.assertEqual(len(errors), 6, errors)
-            for e in errors:
-                m = re.fullmatch(r"harness/acceptance-target\.sh:(\d+): sensitive content \((\w+)\)", e)
-                self.assertTrue(m, e)
-                line, cat = lines[int(m.group(1)) - 1], m.group(2)
-                self.assertTrue(any(c == cat and v in line for c, v in PGDG), e)
+        errors = screen(checker, text, "acceptance-target.sh", None)
+        self.assertEqual(len(errors), 6, errors)
+        for e in errors:
+            m = re.fullmatch(r"harness/acceptance-target\.sh:(\d+): sensitive content \((\w+)\)", e)
+            self.assertTrue(m, e)
+            line, cat = lines[int(m.group(1)) - 1], m.group(2)
+            self.assertTrue(any(c == cat and v in line for c, v in PGDG), e)
+
+    def test_real_hosts_accounts_and_credentials_near_the_public_values_are_reported(self):
+        checker = load_checker()
+        url = "https://download.postgresql.org/pub/repos/yum/17/redhat"
+        for line in ('      baseurl: "%s/rhel-9-x86_64"' % url, "# (compare with %s)." % url,
+                     "      owner: postgres", "  - owner: postgres"):
+            self.assertEqual(screen(checker, line + "\n", "x", None), [], line)
+        for line, cats in (
+                # the host in another form
+                ("download.postgresql.org", ["hostname"]),
+                ("http://download.postgresql.org/pub/repos/yum/", ["hostname"]),
+                ("https://download.postgresql.org/other/", ["hostname"]),
+                ("https://download.postgresql.org:8443/pub/repos/yum/", ["hostname"]),
+                ("server=download.postgresql.org", ["hostname"]),
+                ("Linux download.postgresql.org 6.12.0", ["hostname"]),
+                # other hosts, also on a line with the public URL
+                ("https://mirror.postgresql.org/pub/repos/yum/", ["hostname"]),
+                ("https://x.download.postgresql.org/pub/repos/yum/", ["hostname"]),
+                ("https://download.postgresql.org.attacker.com/pub/repos/yum/", ["hostname"]),
+                ("https://proxy.corp-fixture.com/https://download.postgresql.org/pub/repos/yum/", ["hostname"]),
+                (url + " https://db1.corp-fixture.com/", ["hostname"]),
+                (url + " db1.fixture.internal", ["internal DNS name"]),
+                (url + " host=db1", ["hostname"]),
+                (url + " 10.20.30.40", ["IPv4 address"]),
+                # credentials in or beside the URL
+                ("https://fixture:pw@download.postgresql.org/pub/repos/yum/", ["email address"]),
+                (url + "?token=abcdef0123456789", ["credential"]),
+                ("owner: postgres password=hunter2hunter2", ["credential", "username"]),
+                # the account name in another form, and other accounts
+                ("login: postgres", ["username"]), ("user=postgres", ["username"]),
+                ('"owner": "postgres"', ["username"]), ("--user postgres", ["username"]),
+                ("uid=26(postgres)", ["username"]), ("postgres@db1:~", ["username"]),
+                ("owner: postgres@db1:~", ["username"]), ("fqdn=postgres", ["hostname"]),
+                ("owner: postgresx", ["username"]), ("owner: pg", ["username"]),
+                ("owner: Postgres", ["username"]), ("owner: postgres.fixture", ["username"]),
+                ("owner: postgres owner: alice", ["username"]), ("user: alice owner: postgres", ["username"])):
+            found = [re.search(r"\(([^)]+)\)$", e).group(1) for e in screen(checker, line + "\n", "x", None)]
+            self.assertEqual(sorted(found), cats, line)
 
     def test_an_exception_record_is_exact_and_fails_closed_after_its_expiry(self):
         checker = load_checker()
         checker.SCREENING_EXCEPTIONS = FIXTURE
-        text = read(os.path.join(HARNESS, "acceptance-target.sh"))
-        self.assertEqual(screen(checker, text, "acceptance-target.sh", datetime.date(2027, 1, 31)), [])
-        late = screen(checker, text, "acceptance-target.sh", datetime.date(2027, 2, 1))
-        self.assertEqual(len(late), 6, late)
-        self.assertTrue(all(e.endswith(("(hostname)", "(username)")) for e in late), late)
+        name = "acceptance-target.sh"
+        self.assertEqual(screen(checker, FIXTURE_TEXT, name, datetime.date(2027, 1, 31)), [])
+        self.assertEqual(screen(checker, FIXTURE_TEXT, name, datetime.date(2027, 2, 1)),
+                         ["harness/acceptance-target.sh:1: sensitive content (hostname)",
+                          "harness/acceptance-target.sh:2: sensitive content (username)"])
 
     def test_an_exception_covers_only_its_file_categories_and_values(self):
         checker = load_checker()
         checker.SCREENING_EXCEPTIONS = FIXTURE
         day = datetime.date(2026, 12, 9)
-        text = read(os.path.join(HARNESS, "acceptance-target.sh"))
         for where in ("harness/run-target.sh", "harness/README.md", "logs/rocky9.log", "acceptance-target.sh",
                       "x/harness/acceptance-target.sh", "bundle paths"):
             errors = []
-            checker.scan(text, where, set(), set(), errors, today=day)
-            self.assertNotEqual(errors, [], where)   # the same text in any other file
-        for line, cat in (('baseurl: "https://mirror.postgresql.org/x"', "hostname"),   # another host of the domain
-                          ("owner: postgresx", "username"), ("owner: pg", "username"),   # another account
-                          ("fqdn=postgres", "hostname"),                                  # the account name as a host
-                          ("server=download.postgresql.org.attacker.com", "hostname")):
+            checker.scan(FIXTURE_TEXT, where, set(), set(), errors, today=day)
+            self.assertEqual(len(errors), 2, where)   # the same text in any other file
+        for line, cat in (('baseurl: "https://mirror.vendor-fixture.org/x"', "hostname"),   # another host of the domain
+                          ("owner: fixtureacctx", "username"), ("owner: fixture", "username"),   # another account
+                          ("fqdn=fixtureacct", "hostname"),                                  # the account name as a host
+                          ("server=repo.vendor-fixture.org.attacker.com", "hostname")):
             self.assertEqual(screen(checker, line + "\n", "acceptance-target.sh", day),
                              ["harness/acceptance-target.sh:1: sensitive content (%s)" % cat], line)
 

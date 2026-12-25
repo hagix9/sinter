@@ -31,6 +31,11 @@ were output.
 
 ## Text output
 
+Since v1.24.0 the normal output is short: host, one line per resource, failures,
+warnings and the totals. Use `sinter plan -dd` to review a plan; differences,
+facts and paths need at least `-d`. The rest of this section describes `-dd`;
+earlier versions have no `-d` or `-dd` for plan and print this without one.
+
 Starts with `== Sinter PLAN ==` and a `target facts:` line (hostname, OS,
 family, version, architecture). Each resource prints one line, for example
 `WILL CHANGE  motd [file] known/normal` (since v1.23.0; `CHANGED` before), then a diff or reason.

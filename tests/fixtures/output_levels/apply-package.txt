@@ -1,0 +1,24 @@
+== Sinter APPLY ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+CHANGED  time [package] known/normal 
+    package side effects (predicted by apply right before the change, apt-get -s simulation): remove 1, install 0 other, change version 0
+      remove systemd-timesyncd 255.4-1ubuntu8
+    package side effects (actual, installed-package list before and after): remove 1, install 0 other, change version 0
+      remove systemd-timesyncd 255.4-1ubuntu8 [amd64]
+    package side effects: no difference found from the prediction made right before the change, but not everything could be compared
+      not compared: remove systemd-timesyncd [amd64]: architecture
+
+summary: 1 changed, 0 possible, 0 failed, 0 indeterminate, 1 total
+status: success
+
+== Sinter APPLY SUMMARY ==
+HOST         OK  CHANGED  FAILED  RESULT
+localhost     0        1       0  SUCCESS
+
+CHANGED RESOURCES (1)
+localhost
+  package: chrony
+
+RESULT: SUCCESS
+Hosts: 1 / OK: 0 / Changed: 1 / Failed: 0

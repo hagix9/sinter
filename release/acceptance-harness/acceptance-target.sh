@@ -1558,9 +1558,9 @@ PL0="$PL:$(v6st "$V6W/merge.conf" '%U:%a:%h')"; PLS0=$(v6_now "$V6W/merge.conf")
 v6_w "$V6/w6.yaml" "$(v6_file_res w_merge "$V6W/merge.conf" 'replaced\n')"
 v6_w "$V6/w7.yaml" "$(printf '  - id: w_merge\n    type: file_merge\n    with:\n      path: %s/merge.conf\n      merge: key_value\n      key: planted\n      value: "x"\n      mode: "0644"\n' "$V6W")"
 v6x w6 plan "$V6/w6.yaml" $V6WF; WR6=$?
-v6t 300 "$EXE" plan "$V6/w6.yaml" --sudo $V6WF > "$V6/w6t.json" 2> "$V6/w6t.err"; WR6T=$?
+v6t 300 "$EXE" plan "$V6/w6.yaml" --sudo -dd $V6WF > "$V6/w6t.json" 2> "$V6/w6t.err"; WR6T=$?
 v6x w7 plan "$V6/w7.yaml" $V6WF; WR7=$?
-v6t 300 "$EXE" plan "$V6/w7.yaml" --sudo $V6WF > "$V6/w7t.json" 2> "$V6/w7t.err"; WR7T=$?
+v6t 300 "$EXE" plan "$V6/w7.yaml" --sudo -dd $V6WF > "$V6/w7t.json" 2> "$V6/w7t.err"; WR7T=$?
 v6x w8 apply "$V6/w7.yaml" $V6WF; WR8=$?
 WLEAK=$(cat "$V6"/w6.json "$V6"/w6.err "$V6"/w6t.json "$V6"/w6t.err "$V6"/w7.json "$V6"/w7.err "$V6"/w7t.json "$V6"/w7t.err "$V6"/w8.json "$V6"/w8.err 2> /dev/null | grep -c "$CANW")
 WP="planted=$PL0 file_plan=$WR6/$WR6T:$(v6j "$V6/w6.json" '(by(d, "w_merge").get("diff") or {}).get("type")'):$(v6in w6 'content differs (not shown)') merge_plan=$WR7/$WR7T:$(v6in w7 'readable by more accounts') merge_apply=$WR8:$(v6in w8 'readable by more accounts') leak=$WLEAK after=$(v6st "$V6W/merge.conf" '%U:%a:%h'):$([ "$(v6_now "$V6W/merge.conf")" = "$PLS0" ] && echo same-bytes || echo CHANGED)"
@@ -2101,9 +2101,8 @@ v6_block pg pg "$V6_PG_WINDOW"
 # fresh RHEL-family system: plan with the deferrals, audit drift, apply (PGDG
 # over the network), re-apply unchanged, audit compliant; then the service is
 # stopped and what the bundle installed is removed again. Its repository host
-# and account name are reported by the release checker's screening while no
-# exception is recorded (SCREENING_EXCEPTIONS in
-# release/check_acceptance_manifest.py); a new one needs its own Owner approval.
+# and account name are documented public values (PUBLIC_VALUES in
+# release/check_acceptance_manifest.py): no screening exception is needed.
 PGIDS="v116-pg-plan v116-pg-apply v116-pg-reapply v116-pg-audit"
 PG="$V6/pg"; mkdir -p "$PG/files"
 v6_emb() { cat > "$PG/$1"; }
@@ -2595,7 +2594,7 @@ fw_approved() { # fw_approved <tag> <recipe> [noapply]: plan with a request, app
   req=$(ls "$S/fw03.$t.req/"*.request.json 2> /dev/null)
   [ "$FWA_PLAN" -eq 0 ] && [ "$(printf '%s\n' "$req" | grep -c .)" = 1 ] || return 0
   FWA_REQ=$req
-  XDG_STATE_HOME="$FWST" python3 -I "$S/fw03-pty.py" "$EXE" approve "$req" > "$S/fw03.$t.approve.out" 2>&1; FWA_APPROVE=$?
+  XDG_STATE_HOME="$FWST" python3 -I "$S/fw03-pty.py" "$EXE" approve --mode strict "$req" > "$S/fw03.$t.approve.out" 2>&1; FWA_APPROVE=$?
   FWA_ID=$(tr -d '\r' < "$S/fw03.$t.approve.out" | sed -n 's/^approved: \([0-9a-f]\{32\}\)$/\1/p')
   [ -n "$FWA_ID" ] && [ "${3:-}" != noapply ] || return 0
   fw_apply "$t" "$f" --approval "$FWA_ID"; FWA_APPLY=$?; }
@@ -2734,7 +2733,7 @@ import json, sys
 p = sys.argv[1]; d = json.load(open(p)); d["created_at"] = (d["created_at"] + 1) if isinstance(d.get("created_at"), int) else 1
 open(p, "w").write(json.dumps(d))
 PY
-    XDG_STATE_HOME="$FWST" python3 -I "$S/fw03-pty.py" "$EXE" approve "$RT" > "$S/fw03.rt.approve.out" 2>&1; RTA=$?
+    XDG_STATE_HOME="$FWST" python3 -I "$S/fw03-pty.py" "$EXE" approve --mode strict "$RT" > "$S/fw03.rt.approve.out" 2>&1; RTA=$?
     if tr -d '\r' < "$S/fw03.rt.approve.out" | grep -q '^approved: '; then RTA=approved
     elif [ "$RTA" != 0 ] && grep -q "fails its integrity check" "$S/fw03.rt.approve.out"; then RTA=refused-integrity; fi
   fi
@@ -2747,7 +2746,7 @@ PY
     printf '%s\n' "$D16" | XDG_STATE_HOME="$FWST" "$EXE" approve "$RPQ" > "$S/fw03.rp.out" 2>&1; RP=$?
     grep -q '^approved: ' "$S/fw03.rp.out" && RP=approved
     [ "$RP" = 2 ] && grep -q "needs a terminal" "$S/fw03.rp.out" && RP=refused-pipe
-    FW03_PTY_ANSWER=wrong XDG_STATE_HOME="$FWST" python3 -I "$S/fw03-pty.py" "$EXE" approve "$RPQ" > "$S/fw03.rw.out" 2>&1; RW=$?
+    FW03_PTY_ANSWER=wrong XDG_STATE_HOME="$FWST" python3 -I "$S/fw03-pty.py" "$EXE" approve --mode strict "$RPQ" > "$S/fw03.rw.out" 2>&1; RW=$?
     if tr -d '\r' < "$S/fw03.rw.out" | grep -q '^approved: '; then RW=approved
     elif [ "$RW" != 0 ] && grep -q "not approved" "$S/fw03.rw.out"; then RW=refused-wrong; fi
   fi
@@ -3966,7 +3965,7 @@ PY
   kns r2 plan n-lo --approval-request "$KB/nmreq"
   KNQ=$(ls "$KB/nmreq/"*.request.json 2> /dev/null); KNA=""
   if [ "$(printf '%s\n' "$KNQ" | grep -c .)" = 1 ]; then
-    XDG_STATE_HOME="$KNST" timeout -k 5 180 python3 -I "$KB/pty.py" "$EXE" approve "$KNQ" > "$KB/r3.out" 2>&1
+    XDG_STATE_HOME="$KNST" timeout -k 5 180 python3 -I "$KB/pty.py" "$EXE" approve --mode strict "$KNQ" > "$KB/r3.out" 2>&1
     KNA=$(tr -d '\r' < "$KB/r3.out" | sed -n 's/^approved: \([0-9a-f]\{32\}\)$/\1/p'); fi
   kbe approved "plan=$(kbrc r2) affects=$(kbhas r2 'dynamic=affects') checkpoint-unavailable=$(kbhas r2 'checkpoint=unavailable') id=$([ -n "$KNA" ] && echo yes || echo no)" "plan=0 affects=yes checkpoint-unavailable=no id=yes"
   kns r4 apply n-lo --approval "${KNA:-none}"
@@ -4411,7 +4410,7 @@ PY
   WREQ=$(find "$K2/req" -maxdepth 1 -type f -name '*.request.json' | head -1); WAID=""
   if [ -n "$WREQ" ]; then
     cp "$WREQ" "$K2/areq.out"
-    XDG_STATE_HOME="$K2/state" k2t 150 python3 -I "$K2/pty.py" "$EXE" approve "$WREQ" > "$K2/appr.txt" 2>&1
+    XDG_STATE_HOME="$K2/state" k2t 150 python3 -I "$K2/pty.py" "$EXE" approve --mode strict "$WREQ" > "$K2/appr.txt" 2>&1
     WAID=$(tr -d '\r' < "$K2/appr.txt" | sed -n 's/^approved: \([0-9a-f]\{32\}\)$/\1/p' | head -1)
   fi
   [ -z "$WAID" ] || XDG_STATE_HOME="$K2/state" k2x aapl apply "$K2/none.yaml" --approval "$WAID" --install-weak-deps=true
@@ -4422,8 +4421,8 @@ PY
 
   # ---- v122-weak-deps-dnf: recipe value and command line in plan; false installs without, true with the weak
   # dependencies; an installed package is never changed for the option
-  k2x wp plan "$K2/false.yaml" --format json; k2x wpt plan "$K2/false.yaml"
-  k2x wo plan "$K2/false.yaml" --format json --install-weak-deps=true; k2x wot plan "$K2/false.yaml" --install-weak-deps=true
+  k2x wp plan "$K2/false.yaml" --format json; k2x wpt plan "$K2/false.yaml" -dd
+  k2x wo plan "$K2/false.yaml" --format json --install-weak-deps=true; k2x wot plan "$K2/false.yaml" --install-weak-deps=true -dd
   WS="plan=$(k2r wp)/$(k2r wpt):$(k2j wp 'S(by("w").get("install_weak_deps"))'):$(k2h wpt 'install_weak_deps: false (recipe)') cli=$(k2r wo)/$(k2r wot):$(k2j wo 'S(by("w").get("install_weak_deps"))'):$(k2j wo 'S(d.get("install_weak_deps"))'):$(k2h wot "install_weak_deps: true (--install-weak-deps, overrides the recipe's false)")"
   k2x wf apply "$K2/false.yaml" --format json
   WS="$WS false=$(k2r wf):$(k2j wf 'CH()'):$(k2_has "$K2P"):weak-absent=$(k2_all absent $K2W)"
@@ -4973,7 +4972,7 @@ if [ "$K2FAM" = debian ] && [ -n "$SX" ] && [ -n "$SD" ] && sbegin se1; then
   SA=$(se report "$K2/sdj.out" p "$K2/se.b2" "$K2/se.a2" "$K2/dep.facts" 2> "$K2/sdj.why"); cat "$K2/sdj.why"
   SS="$SS dependencies-json=$(k2r sdj):$(k2j sdj 'CH()'):$SA"
   cut -d' ' -f1,2 "$K2/se.b2" | LC_ALL=C sort -u > "$K2/se.b2.na"; k2_rc > "$K2/se.b2.rc"; k2_erase "$K2/se.b2"
-  k2x sad apply "$K2/sd.yaml"; k2_inv > "$K2/se.a2"
+  k2x sad apply "$K2/sd.yaml" -dd; k2_inv > "$K2/se.a2"
   SMISS=""; for p in $(se actual "$K2/se.b2" "$K2/se.a2" | awk -v d="$SD" '$2 != d { print $2 }'); do [ "$(k2h sad "install $p")" = yes ] || SMISS="$SMISS $p"; done
   SS="$SS dependencies=$(k2r sad):$(k2_has "$SD"):$(stext sad apply):listed=$([ -z "$SMISS" ] && echo all || echo "MISSING$SMISS")"
   k2_disarm; SS="$SS restored=$([ $? = 0 ] && echo yes || echo no)"

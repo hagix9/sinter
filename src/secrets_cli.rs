@@ -1102,23 +1102,25 @@ fn load_identity_bytes(bytes: &[u8], shown: &str, keys: &mut Keys, io: &mut Io<'
     }
 }
 
-pub fn decrypt(args: &DecryptArgs, io: &mut Io<'_>) -> Result<u8> {
-    // Never print decrypted data to a terminal: refuse before any prompt.
-    if io.stdout_is_tty {
-        return Err(usage(
-            "refusing to write decrypted data to a terminal; redirect or pipe the output",
-        ));
-    }
-    let (ciphertext, _) = read_regular(&args.file, Follow::Yes, secrets::max_file_bytes())?;
+/// The keys that can open `ciphertext`: a passphrase typed on the terminal, or
+/// an identity (`identity` as `flag` gave it, else the search of
+/// [`find_identity`]). Shared by `secrets decrypt` and `backup restore`.
+pub fn keys_for(
+    ciphertext: &[u8],
+    identity: Option<&Path>,
+    flag: &str,
+    secret_dir: &Path,
+    io: &mut Io<'_>,
+) -> Result<Keys> {
     let header =
-        secrets::inspect(&ciphertext).map_err(|e| secret_error("cannot read the secret", e))?;
+        secrets::inspect(ciphertext).map_err(|e| secret_error("cannot read the secret", e))?;
     let mut keys = Keys::new();
     match header.method {
         Method::Passphrase => {
-            if args.identity.is_some() {
-                return Err(usage(
-                    "this secret is protected by a passphrase; --identity does not apply",
-                ));
+            if identity.is_some() {
+                return Err(usage(format!(
+                    "this secret is protected by a passphrase; {flag} does not apply"
+                )));
             }
             if !io.prompter.interactive() {
                 return Err(usage(
@@ -1133,8 +1135,7 @@ pub fn decrypt(args: &DecryptArgs, io: &mut Io<'_>) -> Result<u8> {
             keys.set_passphrase(Passphrase::for_decryption(p.as_str().to_string()));
         }
         Method::Recipients => {
-            let secret_dir = parent_dir(&args.file);
-            let found = find_identity(args.identity.as_deref(), &secret_dir, io.env)?;
+            let found = find_identity(identity, secret_dir, io.env)?;
             let Some((path, origin)) = found else {
                 let hint = io
                     .env
@@ -1142,16 +1143,38 @@ pub fn decrypt(args: &DecryptArgs, io: &mut Io<'_>) -> Result<u8> {
                     .map(|p| show(&p))
                     .unwrap_or_else(|| "(no home directory)".to_string());
                 return Err(usage(format!(
-                    "no identity found for this secret; give --identity PATH, set SINTER_IDENTITY, \
+                    "no identity found for this secret; give {flag} PATH, set SINTER_IDENTITY, \
                      or place one at {}",
                     hint
                 )));
             };
-            io.note(&format!("using the identity from {}", origin.label()));
+            let from = match origin {
+                IdentityOrigin::Flag => flag,
+                other => other.label(),
+            };
+            io.note(&format!("using the identity from {from}"));
             io.harden();
             load_identity(&path, origin, &mut keys, io)?;
         }
     }
+    Ok(keys)
+}
+
+pub fn decrypt(args: &DecryptArgs, io: &mut Io<'_>) -> Result<u8> {
+    // Never print decrypted data to a terminal: refuse before any prompt.
+    if io.stdout_is_tty {
+        return Err(usage(
+            "refusing to write decrypted data to a terminal; redirect or pipe the output",
+        ));
+    }
+    let (ciphertext, _) = read_regular(&args.file, Follow::Yes, secrets::max_file_bytes())?;
+    let keys = keys_for(
+        &ciphertext,
+        args.identity.as_deref(),
+        "--identity",
+        &parent_dir(&args.file),
+        io,
+    )?;
     let plain =
         secrets::decrypt(&ciphertext, &keys).map_err(|e| secret_error("cannot decrypt", e))?;
     io.stdout

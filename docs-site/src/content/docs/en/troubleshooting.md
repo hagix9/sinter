@@ -239,5 +239,5 @@ the declared account. See [`examples/recipes/apache-htpasswd.yaml`](https://gith
 
 ## Getting more detail
 
-- `--verbose` for per-resource detail
+- `-d` or `-dd` (up to v1.23.0 `--verbose`) for per-resource detail
 - `--format json` for machine-readable results

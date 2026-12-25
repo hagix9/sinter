@@ -86,7 +86,7 @@ fn a_private_file_of_postgres_is_kept_with_its_metadata() {
     let b = r.backup.as_ref().unwrap();
     assert_eq!(b.entries[0].status.label(), "backed_up");
     assert_eq!(b.entries[0].kind, Some("file"));
-    let dest = "/root/.sinter/backups/run/var/lib/pgsql/.pgpass";
+    let dest = "/root/.sinter/backups/localhost/latest/var/lib/pgsql/.pgpass";
     assert_eq!(b.entries[0].destination.as_deref(), Some(dest));
     let fs = r.fake_fs.as_ref().unwrap();
     let copy = &fs.nodes[dest];
@@ -95,8 +95,8 @@ fn a_private_file_of_postgres_is_kept_with_its_metadata() {
         panic!("not a file")
     };
     assert_eq!(content, CANARY.as_bytes());
-    // The run directory is root's and private, so the copy is out of the account's reach.
-    let run = &fs.nodes["/root/.sinter/backups/run"];
+    // The host's directory is root's and private, so the copy is out of the account's reach.
+    let run = &fs.nodes["/root/.sinter/backups/localhost"];
     assert_eq!((run.uid, run.mode & 0o777), (0, 0o700));
 }
 

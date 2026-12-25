@@ -252,7 +252,8 @@ if ME == "apt-get":
 assert ME == "sinter", ME
 CMD = A[0]
 if CMD == "approve":
-    q = json.load(open(A[1])); dg = q["content_digest"]
+    if A[1:3] != ["--mode", "strict"]: die(2, "", "the default mode asks no digits\n")
+    q = json.load(open(A[3])); dg = q["content_digest"]
     sys.stdout.write("content digest: %s\nType the first 16 hex digits of the content digest to approve: " % dg); sys.stdout.flush()
     if sys.stdin.readline().strip() != dg[:16]: die(1, "not approved\n")
     put(os.environ["XDG_STATE_HOME"] + "/" + "a" * 32, json.dumps(q)); die(0, "approved: %s\n" % ("a" * 32))

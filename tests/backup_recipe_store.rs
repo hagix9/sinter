@@ -98,10 +98,16 @@ fn refused_at_run_time(backup: &str, t: FakeTarget, says: &str) {
 fn the_string_form_means_what_it_always_meant() {
     let r = apply("  paths: [/etc/app/a]\n", None).unwrap();
     assert_eq!(r.status, AggregateStatus::Success);
-    assert_eq!(dest(&r, 0), "/root/.sinter/backups/run/etc/app/a");
+    assert_eq!(
+        dest(&r, 0),
+        "/root/.sinter/backups/localhost/latest/etc/app/a"
+    );
     let b = r.backup.as_ref().unwrap();
-    assert_eq!(b.directory.as_deref(), Some("/root/.sinter/backups/run"));
-    assert_eq!(b.directories, ["/root/.sinter/backups/run"]);
+    assert_eq!(
+        b.directory.as_deref(),
+        Some("/root/.sinter/backups/localhost")
+    );
+    assert_eq!(b.directories, ["/root/.sinter/backups/localhost"]);
 }
 
 #[test]
@@ -110,23 +116,32 @@ fn the_nearest_store_wins_and_nothing_overrides_it() {
     // The project file's store is used only by a path that names none.
     for project in [None, Some("/var/backups/project")] {
         let r = apply(backup, project).unwrap();
-        assert_eq!(dest(&r, 0), "/var/backups/common/run/etc/app/a");
-        assert_eq!(dest(&r, 1), "/var/backups/own/run/etc/app/b");
+        assert_eq!(
+            dest(&r, 0),
+            "/var/backups/common/localhost/latest/etc/app/a"
+        );
+        assert_eq!(dest(&r, 1), "/var/backups/own/localhost/latest/etc/app/b");
     }
     let r = apply(
         "  paths:\n    - /etc/app/a\n    - { path: /etc/app/b, directory: /var/backups/own }\n",
         Some("/var/backups/project"),
     )
     .unwrap();
-    assert_eq!(dest(&r, 0), "/var/backups/project/run/etc/app/a");
-    assert_eq!(dest(&r, 1), "/var/backups/own/run/etc/app/b");
+    assert_eq!(
+        dest(&r, 0),
+        "/var/backups/project/localhost/latest/etc/app/a"
+    );
+    assert_eq!(dest(&r, 1), "/var/backups/own/localhost/latest/etc/app/b");
     let r = apply(
         "  paths:\n    - /etc/app/a\n    - { path: /etc/app/b, directory: /var/backups/own }\n",
         None,
     )
     .unwrap();
-    assert_eq!(dest(&r, 0), "/root/.sinter/backups/run/etc/app/a");
-    assert_eq!(dest(&r, 1), "/var/backups/own/run/etc/app/b");
+    assert_eq!(
+        dest(&r, 0),
+        "/root/.sinter/backups/localhost/latest/etc/app/a"
+    );
+    assert_eq!(dest(&r, 1), "/var/backups/own/localhost/latest/etc/app/b");
 }
 
 #[test]
@@ -142,15 +157,21 @@ fn every_store_is_private_and_the_report_says_where_each_copy_is() {
     assert_eq!(b.directory, None);
     assert_eq!(
         b.directories,
-        ["/var/backups/common/run", "/var/backups/own/run"]
+        [
+            "/var/backups/common/localhost",
+            "/var/backups/own/localhost"
+        ]
     );
-    assert_eq!(b.entries[1].store.as_deref(), Some("/var/backups/own"));
+    assert_eq!(
+        b.entries[1].store.as_deref(),
+        Some("/var/backups/own/localhost")
+    );
     let fs = r.fake_fs.as_ref().unwrap();
     for d in [
         "/var/backups/common",
-        "/var/backups/common/run",
+        "/var/backups/common/localhost",
         "/var/backups/own",
-        "/var/backups/own/run",
+        "/var/backups/own/localhost",
     ] {
         assert_eq!(fs.nodes[d].mode & 0o777, 0o700, "{d}");
     }
@@ -168,8 +189,14 @@ fn plan_says_where_and_makes_nothing() {
     )
     .unwrap();
     let b = r.backup.as_ref().unwrap();
-    assert_eq!(b.entries[0].store.as_deref(), Some("/var/backups/common"));
-    assert_eq!(b.entries[1].store.as_deref(), Some("/var/backups/own"));
+    assert_eq!(
+        b.entries[0].store.as_deref(),
+        Some("/var/backups/common/localhost")
+    );
+    assert_eq!(
+        b.entries[1].store.as_deref(),
+        Some("/var/backups/own/localhost")
+    );
     assert_eq!(b.entries[0].status.label(), "planned");
     let fs = r.fake_fs.as_ref().unwrap();
     assert!(!fs.nodes.contains_key("/var/backups/common"));
@@ -178,7 +205,7 @@ fn plan_says_where_and_makes_nothing() {
     let r = run_store(Mode::Plan, "  paths: [/etc/app/a]\n", None, base()).unwrap();
     assert_eq!(
         r.backup.as_ref().unwrap().entries[0].store.as_deref(),
-        Some("/root/.sinter/backups")
+        Some("/root/.sinter/backups/localhost")
     );
 }
 
@@ -356,7 +383,7 @@ fn a_store_that_cannot_be_used_stops_the_apply_before_the_first_copy() {
         .put_symlink("/var/backups/ln", "/etc", 0, 0);
     let e = run_store(
         Mode::Apply,
-        "  paths:\n    - { path: /etc/app/a, directory: /var/backups/good }\n    - { path: /etc/app/b, directory: /var/backups/ln }\n",
+        "  timestamp: true\n  paths:\n    - { path: /etc/app/a, directory: /var/backups/good }\n    - { path: /etc/app/b, directory: /var/backups/ln }\n",
         None,
         t,
     )
@@ -367,9 +394,13 @@ fn a_store_that_cannot_be_used_stops_the_apply_before_the_first_copy() {
         "{}",
         e.message
     );
-    assert!(e.message.contains("/var/backups/good/run"), "{}", e.message);
+    assert!(
+        e.message.contains("/var/backups/good/localhost/run"),
+        "{}",
+        e.message
+    );
     let b = e.backup.as_ref().unwrap();
-    assert_eq!(b.directories, ["/var/backups/good/run"]);
+    assert_eq!(b.directories, ["/var/backups/good/localhost/run"]);
     assert!(b.entries.iter().all(|x| x.destination.is_none()));
     assert!(b.entries.iter().all(|x| x.status.label() == "not_run"));
 }
@@ -379,10 +410,18 @@ fn a_run_directory_that_exists_is_a_collision_in_any_store() {
     let mut t = base();
     let fs = t.fs.as_mut().unwrap();
     fs.mkdir_node("/var/backups/two", 0o700, 0, 0);
-    fs.mkdir_node("/var/backups/two/run", 0o700, 0, 0);
+    fs.mkdir_node("/var/backups/two/localhost", 0o700, 0, 0);
+    fs.mkdir_node("/var/backups/two/localhost/run", 0o700, 0, 0);
+    fs.put_file(
+        "/var/backups/two/localhost/.sinter-host",
+        b"localhost",
+        0o600,
+        0,
+        0,
+    );
     let e = run_store(
         Mode::Apply,
-        "  paths:\n    - { path: /etc/app/a, directory: /var/backups/one }\n    - { path: /etc/app/b, directory: /var/backups/two }\n",
+        "  timestamp: true\n  paths:\n    - { path: /etc/app/a, directory: /var/backups/one }\n    - { path: /etc/app/b, directory: /var/backups/two }\n",
         None,
         t,
     )
@@ -399,7 +438,7 @@ fn the_two_stores_may_be_one() {
     )
     .unwrap();
     let b = r.backup.as_ref().unwrap();
-    assert_eq!(b.directory.as_deref(), Some("/var/backups/one/run"));
+    assert_eq!(b.directory.as_deref(), Some("/var/backups/one/localhost"));
     assert_eq!(b.directories.len(), 1);
 }
 
@@ -412,13 +451,13 @@ fn a_file_of_another_account_goes_to_the_store_the_recipe_names() {
     .unwrap();
     assert_eq!(r.status, AggregateStatus::Success);
     let d = dest(&r, 0);
-    assert_eq!(d, "/var/backups/pg/run/var/lib/pgsql/.pgpass");
+    assert_eq!(d, "/var/backups/pg/localhost/latest/var/lib/pgsql/.pgpass");
     let fs = r.fake_fs.as_ref().unwrap();
     let copy = &fs.nodes[d];
     assert_eq!(copy.mode & 0o7777, 0o600);
     assert_eq!(copy.uid, 26);
-    assert_eq!(fs.nodes["/var/backups/pg/run"].mode & 0o777, 0o700);
-    assert_eq!(fs.nodes["/var/backups/pg/run"].uid, 0);
+    assert_eq!(fs.nodes["/var/backups/pg/localhost"].mode & 0o777, 0o700);
+    assert_eq!(fs.nodes["/var/backups/pg/localhost"].uid, 0);
     // What is printed holds paths only.
     let text = format!("{:?}", r.backup);
     assert!(!text.contains(CANARY), "{text}");

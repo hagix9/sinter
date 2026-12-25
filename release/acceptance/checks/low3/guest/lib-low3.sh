@@ -80,7 +80,7 @@ plan_req() {
 # (src/main.rs:113-119, :5727-5822; --expires :253, 1..1440 :5744-5746). Sets APP_RC, APP_ID.
 approve_req() {
   local t=$1 q=$2; shift 2
-  XDG_STATE_HOME="$ST" NO_COLOR=1 python3 -s -E "$SD/pty_approve.py" "$EXE" approve "$q" "$@" > "$WK/$t.approve.out" 2>&1; APP_RC=$?
+  XDG_STATE_HOME="$ST" NO_COLOR=1 python3 -s -E "$SD/pty_approve.py" "$EXE" approve --mode strict "$q" "$@" > "$WK/$t.approve.out" 2>&1; APP_RC=$?
   APP_ID=$(tr -d '\r' < "$WK/$t.approve.out" | sed -n 's/^approved: \([0-9a-f]\{32\}\)$/\1/p')
   obs "$t" "approve_rc=$APP_RC approval_id=${APP_ID:-none}"
 }

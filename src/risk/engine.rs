@@ -1241,7 +1241,12 @@ pub fn content_object(
                 .unwrap_or_else(|_| json!({"id": r.id, "type": r.type_, "unbindable": true}))
         })
         .collect();
-    let model_digest = store.keyed(key, &json!({"resources": model_repr, "handlers": model.handlers.iter().map(|h| format!("{:?}", (&h.id, &h.kind, &h.service, &h.action, &h.command, &h.plugin_op))).collect::<Vec<_>>()}));
+    let mut declared = json!({"resources": model_repr, "handlers": model.handlers.iter().map(|h| format!("{:?}", (&h.id, &h.kind, &h.service, &h.action, &h.command, &h.plugin_op))).collect::<Vec<_>>()});
+    // Who can read the encrypted backups (DESIGN §40.13).
+    if !model.backup_recipients.is_empty() {
+        declared["backup_recipients"] = json!(model.backup_recipients);
+    }
+    let model_digest = store.keyed(key, &declared);
     let inputs_by_id: std::collections::BTreeMap<String, String> = report
         .resource_inputs
         .iter()

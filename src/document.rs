@@ -27,6 +27,11 @@ pub struct Document {
     pub backup_stores: BTreeMap<String, String>,
     /// `backup.timestamp` (DESIGN §40.12).
     pub backup_timestamp: Option<bool>,
+    /// `backup.recipients`: the age public keys encrypted copies are for
+    /// (DESIGN §40.13).
+    pub backup_recipients: Vec<String>,
+    /// The paths of `backup_paths` declared with `encrypt: true`.
+    pub backup_encrypt: Vec<String>,
     /// The resources a path of `backup_paths` is declared for
     /// (`resources: [id, ...]`, DESIGN §49.6). A path not here is backed up
     /// for the recipe as a whole.
@@ -330,8 +335,8 @@ pub fn document_from_value(root: Value, path: &Path, origin: &str) -> Result<Doc
         },
         None => None,
     };
-    let (backup_paths, backup_stores, backup_resources) = match map.get("backup") {
-        None => (Vec::new(), BTreeMap::new(), BTreeMap::new()),
+    let backup = match map.get("backup") {
+        None => BackupDecl::default(),
         Some(v) => parse_backup(v, origin)?,
     };
     let targets = match map.get("targets") {
@@ -369,10 +374,12 @@ pub fn document_from_value(root: Value, path: &Path, origin: &str) -> Result<Doc
         includes,
         resources,
         handlers,
-        backup_paths,
-        backup_stores,
+        backup_paths: backup.paths,
+        backup_stores: backup.stores,
         backup_timestamp,
-        backup_resources,
+        backup_recipients: backup.recipients,
+        backup_encrypt: backup.encrypt,
+        backup_resources: backup.for_resources,
         targets,
         env,
         plugins,
@@ -552,14 +559,16 @@ fn parse_targets(v: &Value, origin: &str) -> Result<TargetSelector> {
 /// canonical absolute paths, never interpolated. `/` is rejected because a
 /// whole-root copy would contain the backup store itself.
 #[allow(clippy::type_complexity)]
-fn parse_backup(
-    v: &Value,
-    origin: &str,
-) -> Result<(
-    Vec<String>,
-    BTreeMap<String, String>,
-    BTreeMap<String, Vec<String>>,
-)> {
+#[derive(Default)]
+struct BackupDecl {
+    paths: Vec<String>,
+    stores: BTreeMap<String, String>,
+    recipients: Vec<String>,
+    encrypt: Vec<String>,
+    for_resources: BTreeMap<String, Vec<String>>,
+}
+
+fn parse_backup(v: &Value, origin: &str) -> Result<BackupDecl> {
     let ctx = format!("{}: backup", origin);
     let map = v
         .as_map()
@@ -582,6 +591,12 @@ fn parse_backup(
         .get("directory")
         .map(|d| store(d, format!("{ctx}.directory")))
         .transpose()?;
+    let recipients = match map.get("recipients") {
+        None => Vec::new(),
+        Some(v) => crate::backup::parse_recipient_list(v)
+            .map_err(|e| SinterError::schema(format!("{origin}: {e}")))?,
+    };
+    let mut encrypt = Vec::new();
     let list = match map.get("paths") {
         None => {
             return Err(SinterError::schema(format!(
@@ -616,6 +631,15 @@ fn parse_backup(
                     .get("directory")
                     .map(|d| store(d, format!("{at}.directory")))
                     .transpose()?;
+                match entry.get("encrypt") {
+                    None | Some(Value::Bool(false)) => {}
+                    Some(Value::Bool(true)) => encrypt.push(p.to_string()),
+                    Some(_) => {
+                        return Err(SinterError::schema(format!(
+                            "{at}.encrypt must be true or false"
+                        )))
+                    }
+                }
                 // `resources`: the resource ids this backup is for. Literal
                 // ids, at least one, each once.
                 if let Some(r) = entry.get("resources") {
@@ -669,7 +693,13 @@ fn parse_backup(
             for_resources.insert(p.to_string(), ids);
         }
     }
-    Ok((out, stores, for_resources))
+    Ok(BackupDecl {
+        paths: out,
+        stores,
+        recipients,
+        encrypt,
+        for_resources,
+    })
 }
 
 fn parse_resource(item: &Value, origin: &str, idx: usize) -> Result<ResourceDecl> {

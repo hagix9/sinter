@@ -1555,6 +1555,8 @@ pub fn empty_model() -> crate::model::Model {
         backups: Vec::new(),
         backup_stores: BTreeMap::new(),
         backup_timestamps: BTreeMap::new(),
+        backup_recipients: BTreeMap::new(),
+        backup_encrypt: Default::default(),
         backup_resources: BTreeMap::new(),
         backups_skipped: Vec::new(),
         secret_writes: Vec::new(),

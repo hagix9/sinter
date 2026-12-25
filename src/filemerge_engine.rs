@@ -79,7 +79,8 @@ impl Engine {
         let spec = evaluated_spec(res, &vals)?;
         // A sensitive `validate` is already part of `sensitive`.
         let validate = crate::resources::ev_validate(&vals, "validate", res.with.get("validate"))?
-            .map(|(spec, _)| spec.without_output());
+            .map(|(spec, _)| spec.without_output())
+            .or_else(|| crate::resources::ValidateSpec::of_place(&path));
         let (stat, current) = self.partial_observe(res, &path)?;
 
         if current.is_none() && spec.state == MergeState::Present && !spec.create {

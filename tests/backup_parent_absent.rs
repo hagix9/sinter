@@ -16,7 +16,7 @@ use sinter::model::load_model;
 const D1: &str = "/etc/example";
 const D2: &str = "/etc/example/app";
 const F: &str = "/etc/example/app/config.conf";
-const STORE_COPY: &str = "/var/lib/sinter/backups/run/etc/example/app/config.conf";
+const STORE_COPY: &str = "/var/lib/sinter/backups/localhost/latest/etc/example/app/config.conf";
 
 fn target(sequential: bool) -> FakeTarget {
     let mut t = FakeTarget::ubuntu2404().with_fake_fs();

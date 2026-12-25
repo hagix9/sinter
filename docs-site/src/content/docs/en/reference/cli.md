@@ -326,11 +326,14 @@ types are unchanged.
 - `sinter plan <recipe> --approval-request <dir>` writes
   `<dir>/<host>.request.json` for each host.
 - `sinter approve <request> [--expires <minutes>]` shows the request on a
-  terminal and asks for the first 16 hex digits of its content digest. It
-  writes one approval per request (default 30 minutes, at most 24 hours) and
-  prints its id. It refuses without a terminal.
-  *Since v1.19.0* the value to type is shown on its own line after the full
-  digest:
+  terminal and asks for `y`, or, for a request that can cut the management
+  connection or accepts a risk, for a 4-character code. It writes one
+  approval per request (default 30 minutes, at most 24 hours) and prints its
+  id. It refuses without a terminal. This can be changed, also for
+  unattended runs ([below](#how-an-approval-is-given)); up to v1.23.0 the
+  default was the `strict` mode.
+  *Since v1.19.0* the value to type in the `strict` mode is shown on its own
+  line after the full digest:
 
   ```text
   content digest: 0123456789abcdef…(64 hex digits)
@@ -403,10 +406,19 @@ private to the controller account. They protect against mistakes, stale
 reviews and replay, not against a process running as the same account.
 Recovery after a cut connection is never guaranteed.
 
-### How `sinter approve` asks
+### How an approval is given
 
-*From v1.23.0.* You choose how much you type. The setting is yours, on the
-machine you approve on:
+*From v1.23.0; the project file, the default `confirm` and unattended `auto`
+from v1.24.0.* You choose how much you type: for a project in its
+[project file](#project-file), or for yourself in your own settings file on
+the machine you approve on.
+
+```text
+# sinter.yaml   (the project file)
+version: 1
+approval:
+  mode: confirm        # strict, short, confirm or auto
+```
 
 ```toml
 # ~/.config/sinter/config.toml   ($XDG_CONFIG_HOME/sinter/config.toml)
@@ -416,40 +428,77 @@ mode = "short"
 
 | Mode | What you do |
 |------|-------------|
-| `strict` | Type the first 16 hex digits of the content digest. **The default**, as before. |
-| `short` | Type a 4-character code. It is shown alone on its own line, so you do not look for it in a digest; upper and lower case are the same. |
-| `confirm` | Answer `y`. Anything else, also just Enter, is no. |
-| `auto` | Nothing: the request is shown and approved. |
+| `strict` | Type the first 16 hex digits of the content digest. The default up to v1.23.0. |
+| `short` | Type a 4-character code. It is shown alone on its own line; upper and lower case are the same. |
+| `confirm` | Answer `y`; anything else, also just Enter, is no. For a dangerous request, one that can cut the management connection (class R or C) or accepts a risk, type the 4-character code. **The default** from v1.24.0. |
+| `auto` | Nothing, for any request, also a dangerous one. For CI, timers and other unattended runs. |
 
-`sinter approve <request> --mode short` uses a mode once and goes before the
-file. With `short` the screen ends like this:
+The first of these that names a mode decides:
+
+1. `--mode MODE` of `sinter approve` or `sinter apply`: for this one run.
+2. `approval.mode` of the project file: `sinter.yaml` in the current
+   directory, or the file named with `--config`; `--no-config` ignores it.
+3. Your own settings file, a default for projects that name none.
+4. `confirm`.
+
+The mode and what named it are shown before the operation, in one line:
+
+```text
+approval: auto (./sinter.yaml)
+```
+
+`apply` prints it once, before it contacts a host, for `auto` and for any
+mode that `--mode` or the project file names. `sinter approve --show-mode`
+prints it without a request and approves nothing. The JSON of `apply` has it
+as the field `approval` (`mode`, `source`, `file` and the `approvals` that
+were used); the approval record and the ledger keep it too.
+
+**Unattended runs.** With `auto`, one command is enough:
+
+```sh
+sinter apply site.yaml --host web01 --mode auto
+```
+
+When a change needs an approval, `apply` plans, writes the request, approves
+it, uses it and applies, with the same checks as the three separate commands.
+Nothing waits for input. In every other mode `apply` stops when an approval is
+needed and `--approval` was not given, and `sinter approve` stops at once
+when there is no terminal.
+
+With `short` the screen of `sinter approve` ends like this:
 
 ```text
 content digest: 0123456789abcdef…(64 hex digits)
-approval mode: short (--mode)
 
     approval code:  K7RD
 
 type the 4 characters of the approval code to approve:
 ```
 
-- **What no mode changes.** The request is shown in full. The approval holds
-  the full digest and is bound to the host, the plan, the variables and the
-  files; it expires, works once, is checked again by `apply --approval`, and
-  is written to the ledger with the mode that was used. A terminal is needed
-  in every mode, also for `auto`.
-- **Dangerous requests always need a code.** When a request holds a resource
-  that can cut the management connection (class R or C), or accepts a risk
-  (`accept_risk` with `--accept-risk`), `confirm` and `auto` are not used:
-  Sinter asks for the 4-character code and says why. `strict` stays strict.
-- **Only you set it.** A recipe, `sinter.yaml`, an inventory, a target, a
-  plugin or an MCP client cannot; a project file with such a key is refused.
-  The settings file must be a regular file of your own that nobody else can
-  write, in such a directory. If it is not, or holds an unknown key or mode,
-  `sinter approve` stops; it never falls back to an easier mode.
-- **Not affected:** tunnel approvals (`--sign`, `--cosign`), `--accept-risk`,
-  `sinter plugin install` and other confirmations. An ordinary `apply` that
-  needs no approval asks nothing, as before.
+- **What no mode changes.** The approval holds the full digest and is bound to
+  the host, the plan, the variables and the files; it expires, works once, is
+  checked again by `apply` and is written to the ledger. `auto` automates only
+  the approval: privilege checks, validation, target limits, backups,
+  integrity checks, `--accept-risk` and every refusal are the same.
+- **Nothing else sets it.** A recipe, a bundle, an included file, a variables
+  file, an inventory, a target, a plugin or an MCP client cannot. Both files
+  must be regular files, not symbolic links, that belong to you (the project
+  file may also belong to root) and that nobody else can write, in such a
+  directory; this also holds for a file named with `--config`. If one is not,
+  or holds an unknown key or mode, the command stops; it never uses another
+  mode instead. A broken project file stops it also with `--mode`; your own
+  file is read only when it decides.
+- **Not affected:** tunnel approvals (`--sign`, `--cosign`) and the runner,
+  `--accept-risk`, `sinter plugin install` and other confirmations. An
+  ordinary `apply` that needs no approval asks nothing, as before.
+
+**A project from somebody else.** If a repository you cloned has `approval.mode: auto` in its `sinter.yaml`,
+`sinter apply` in that directory makes every change of the recipe without an
+approval, also one that can cut the connection to the host. After a clone all
+files are yours, so Sinter cannot see who wrote the setting, and your own
+settings file does not go before it. Read `sinter.yaml` first (or run
+`sinter approve --show-mode`). To be asked anyway, use `--mode confirm`, or
+`--no-config` to ignore the whole project file.
 
 ## discover (since v1.15.0)
 
@@ -784,7 +833,8 @@ except `--vars-file`, `--limit`, `--plugin-root` and the `--inventory` and `--ho
 | `--no-ssh-config` | off | Do not consult the OpenSSH client configuration. |
 | `--plugin-root <DIR>` | `$XDG_CONFIG_HOME/sinter/plugins`, else `~/.config/sinter/plugins` | Resource Plugin root on the controller, read only when a recipe enables plugins (from v1.9.0). See [Resource Plugins](/en/reference/resource-plugins/). |
 | `--sudo` | off | Run target-side operations via `sudo -n -u root`. A target user that is already root runs directly, without sudo. A `user` resource with `password_hash` needs root (a root login or `--sudo`). |
-| `--verbose` | off | Verbose output. |
+| `-d`, `--detail`; `-dd`, `--full-detail` | off | [How much `plan` and `apply` show](#how-much-plan-and-apply-show) (from v1.24.0) and [`audit`](#how-much-audit-shows). |
+| `--verbose` | off | `plan` and `apply`: the same as `-dd`. |
 | `--format` | `text` | `text` or `json`; `audit` also takes [`junit`](#audit-results-in-ci-junit-xml). |
 
 The short forms `-H`, `-p`, `-u` and `-i` are available from v1.10.0.
@@ -868,7 +918,8 @@ sinter plan  nginx.yaml --inventory hosts.yaml
 sinter apply nginx.yaml --hosts hosts.yaml
 ```
 
-Plan (and apply/audit) first print the target resolution:
+`audit`, and `plan` and `apply` with `-d` (up to v1.23.0 always), first print the
+target resolution:
 
 ```text
 == target resolution ==
@@ -998,7 +1049,7 @@ sinter plan  recipes/nginx.yaml web01
 sinter apply recipes/nginx.yaml @web
 ```
 
-The path used is shown first, as `inventory: /path/to/project/hosts.yaml
+The path used is always shown first, as `inventory: /path/to/project/hosts.yaml
 (auto-detected)` (on stderr with `--format json`).
 
 A detected file was not named by you, so these are refused with exit 2. Use
@@ -1262,7 +1313,8 @@ ok: bundle site: 10 recipe(s) from 2 nested bundle(s)
   never exits 0. The summary line counts `exit 0`, `non-zero` and `not run`.
 - Text output prints `== <recipe> @ <host> (<user>@<address>:<port>) ==`
   before each execution's normal report and an `== executions ==` summary at
-  the end.
+  the end. From v1.24.0 `plan` and `apply` list there only the executions that
+  failed or did not run, all of them with `-d`.
 - To change one host first and check its service before the others, see
   [Apply to several hosts in stages](/en/guides/staged-apply/).
 
@@ -1563,6 +1615,8 @@ backup:
 default_target: "@web"     # optional
 allow_implicit_apply: false
 strict_vars: false
+approval:
+  mode: confirm            # optional: how an approval is given (v1.24.0)
 ```
 
 Every field but `version` is optional. Relative paths are relative to the file, and `~` and
@@ -1574,6 +1628,11 @@ environment variables are not expanded.
   changes. From a subdirectory, a project file above is not read and a note says so. A recipe
   called `sinter.yaml` in the current directory is read as the project file and refused: rename
   it, or use `--no-config`.
+- **`approval.mode`.** *From v1.24.0.* `strict`, `short`, `confirm` or `auto`: how
+  [an approval is given](#how-an-approval-is-given) by `apply` and `approve` in this directory. It
+  goes before your own settings file; `--mode` goes before it. With `auto` nobody is asked, so read
+  the project file of a repository from somebody else first. Sinter up to v1.23.0 refuses a file
+  with this field.
 - **What is refused.** A file found in the current directory is held to the rules of a detected
   inventory: exactly one, not a symbolic link, file and directory owned by you or root and not
   writable by group or others. So is every file a project file names (a recipe found by search,
@@ -1632,7 +1691,9 @@ environment variables are not expanded.
   (`vars: recipe 20_web: ...`, `vars: none for recipe 30_c (not listed in recipe_vars)`).
 
 What is in effect is shown first (`config:`, `recipe:`, `inventory:`, `vars:`, `backup store:`), on
-stderr with `--format json`, whose document has a `resolved` object.
+stderr with `--format json`, whose document has a `resolved` object. From v1.24.0 the text output of
+`plan` and `apply` shows these lines with `-d`; without it only what Sinter chose itself: an inventory
+or a recipe it found, and the `default_target`.
 
 ### Defaults for options
 
@@ -1670,7 +1731,8 @@ defaults:
 - A boolean default can only switch an option on; there is no `--no-verbose`
   or similar. To run with the built-in values, use `--no-config` (it ignores
   the whole project file, defaults included).
-- The defaults a run took are shown first, with the other settings:
+- The defaults a run took are shown first, with the other settings (`plan` and
+  `apply` from v1.24.0: with `-d`):
   `defaults: user=deploy, port=2222 (defaults of the project file; …)`, on
   stderr with `--format json`, where `resolved.defaults` holds them (string
   values) only when one is in effect.
@@ -1747,16 +1809,18 @@ resources:
 ```
 
 - *From v1.18.0.* `plan` and `apply` refuse, before contacting the target,
-  a backup path that overlaps a known secret (exit 2, `backup_covers_secret`;
-  no override). Backups are not encrypted and the check is not a secret
-  detector: make sure the declared paths hold no secret (see the limits in
-  [`backup`](/en/reference/recipe-format/#backup)).
+  a backup path that overlaps a known secret (exit 2, `backup_covers_secret`).
+  *From v1.24.0* a single secret file can be [kept encrypted](#encrypted-backups)
+  instead. Every other copy is plaintext, and the check is not a secret
+  detector: make sure the declared paths hold no other secret (see the limits
+  in [`backup`](/en/reference/recipe-format/#backup)).
 - `validate` checks the declaration only. `plan` lists the paths
-  (`BACKUP  <path> [planned]`) and copies nothing. `audit` ignores backups.
+  (`BACKUP  <path> [planned]`, from v1.24.0 with `-d`) and copies nothing. `audit` ignores backups.
 - `apply` copies every path before the first resource runs, into
-  `/var/lib/sinter/backups/<run-id>/<original path>` with `--sudo`, or
-  `~/.sinter/backups/<run-id>/<original path>` of the target user otherwise.
-  One `<run-id>` (`<UTC timestamp>-<random>`) is shared by all hosts of an
+  `/var/lib/sinter/backups/<host>/latest/<original path>` with `--sudo`, or
+  below `~/.sinter/backups/` of the target user otherwise. (Up to v1.23.0 the
+  default was `<run-id>/<original path>`.) With `timestamp: true` there is a
+  directory per run: one `<run-id>` (`<UTC timestamp>-<random>`) is shared by all hosts of an
   invocation (suffixed `-<NN>-<recipe>` per recipe of a bundle); each host
   keeps its backup on itself, and only selected hosts are backed up.
 - Files, directories (recursively) and symlinks (as links) are copied with
@@ -1784,38 +1848,46 @@ resources:
   own tools.
 - If any backup fails, apply stops before any resource runs (exit 5) and the
   error names the partial run directory, which is kept.
-- Backup content never appears in output. Sinter never restores, rotates or
-  deletes backups: a backup is not a rollback.
+- Backup content never appears in output. Sinter never restores a backup on its
+  own, and never rotates or deletes one: a backup is not a rollback. To put a
+  file back yourself, use [`sinter backup restore`](#list-and-restore-backups).
 
 ### A directory per host, and each state kept once
 
-*From v1.23.0.* `backup.timestamp` chooses how a store is laid out. The copies
+`backup.timestamp` (from v1.23.0) chooses how a store is laid out. The copies
 stay on the managed host in every case; nothing is collected on the
 controller.
 
 | `timestamp` | A copy of `/etc/ssh/sshd_config` of host `web01` |
 |---|---|
-| not written | `<store>/<run-id>/etc/ssh/sshd_config`, as before |
+| not written, or `false` | `<store>/web01/latest/etc/ssh/sshd_config`: each state once (**the default from v1.24.0**) |
 | `true` | `<store>/web01/<run-id>/etc/ssh/sshd_config`: a dated directory per run, under the host's name |
-| `false` | `<store>/web01/etc/ssh/sshd_config`: each state once |
 
 ```yaml
 backup:
   directory: /data/backups/sinter
-  timestamp: false
   paths:
     - /etc/ssh/sshd_config
 ```
 
-With `timestamp: false`:
+**Changed in v1.24.0.** Without `timestamp`, v1.23.0 and earlier made a directory per run
+(`<store>/<run-id>/…`). Now each state is kept once below
+`<store>/<host>/latest/`. Write `timestamp: true` to have a directory per run
+(`<store>/<host>/<run-id>/…`). What v1.23.0 wrote with `timestamp: false`
+(`<store>/<host>/<path>`, without `latest`) also stays where it is; the first
+run of v1.24.0 starts `latest/` with a new copy. No older backup is moved,
+changed or deleted, and `sinter backup list` and `restore` read all of them.
+Scripts that look for copies by path must be adapted.
+
+By default, or with `timestamp: false`:
 
 - The copy under the original name is **always the newest one**. When the
   file has changed, the copy that was the newest gets a date (UTC, when it was
   replaced) and stays:
 
   ```text
-  /data/backups/sinter/web01/etc/ssh/sshd_config                    newest
-  /data/backups/sinter/web01/etc/ssh/sshd_config.20261224-190000Z   older
+  /data/backups/sinter/web01/latest/etc/ssh/sshd_config                    newest
+  /data/backups/sinter/web01/latest/etc/ssh/sshd_config.20261224-190000Z   older
   ```
 
 - When nothing has changed, no copy is added, however often you run `apply`.
@@ -1824,8 +1896,7 @@ With `timestamp: false`:
   entries a directory has. The access time, and the modification time of a
   directory itself, do not count. The comparison runs on the managed host.
 - When Sinter cannot tell that two copies are the same, it keeps both and
-  says so. This needs `getfattr` (package `attr`) on the host; without it each
-  run keeps a copy.
+  says so.
 - Older copies are never deleted or overwritten. Two within one second get
   `-2`, `-3` and so on.
 - A copy counts only when it is complete. If a copy fails, or the run is
@@ -1842,8 +1913,8 @@ instead of mixed in; a clone with the same `machine-id` cannot be told apart.
 Names beginning with `.sinter-` in that directory are Sinter's own.
 
 A path whose copy would have the name of another copy is refused, for example
-when `/etc/app` was backed up as a directory and now `/etc/app/x` is declared.
-Use another `directory` for it. **Existing backups are never moved, changed or
+when `/etc/app` was backed up as a directory and now `/etc/app/x` is declared,
+also by another recipe. Use another `directory` for it, or `timestamp: true`. **Existing backups are never moved, changed or
 deleted**, also when you change `timestamp`.
 
 `plan` shows the place without making anything, and the summary at the end
@@ -1858,9 +1929,152 @@ lists what happened:
 | `FAILED` / `SKIPPED` | Not copied; see the message. |
 
 Sinter does not delete old copies. To make room, look at what is there and
-remove what you do not need yourself. To go back to a copy, compare it with the
-present file first, and put its content into the recipe (or copy it by hand with
-`cp -a`, then `restorecon` where SELinux is used) and restart the service.
+remove what you do not need yourself.
+
+### Encrypted backups
+
+*From v1.24.0.* Name one or more age public keys, and secret files can be
+backed up too. Only encrypted copies of them are written:
+
+```yaml
+backup:
+  recipients:
+    - age1...                       # public keys only (sinter secrets keygen)
+  paths:
+    - /etc/ssh/sshd_config          # an ordinary copy
+    - /etc/pki/tls/private/web.key  # encrypted: web.key.age
+    - path: /etc/app/settings.ini
+      encrypt: true                 # encrypted because you say so
+```
+
+- `recipients` can also be in the project file; the recipe's list goes first.
+- A path is encrypted when it is exactly a file that this run writes as a
+  secret, when it is a file Sinter knows as a secret by its name (or, for a
+  `.pem`, by its content), or when it says `encrypt: true`. `plan` and the
+  summary say `(encrypted)`.
+- Without `recipients` such a path is refused. It is never copied in
+  plaintext instead.
+- Still refused: a directory with a secret in it (name the file itself),
+  links and other things that are not regular files, a file in another account's directory, a file above 16 MiB. A secret
+  that another recipe on the same host writes needs `encrypt: true`.
+- The controller reads the file over the connection, encrypts it in memory and
+  sends only the encrypted copy back. No private key is needed for a backup,
+  and none is sent to the host. **Keep the private key safe and apart: without
+  it the copies cannot be read.**
+- The copy has the owner, mode, times, ACL and other attributes of the source,
+  and `age -d` alone gives the content back.
+- Unchanged is decided without the content: the same inode, change time, size
+  and recipients. Writing the same content again therefore keeps another copy.
+  An administrator who sets the clock back can hide a change.
+- A plaintext copy made earlier of a file that is encrypted now is named in a
+  note and not deleted. Decide yourself whether to remove it.
+
+#### Which files need encryption
+
+An important file is not a secret one. Encryption is for files whose content
+must not be read:
+
+| Files | Backup |
+|---|---|
+| `/etc/sudoers`, `/etc/sudoers.d/*`, `sshd_config`, `/etc/passwd`, `/etc/group`, `/etc/pam.d/*`, `/etc/fstab`, `/etc/crypttab`, nftables and firewalld files | ordinary copy; no `sensitive`, no `recipients` |
+| `/etc/security`, `/etc/security/opasswd` | plain while `opasswd` is absent or empty; else declare the file with `recipients` |
+| `/etc/shadow`, `/etc/gshadow`, SSH and TLS private keys, a file a resource writes as `sensitive` | encrypted, needs `recipients`; declare exactly the file |
+
+A directory is copied without encryption, so `/etc` and `/etc/ssh` are always
+refused, `/etc/security` where `opasswd` holds something, and `/etc/sudoers.d`
+only when a resource writes a file in it as a secret.
+
+#### Limits of backups
+
+- Sinter knows a secret by its path, by what a resource says about it and, for
+  `.pem` and `.pub`, by its content. A password in a file with an ordinary name
+  is not found: say `encrypt: true` for that file.
+- A directory is never encrypted as a whole. Declare the secret files in it one
+  by one.
+- An encrypted copy is compared by the state of the source, not by its content,
+  so the same content written again keeps one more copy.
+- Runs that use the same store at the same time wait for each other, up to 120
+  seconds; then the backup fails and nothing is changed.
+
+### List and restore backups
+
+*From v1.24.0.*
+
+```bash
+sinter backup list web01 --sudo                     # every copy of this host
+sinter backup list web01 --sudo --path /etc/ssh/sshd_config
+sinter backup restore /etc/ssh/sshd_config web01 --sudo
+sinter backup restore /etc/ssh/sshd_config web01 --sudo \
+  --from /var/lib/sinter/backups/web01/latest/etc/ssh/sshd_config.20261224-190000Z
+```
+
+The host is an inventory name, `--host H`, or `--local` for this machine. The
+connection options are those of `plan`. The store is that of the project file,
+else the default one; for a store that a recipe names, give `--store`. `list`
+only reads, and shows no content.
+
+`restore` puts **one file or symbolic link** back, with its owner, mode, times,
+ACL and other attributes. Without `--from` it takes the newest copy below
+`latest/`. `--from` names any copy on the host, of any layout, also those of
+earlier versions. A directory is not restored; the message gives the `cp -a`
+command.
+
+- It shows the copy, the present file and where that will be kept, then asks.
+  How it asks is the approval mode: `--mode`, else the mode you configured,
+  else `confirm`. `confirm` asks `[y/N]`, and for a file that can cut the
+  connection or the login (sshd, firewall, network, sudo, PAM, accounts) for a
+  4-character code. `auto` asks nothing and is the only mode that works without
+  a terminal; the others stop at once.
+- The present file is backed up first, so the same command goes back again.
+  `--no-backup` leaves that out: the present file is then lost. When you
+  answer no, nothing is changed and the exit code is 2.
+- To take one file out of the copy of a directory, name it with `--from`
+  (`.../latest/etc/nginx/nginx.conf`). When the copy is in another store, name
+  that store with `--store`.
+- An encrypted copy needs your identity file: `--age-identity`, else
+  `SINTER_IDENTITY`, else the default identity. It is decrypted in memory on the
+  controller. The present file is then kept encrypted, which needs
+  `--recipient` or the project file's `recipients`.
+- The new file is prepared and checked beside the old one, then replaces it in
+  one step. If anything fails before that, the present file is as it was.
+- A sudoers file is checked with `visudo -cf`, an sshd_config file with
+  `sshd -t`, alone and together with the rest of the configuration, before
+  anything changes. A sudoers file that takes `sudo` away from the account you
+  connect with is put back at once. Without the program, or with an `include`
+  that cannot be followed, the restore is refused. `-d` shows which checks ran,
+  `-dd` their commands and results. Other files have no check; restore account
+  files (`passwd`, `shadow`, `group`, `gshadow`) only as a matching set; Sinter
+  restores one file at a time and does not check that they fit together.
+- The sudoers check runs for `/etc/sudoers` and `/etc/sudoers.d/*`. A file
+  elsewhere that your sudoers includes is read in that check, but is restored
+  like any other file, without a check of its own. When the host loses power, or the process is killed, in the moment
+  between the replacement and the last check, the new file stays. It is valid
+  for `visudo`, but the access of your account was not checked. If `sudo` no
+  longer works, see [below](#if-sudo-does-not-work-after-a-restore).
+- **No service is reloaded or restarted.** Do that yourself, and correct the
+  recipe too: the next `apply` writes what the recipe says.
+- Without a terminal: `sinter backup restore PATH HOST --mode auto`. With
+  `--format json` the result is JSON (`sinter-backup-restore/1`,
+  `sinter-backup-list/1`).
+
+It is not available over MCP or the Tunnel.
+
+#### If sudo does not work after a restore
+
+Keep a second root session open while you restore sudoers. Without one, use the
+console of the machine or its rescue mode, as root:
+
+```bash
+ls -d /etc/.sinter-stage.* /etc/sudoers.d/.sinter-stage.*   # left only by an interrupted restore
+ls /var/lib/sinter/backups/HOST/latest/etc/                 # or the store you use
+cp -a /var/lib/sinter/backups/HOST/latest/etc/sudoers /etc/sudoers
+visudo -c
+```
+
+An interrupted restore leaves the file that was there before as `previous` in
+the `.sinter-stage.*` directory. The same file is also the newest copy in the
+backup store, unless you used `--no-backup`. When `visudo -c` accepts the
+configuration and `sudo` works again, remove the `.sinter-stage.*` directory.
 
 ## Terminal colors
 
@@ -2172,16 +2386,53 @@ wording and the exact set of lines may change in a minor release. Use
 
 ## Reading plan / apply output
 
-A `plan` starts with `== Sinter PLAN ==`, an `apply` with
-`== Sinter APPLY ==`, followed by a `target facts:` line (hostname, OS,
-family, version, architecture as detected on the target). Each resource then
-prints one status line plus, where applicable, a diff and a reason:
+A `plan` starts with `== Sinter PLAN == <host>`, an `apply` with
+`== Sinter APPLY == <host>`; with an inventory or a bundle the line is
+`== <recipe> @ <host> (<user>@<address>:<port>) ==`. Each resource then prints
+one line, with a reason where you need one:
 
 ```text
-CHANGED  motd [template] known/normal
+== Sinter APPLY == web01
+
+ok    nginx [package]
+CHANGED  motd [template]
+FAILED  site [file] cannot inspect the parent paths of /srv/www/index.html: …
+blocked  reload_check [command]
+```
+
+### How much plan and apply show
+
+*From v1.24.0.*
+
+| Level | Long | Short | Shows |
+|---|---|---|---|
+| Normal | none | none | Host; one line per resource; the full reason of a failure and of a change that is uncertain; `needs root`; files left on the target; warnings; used risk allowances; packages an install removes or replaces; a missing program on the target; handlers that ran or were left out; what a partial run left out; the count of backups; the summary |
+| Brief detail | `--detail` | `-d` | Also: the reason of every resource, differences (before and after), target facts, install options, all package effects, where backups are stored, the settings in effect, the target resolution table |
+| Full detail | `--full-detail` | `-dd` | Also: `known/…`, every note, unchanged backups, and the `summary:` and `status:` lines. Everything that v1.23.0 showed |
+
+```text
+CHANGED  motd [template]          # normal
+
+CHANGED  motd [template]          # -d
+    + managed by sinter
+    - (previous content)
+
+CHANGED  motd [template] known/normal          # -dd
     + managed by sinter
     - (previous content)
 ```
+
+- The level changes the text only. What Sinter observes, decides and does, the
+  exit code and the JSON output are the same, and sensitive values are redacted
+  at every level.
+- When something was left out, the output ends with `details: -d, -dd`. Before
+  you apply, look at the differences with `sinter plan -d`.
+- `--verbose` is the same as `-dd`. The fuller option wins, and `-d` on the
+  command line wins over `verbose: true` in the project file.
+- Scripts should read `--format json`. One that reads the text of an earlier
+  version needs `-dd`.
+
+The words for the status of a resource:
 
 | Status | Meaning |
 |--------|---------|
@@ -2196,7 +2447,7 @@ CHANGED  motd [template] known/normal
 | `blocked` | Resource was not run because an earlier resource failed/was indeterminate, or a dependency was not satisfied. |
 | `?` | Result is unknown (`apply`; up to v1.22.0 also in `plan`, where it is `POSSIBLE` now). |
 
-The `known/` prefix shows whether the resource's current state was fully
+With `-dd`, the `known/` prefix shows whether the resource's current state was fully
 observed (`known`) or is partly unknown (`unknown`). Handlers, when they run,
 are listed at the end under `handlers:`; handlers queued but not executed
 appear under `pending handlers`: in a `plan` those `apply` will run, in an
@@ -2234,7 +2485,9 @@ Hosts: 2 / OK: 33 / Changed: 3 / Failed: 0
   when there are any, and are never counted as `OK` or `CHANGED`.
 - After a failure the lists show what was already changed, what failed and
   which hosts were not reached (`NOT RUN`, with `-` instead of numbers).
-- `BACKUP SUMMARY` comes first when the recipe declares backups.
+- When the recipe declares backups, `Backup result:` with the counts comes first.
+  The whole `BACKUP SUMMARY` is shown with `-dd` and when a backup failed (up to
+  v1.23.0 always).
 - A sensitive resource appears with its id only.
 - Color repeats the words; nothing is lost without it. JSON output and the MCP
   server are unchanged by the summary.
@@ -2333,8 +2586,8 @@ configuration, and reload or restart it when that is safe. For `nginx.site` and
 
 The checks, the verdict and the exit code are the same at each level, and nothing
 more is observed for them. When several are given the fuller one wins; more than
-`-dd` is the same as `-dd`. JSON and JUnit XML have no levels. `--verbose` is something else and
-does not change them. (*v1.23.0+*)
+`-dd` is the same as `-dd`. JSON and JUnit XML have no levels. In `audit`, `--verbose` is something
+else and does not change them. (*v1.23.0+*)
 
 ```text
 PASS           package nginx           installed 1.28.0-1.el10.x86_64
@@ -2603,7 +2856,7 @@ Present only when the recipe declares `backup`:
 |-------|------|--------|
 | `backup.run_id` | string or null | Run id (`apply`); `null` in `plan`. |
 | `backup.directory` | string or null | Run directory on the target (`apply`); `null` in `plan`. |
-| `backup.entries` | array | One object per declared path, in declaration order: `path` (string), `status` (`planned`, `backed_up`, `absent`; with `timestamp: false`, from v1.23.0, also `updated` and `unchanged`), `kind` (`file`, `directory`, `symlink`, or null), `destination` (string or null); from v1.23.0, only when set, `previous` (the dated name of the copy that was the newest) and `note`. |
+| `backup.entries` | array | One object per declared path, in declaration order: `path` (string), `status` (`planned`, `backed_up`, `absent`; without `timestamp: true` also `updated` and `unchanged`), `kind` (`file`, `directory`, `symlink`, or null), `destination` (string or null); from v1.23.0, only when set, `previous` (the dated name of the copy that was the newest) and `note`; from v1.24.0 `encrypted: true` for an encrypted copy. |
 
 ### Inventory and bundles
 

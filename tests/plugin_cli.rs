@@ -2048,7 +2048,20 @@ fn tg13_lock_free(root: &Path) -> bool {
         .unwrap();
     // SAFETY: the descriptor is open for the whole call.
     let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if r == 0 {
+        tg13_unlock(&f);
+    }
     r == 0
+}
+
+/// Release a lock of this process explicitly, as `sinter` does (`DirLock`):
+/// closing the descriptor is not enough, because a child that another test
+/// thread forks keeps a copy of it, and with it the lock, until its `exec`.
+fn tg13_unlock(f: &std::fs::File) {
+    use std::os::fd::AsRawFd;
+    // SAFETY: the descriptor is open for the whole call.
+    let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_UN) };
+    assert_eq!(r, 0, "could not release the lock");
 }
 
 const TG13_STALE: &str = "the plugin root changed after the plan was shown; nothing was changed";
@@ -2169,6 +2182,7 @@ fn g_r10_tg13ab_two_processes_install_into_one_root() {
     assert_eq!(jc["result"], "refused", "{}", jc);
     assert!(sc.contains(TG13_BUSY), "C: {}", sc);
     assert_eq!(tg13_tree(&root), before2, "C changed the root while locked");
+    tg13_unlock(&holder);
     drop(holder);
     assert!(tg13_lock_free(&root));
     evidence.push(format!(

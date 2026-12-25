@@ -1,0 +1,28 @@
+== Sinter AUDIT ==
+PASS same [file]
+    reason: file matches desired state
+DRIFT conf [file]
+    content: observed=[redacted] desired=[redacted]
+    mode: observed=0644 desired=0600
+NOT_APPLICABLE off [file]
+    reason: condition evaluated to false
+NOT_AUDITABLE run [command]
+    reason: command resources are not executed during audit
+summary: 4 total, 1 compliant, 1 drifted, 1 not_auditable, 1 not_applicable, 0 errors
+status: drift
+note: audit compares this host with the recipe; whether a service has loaded its present configuration, listens on its port or answers requests is checked only as far as the recipe declares it under checks:
+
+== Sinter AUDIT SUMMARY ==
+HOST         OK  DRIFT  FAILED  UNVERIFIED  SKIPPED  RESULT
+localhost     1      1       0           1        1  DRIFT
+
+DRIFTED RESOURCES (1)
+localhost
+  file: /etc/app/conf
+
+UNVERIFIED RESOURCES (1)
+localhost
+  command: run
+
+RESULT: DRIFT
+Hosts: 1 / OK: 1 / Drift: 1 / Failed: 0 / Unverified: 1 / Skipped: 1

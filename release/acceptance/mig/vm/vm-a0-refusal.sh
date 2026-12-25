@@ -106,7 +106,7 @@ fence_recipe() { # DIR EXTRA-YAML-LINES
 fence_run() { # NAME DIR
   local name=$1 dir=$2 ph
   for ph in plan apply; do
-    $S $ph $dir/recipe.yaml snmige-src "${INV[@]}" > $W/out-$name-$ph.txt 2>&1; echo "   $name $ph rc=$?"
+    $S $ph $dir/recipe.yaml snmige-src "${INV[@]}" -dd > $W/out-$name-$ph.txt 2>&1; echo "   $name $ph rc=$?"
     grep -iE 'measured|refus|password_locked|password_aging|summary|error' $W/out-$name-$ph.txt | head -6 | sed 's/^/   | /'
   done
   echo "   $name: user $FU exists after plan+apply: $(getent passwd $FU >/dev/null && echo YES || echo no)"
@@ -122,7 +122,8 @@ echo "== A0-5 ordinary plan / apply / audit (expect: not affected by the gate; M
 install -d -m 0700 $A0/ordinary
 printf 'version: 1\nresources:\n  - id: a0_ordinary\n    type: file\n    with:\n      path: %s\n      content: "snmige-a0 ordinary\\n"\n      owner: root\n      group: root\n      mode: "0644"\n' $A0/ordinary.txt > $A0/ordinary/recipe.yaml
 for ph in plan apply audit; do
-  $S $ph $A0/ordinary/recipe.yaml snmige-src "${INV[@]}" > $W/out-a0-ordinary-$ph.txt 2>&1; echo "   $ph rc=$?"
+  dd=-dd; [ $ph = audit ] && dd=   # audit prints its status line without it
+  $S $ph $A0/ordinary/recipe.yaml snmige-src "${INV[@]}" $dd > $W/out-a0-ordinary-$ph.txt 2>&1; echo "   $ph rc=$?"
   grep -vE '^\s*$' $W/out-a0-ordinary-$ph.txt | tail -3 | sed 's/^/   | /'
 done
 echo "   managed file present after apply: $([ -f $A0/ordinary.txt ] && echo yes || echo no)"

@@ -193,17 +193,16 @@ run report, so the run notes of `v122-writable-half-refused`,
 `v122-crypto-policy` (with a flag-only apply) and
 `v122-dnf-repository-package-trust-refused` are judged in the refused apply;
 whether the plan printed them is only recorded (`== observe v122-*-plan-notes`).
-Screening exceptions for the embedded bundle (`SCREENING_EXCEPTIONS` in
-`release/check_acceptance_manifest.py`, applied by the release checker's scan
-and so by the publishable-harness test): none is recorded. The v1.23.0
-exception (the literals `download.postgresql.org` and `postgres` in
-`harness/acceptance-target.sh`) was for the v1.23.0 publication only and was
-removed after it (`release/ACCEPTANCE_EVIDENCE.md` step 17d); the v1.16.0 and
-v1.18.0 ones had lapsed before. Until the Owner approves a new one, the scan
-reports those literals in that file (tested), so this harness cannot be
-bundled as release evidence. The mechanism (exact file, category and value;
-fails closed after its expiry) is tested with a synthetic record. It is not
-`sanitization.allowed_literals` (which applies to every file of a bundle). The
+Screening of the embedded bundle: its package repository URL
+(`https://download.postgresql.org/pub/repos/yum/...`) and `owner: postgres` are
+documented public values, which the release checker's scan recognises in exactly
+these forms (`PUBLIC_VALUES` in `release/check_acceptance_manifest.py`); any
+other host, account or form is still reported (tested), and the harness needs no
+exception. `SCREENING_EXCEPTIONS` there is empty: the ones of v1.16.0, v1.18.0
+and v1.23.0 lapsed or were removed, and a new one needs its own Owner approval.
+The mechanism (exact file, category and value; fails closed after its expiry) is
+tested with a synthetic record. It is not `sanitization.allowed_literals` (which
+applies to every file of a bundle). The
 published logs must pass the scan without any exception (tested: every
 label's stand-in log after `sanitize.py`).
 

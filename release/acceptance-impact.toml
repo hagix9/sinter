@@ -48,6 +48,8 @@ full_scope = [
   "src/package_effects.rs", "src/package_effects_tests.rs", "src/target_deps.rs",
   "src/package_removal/mod.rs", "src/package_removal/inventory.rs", "src/targetfs.rs", "src/fsstage.rs", "src/fsstage.sh",
   "src/fsbackup.rs", "src/fsbackup.sh", "src/fsdedup.rs", "src/fsdedup.sh", "src/fsvtree.rs", "src/fsvtree.sh", "src/securefile.rs", "src/paths.rs",
+  # v1.24.0: restore of backups (writes the destination, decrypts secrets) and the check and replacement of sudoers and sshd_config
+  "src/backup_restore.rs", "src/backup_cli.rs", "src/fsaccess.rs", "src/fsaccess.sh",
   # read-only probes of the target: fixed argv over the SSH / observation core (v1.18.0 F3, PG1a)
   "src/probes.rs", "src/probes/**",
   # register values made during the run: the values of every producer type and their field rules (v1.18.0 R1)

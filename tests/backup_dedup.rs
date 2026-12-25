@@ -35,6 +35,11 @@ fn line(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
+/// The answer of `open` and `check`: the target's time.
+fn clock(o: &Output) -> u64 {
+    line(o).strip_prefix("OK ").unwrap().parse().unwrap()
+}
+
 fn refused(o: &Output) -> String {
     assert_eq!(o.status.code(), Some(3), "{o:?}");
     String::from_utf8_lossy(&o.stderr).to_string()
@@ -50,7 +55,7 @@ impl Store {
         };
         std::fs::create_dir_all(&s.dir).unwrap();
         std::fs::create_dir_all(&s.src).unwrap();
-        assert_eq!(line(&sh("open", &s.dir, &["web01"], None)), "OK");
+        clock(&sh("open", &s.dir, &["web01"], None));
         s
     }
 
@@ -339,6 +344,8 @@ fn without_getfattr_a_copy_is_kept_and_said_to_be_unverified() {
         "date",
         "sync",
         "ln",
+        "cp",
+        "id",
         "mkdir",
         "rm",
         "ls",
@@ -359,6 +366,225 @@ fn without_getfattr_a_copy_is_kept_and_said_to_be_unverified() {
         "{o}"
     );
     assert_eq!(s.names().len(), 2);
+    // With the source and the time before it was copied, an unchanged file is
+    // known to be the same although nothing could be compared. A change is
+    // not, whatever it leaves of the size and the times.
+    let f = s.src.join("f");
+    let src = f.to_str().unwrap();
+    let settle = |id: &str| {
+        let t = clock(&sh("check", &s.dir, &["web01"], None)).to_string();
+        let g = s.stage(id, "f");
+        line(&sh("settle", &s.dir, &[&g, "etc/f", src, &t], Some(&bin)))
+    };
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(settle("r2").ends_with(" unverified"));
+    assert_eq!(settle("r3"), "OK UNCHANGED -");
+    assert_eq!(settle("r4"), "OK UNCHANGED -");
+    let time = std::fs::metadata(&f).unwrap().modified().unwrap();
+    s.write("f", "two");
+    let o = std::fs::File::options().write(true).open(&f).unwrap();
+    o.set_modified(time).unwrap();
+    // Changed a moment ago: kept, and not yet a proof for the next run.
+    assert!(settle("r5").ends_with(" unverified"));
+    assert!(settle("r6").ends_with(" unverified"));
+}
+
+const TO: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn put(s: &Store, run: &str, rel: &str, src: &str, id: &str, data: &[u8]) -> Output {
+    use std::io::Write;
+    let bytes = data.len().to_string();
+    let mut c = Command::new("/bin/sh")
+        .args(["-c", sinter::fsdedup::SCRIPT, "sh", "put"])
+        .arg(&s.dir)
+        .args([run, rel, src, id, &bytes])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A refusal can come before the input is read.
+    let _ = c.stdin.take().unwrap().write_all(data);
+    c.wait_with_output().unwrap()
+}
+
+#[test]
+fn an_encrypted_copy_has_the_attributes_and_stands_for_one_state() {
+    let s = Store::new("dd-enc");
+    s.write("k", "SYNTHETIC-SECRET");
+    let f = s.src.join("k");
+    let src = f.to_str().unwrap().to_string();
+    let run = |p: &str, a: &[&str], at: &Path| {
+        let o = Command::new(p).args(a).arg(at).output().unwrap();
+        assert!(o.status.success(), "{p}: {o:?}");
+        String::from_utf8_lossy(&o.stdout).to_string()
+    };
+    run("chmod", &["0640"], &f);
+    run("touch", &["-m", "-d", "2003-03-03 03:03:03"], &f);
+    let attr = has("setfattr") && has("setfacl");
+    if attr {
+        run("setfattr", &["-n", "user.sinter", "-v", "1"], &f);
+        run("setfacl", &["-m", "u:65534:r"], &f);
+    }
+    // One run: `None` when nothing is read, else the answer of `settle`.
+    let once = |id: &str, to: &str, data: &[u8]| -> Option<String> {
+        let t = clock(&sh("open", &s.dir, &["web01", "//", "etc/k.age"], None)).to_string();
+        let seen = line(&sh("seen", &s.dir, &["etc/k.age", &src, to, &t], None));
+        if seen == "OK UNCHANGED -" {
+            return None;
+        }
+        let state = seen.strip_prefix("OK READ ").unwrap().to_string();
+        let g = format!(".sinter-stage-{id}");
+        std::fs::create_dir(s.dir.join(&g)).unwrap();
+        line(&put(&s, &g, "etc/k.age", &src, &state, data));
+        let out = line(&sh(
+            "settle",
+            &s.dir,
+            &[&g, "etc/k.age", &src, &t, to],
+            None,
+        ));
+        line(&sh("drop", &s.dir, &[&g], None));
+        Some(out)
+    };
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert_eq!(once("r0", TO, b"cipher-0").unwrap(), "OK NEW -");
+    let copy = s.dir.join("etc/k.age");
+    assert_eq!(std::fs::read(&copy).unwrap(), b"cipher-0");
+    let state = |p: &Path| run("stat", &["-c", "%f %u %g %Y"], p);
+    assert_eq!(state(&copy), state(&f));
+    if attr {
+        let all = |p: &Path| {
+            let t = run(
+                "getfattr",
+                &["-d", "-m", "-", "-e", "hex", "--absolute-names"],
+                p,
+            );
+            t.lines().skip(1).map(String::from).collect::<Vec<_>>()
+        };
+        assert_eq!(all(&copy), all(&f));
+    }
+    for i in 1..4 {
+        assert_eq!(once(&format!("r{i}"), TO, b"never"), None);
+    }
+    // Other recipients, and a copy that somebody damaged, make another copy.
+    let other = TO.replace('a', "b");
+    suffix(&once("c1", &other, b"cipher-1").unwrap());
+    assert_eq!(once("c2", &other, b"never"), None);
+    std::fs::write(&copy, b"damaged!").unwrap();
+    suffix(&once("c3", &other, b"cipher-3").unwrap());
+    // Only the mode: another copy. The same content written again as well.
+    run("chmod", &["0600"], &f);
+    suffix(&once("c4", &other, b"cipher-4").unwrap());
+    assert_eq!(s.names().len(), 4);
+    // Nothing derived from the content is in the records.
+    use sha2::{Digest, Sha256};
+    let digest: String = Sha256::digest(b"SYNTHETIC-SECRET")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    for r in std::fs::read_dir(s.dir.join(".sinter-paths")).unwrap() {
+        let text = std::fs::read_to_string(r.unwrap().path()).unwrap();
+        assert!(!text.contains(&digest) && !text.contains("SYNTHETIC"));
+    }
+    // The two kinds never share a name.
+    let e = refused(&sh("check", &s.dir, &["web01", "etc/k.age"], None));
+    assert!(e.contains("other kind"), "{e}");
+}
+
+#[test]
+fn a_file_that_changes_while_it_is_read_is_not_kept() {
+    let s = Store::new("dd-enc-race");
+    s.write("k", "one");
+    let f = s.src.join("k");
+    let src = f.to_str().unwrap();
+    let seen = line(&sh("seen", &s.dir, &["-", src, TO, "0"], None));
+    let id = seen.strip_prefix("OK READ ").unwrap();
+    let g = ".sinter-stage-r";
+    std::fs::create_dir(s.dir.join(g)).unwrap();
+    // Cut short, then replaced by a file of the same size.
+    let mut short = id.to_string();
+    short.push('x');
+    refused(&put(&s, g, "etc/k.age", src, &short, b"cipher"));
+    std::fs::rename(&f, s.src.join("old")).unwrap();
+    s.write("k", "two");
+    let e = refused(&put(&s, g, "etc/k.age", src, id, b"cipher"));
+    assert!(e.contains("changed while it was being read"), "{e}");
+    assert!(!s.dir.join(g).join("etc/k.age").exists());
+    // A link is no source.
+    symlink(&f, s.src.join("l")).unwrap();
+    let link = s.src.join("l");
+    refused(&sh(
+        "seen",
+        &s.dir,
+        &["-", link.to_str().unwrap(), TO, "0"],
+        None,
+    ));
+    for bad in ["", "..", "a/b", "-x/y"] {
+        refused(&put(&s, bad, "etc/k.age", src, id, b"cipher"));
+    }
+    for bad in ["", "/etc/x", "../x", "a/../x"] {
+        refused(&put(&s, g, bad, src, id, b"cipher"));
+    }
+}
+
+#[test]
+fn list_names_every_layout_and_plain_counts_the_readable_copies() {
+    let s = Store::new("dd-list");
+    let write = |at: &Path, text: &str| {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    };
+    // `latest`, with an older copy; v1.23.0; a run directory of the host; the
+    // layout of v1.22 and earlier; and a run that died.
+    s.write("f", "one");
+    for (id, rel) in [("a", "latest/etc/f"), ("b", "etc/f"), ("c", "latest/etc/f")] {
+        let g = format!(".sinter-stage-{id}");
+        write(&s.dir.join(&g).join(rel), &format!("copy {id}"));
+        line(&sh("settle", &s.dir, &[&g, rel], None));
+        line(&sh("drop", &s.dir, &[&g], None));
+    }
+    let host_run = s.dir.join("20260101T000000Z-aaaaaaaa/etc/f");
+    let run = s.root.join("store/20250101T000000Z-bbbbbbbb-01-web/etc/f");
+    let approved = s.root.join("store/0123456789abcdef0123456789abcdef/etc/f");
+    let dead = s.dir.join(".sinter-stage-dead/latest/etc/f");
+    for p in [&host_run, &run, &approved, &dead] {
+        write(p, "copy");
+    }
+    write(&s.root.join("store/not-a-run/etc/f"), "other");
+    let list = |want: &str| -> Vec<Vec<String>> {
+        let o = sh("list", &s.dir, &[want], None);
+        assert_eq!(o.status.code(), Some(0), "{o:?}");
+        let mut v: Vec<Vec<String>> = String::from_utf8(o.stdout)
+            .unwrap()
+            .split_terminator('\0')
+            .map(|r| r.split('\t').map(String::from).collect())
+            .collect();
+        v.sort();
+        v
+    };
+    let all = list("-");
+    assert_eq!(all.len(), 6, "{all:?}");
+    let count = |layout: &str, state: &str| {
+        all.iter()
+            .filter(|r| r[0] == layout && r[1] == state && r[3] == "file")
+            .count()
+    };
+    assert_eq!(count("latest", "last"), 1);
+    assert_eq!(count("latest", "old"), 1);
+    assert_eq!(count("host", "last"), 1);
+    assert_eq!(count("host-run", "run"), 1);
+    assert_eq!(count("run", "run"), 2);
+    for r in &all {
+        assert!(Path::new(&r[5]).is_file() && r[5].ends_with(&r[6]), "{r:?}");
+    }
+    assert_eq!(list("/etc/f").len(), 6);
+    assert_eq!(list("/etc/g").len(), 0);
+    let o = line(&sh("plain", &s.dir, &["etc/f"], None));
+    assert!(o.starts_with("OK 7 "), "{o}");
+    // A host without a directory still has the older layout.
+    let none = s.root.join("store/web02");
+    let o = sh("list", &none, &["-"], None);
+    assert_eq!(o.stdout.split(|b| *b == 0).count(), 3, "{o:?}");
 }
 
 #[test]
@@ -370,8 +596,8 @@ fn names_and_directories_that_are_not_ours_are_refused() {
     s.backup("r1", "f");
     let dated = s.names().into_iter().find(|n| n != "f").unwrap();
     let check = |rel: &str| sh("check", &s.dir, &["web01", rel], None);
-    assert_eq!(line(&check("etc/f")), "OK");
-    assert_eq!(line(&check("etc/other")), "OK");
+    clock(&check("etc/f"));
+    clock(&check("etc/other"));
     refused(&check(&format!("etc/{dated}")));
     refused(&check("etc/f/below"));
     refused(&check("etc"));
@@ -406,7 +632,7 @@ fn names_and_directories_that_are_not_ours_are_refused() {
     let alien = s.root.join("store/alien");
     std::fs::create_dir(&alien).unwrap();
     // `check` makes nothing.
-    assert_eq!(line(&sh("check", &alien, &["alien"], None)), "OK");
+    clock(&sh("check", &alien, &["alien"], None));
     assert_eq!(std::fs::read_dir(&alien).unwrap().count(), 0);
     std::fs::write(alien.join("mine"), "x").unwrap();
     refused(&sh("open", &alien, &["alien"], None));
@@ -437,7 +663,7 @@ fn the_engine_keeps_one_copy_per_state_on_a_real_target() {
     std::fs::write(
         &recipe,
         format!(
-            "version: 1\nbackup:\n  directory: {}\n  timestamp: false\n  paths: [{}]\n",
+            "version: 1\nbackup:\n  directory: {}\n  paths: [{}]\n",
             store.display(),
             conf.display()
         ),
@@ -466,7 +692,7 @@ fn the_engine_keeps_one_copy_per_state_on_a_real_target() {
     assert_eq!(first.status, B::BackedUp);
     assert_eq!(
         first.destination.unwrap(),
-        format!("{}/web01{}", store.display(), conf.display())
+        format!("{}/web01/latest{}", store.display(), conf.display())
     );
     assert_eq!(run(Mode::Apply, "r2").status, B::Unchanged);
     std::fs::write(&conf, "two").unwrap();
@@ -479,4 +705,181 @@ fn the_engine_keeps_one_copy_per_state_on_a_real_target() {
         "one"
     );
     assert_eq!(run(Mode::Apply, "r4").status, B::Unchanged);
+}
+
+/// What is put on disk for each copy: the file and the directories whose names
+/// changed. The whole file system only for a directory, and once.
+#[test]
+fn only_a_directory_copy_waits_for_the_whole_file_system() {
+    let s = Store::new("dd-sync");
+    let (bin, log) = (s.root.join("bin"), s.root.join("log"));
+    std::fs::create_dir(&bin).unwrap();
+    let real = std::env::var("PATH").unwrap();
+    std::fs::write(
+        bin.join("sync"),
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n[ ! -e '{}/fail' ] || exit 1\nPATH='{real}'\nexec sync \"$@\"\n",
+            log.display(),
+            s.root.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("sync"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    for d in real.split(':') {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let _ = std::os::unix::fs::symlink(e.path(), bin.join(e.file_name()));
+        }
+    }
+    let calls = |id: &str, rel: &str| -> Vec<String> {
+        let _ = std::fs::remove_file(&log);
+        let g = s.stage(id, rel);
+        line(&sh(
+            "settle",
+            &s.dir,
+            &[&g, &format!("etc/{rel}")],
+            Some(&bin),
+        ));
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        text.lines().map(str::to_string).collect()
+    };
+    let at = |p: &str| s.dir.join(p).display().to_string();
+    let new_dirs = s.dir.join("etc").exists();
+    s.write("f", "one");
+    let c = calls("r0", "f");
+    assert_eq!(c.len(), 2, "{c:?}");
+    assert_eq!(c[0], format!("-- {}", at(".sinter-stage-r0/etc/f")));
+    assert!(
+        new_dirs
+            || c[1].starts_with(&format!(
+                "-- {} {} ",
+                at("").trim_end_matches('/'),
+                at("etc")
+            )),
+        "{c:?}"
+    );
+    // Unchanged: nothing.
+    assert_eq!(calls("r1", "f"), Vec::<String>::new());
+    s.write("f", "two");
+    let c = calls("r2", "f");
+    assert_eq!(c.len(), 2, "{c:?}");
+    assert!(c[1].starts_with(&format!("-- {} ", at("etc"))), "{c:?}");
+    assert!(c.iter().all(|l| !l.contains("-f")), "{c:?}");
+    std::fs::create_dir(s.src.join("d")).unwrap();
+    s.write("d/x", "one");
+    let c = calls("r3", "d");
+    let whole: Vec<_> = c.iter().filter(|l| l.starts_with("-f ")).collect();
+    assert_eq!((c.len(), whole.len()), (2, 1), "{c:?}");
+    // A copy that is not on disk is not published.
+    std::fs::write(s.root.join("fail"), "").unwrap();
+    s.write("f", "three");
+    let g = s.stage("r4", "f");
+    refused(&sh("settle", &s.dir, &[&g, "etc/f"], Some(&bin)));
+    assert_eq!(s.kept("f"), "two");
+}
+
+/// The old password hashes are never read: an empty file is made empty, one that
+/// holds something is refused, and a copy made or cut off while they are written
+/// has none in it.
+#[test]
+fn old_password_hashes_never_reach_the_store() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::time::Duration;
+    const HASH: &str = "root:0:1:NOT-A-HASH";
+    let s = Store::new("bare");
+    let sec = s.src.join("security");
+    let write = |f: &str, text: &str| std::fs::write(sec.join(f), text).unwrap();
+    std::fs::create_dir_all(sec.join("limits.d")).unwrap();
+    write("limits.conf", "# limits");
+    write("limits.d/a.conf", "a");
+    write(".hidden", "h");
+    symlink("limits.conf", sec.join("link")).unwrap();
+    std::fs::hard_link(sec.join("limits.conf"), sec.join("same")).unwrap();
+    write("opasswd", "");
+    std::fs::set_permissions(sec.join("opasswd"), PermissionsExt::from_mode(0o600)).unwrap();
+    let command = |run: &str, name: &str| {
+        std::fs::create_dir_all(s.dir.join(run)).unwrap();
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", sinter::fsdedup::SCRIPT, "sh", "bare"])
+            .args([s.dir.as_path(), Path::new(run)])
+            .arg(format!("latest/etc/{name}"))
+            .arg(s.src.join(name));
+        c
+    };
+    let bare = |run: &str, name: &str| command(run, name).output().unwrap();
+    let copy = |run: &str| s.dir.join(run).join("latest/etc/security");
+    assert_eq!(line(&bare("run1", "security")), "OK");
+    let c = copy("run1");
+    let read = |f: &str| std::fs::read_to_string(c.join(f)).unwrap();
+    assert_eq!(read("limits.conf"), "# limits");
+    assert_eq!(read("limits.d/a.conf"), "a");
+    assert_eq!(read(".hidden"), "h");
+    assert_eq!(
+        std::fs::read_link(c.join("link")).unwrap(),
+        PathBuf::from("limits.conf")
+    );
+    let meta = |p: &Path| std::fs::metadata(p).unwrap();
+    assert_eq!(meta(&c.join("same")).nlink(), 2);
+    let m = meta(&c.join("opasswd"));
+    assert_eq!((m.len(), m.mode() & 0o7777), (0, 0o600));
+    let (a, b) = (meta(&sec), meta(&c));
+    assert_eq!(
+        (a.mode(), a.uid(), a.mtime()),
+        (b.mode(), b.uid(), b.mtime())
+    );
+    assert_eq!(line(&bare("run2", "security/opasswd")), "OK");
+
+    // Each of the files the modules write.
+    for f in ["opasswd", "opasswd.old", "nopasswd", "opasswd.tmpAbC123"] {
+        write(f, HASH);
+        let run = format!("refused-{f}");
+        assert!(refused(&bare(&run, "security")).contains("old password hashes"));
+        assert!(!copy(&run).exists());
+        write(f, "");
+    }
+    std::fs::remove_file(sec.join("opasswd")).unwrap();
+    symlink("limits.conf", sec.join("opasswd")).unwrap();
+    refused(&bare("run3", "security"));
+    std::fs::remove_file(sec.join("opasswd")).unwrap();
+
+    // Written again and again while copies are made and cut off.
+    let stop = AtomicBool::new(false);
+    let mut ended = [0, 0];
+    std::thread::scope(|t| {
+        t.spawn(|| {
+            while !stop.load(Relaxed) {
+                write("nopasswd", HASH);
+                std::fs::rename(sec.join("nopasswd"), sec.join("opasswd")).unwrap();
+                std::thread::sleep(Duration::from_millis(3));
+                write("opasswd", "");
+                std::thread::sleep(Duration::from_millis(9));
+            }
+        });
+        for n in 0..90u64 {
+            let mut c = command(&format!("race{n}"), "security")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            if n % 3 == 0 {
+                std::thread::sleep(Duration::from_millis(n / 6));
+                let _ = c.kill();
+            }
+            ended[usize::from(c.wait().unwrap().success())] += 1;
+        }
+        stop.store(true, Relaxed);
+    });
+    println!("race: {} not made or cut off, {} made", ended[0], ended[1]);
+    std::thread::sleep(Duration::from_millis(300));
+    let found = || {
+        let o = Command::new("grep")
+            .args(["-rlF", "NOT-A-HASH"])
+            .arg(&s.dir)
+            .output()
+            .unwrap();
+        !o.stdout.is_empty()
+    };
+    assert!(!found());
+    // The search finds one where there is one.
+    std::fs::write(s.dir.join("control"), HASH).unwrap();
+    assert!(found());
 }

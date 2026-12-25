@@ -363,7 +363,8 @@ sinter apply site.yaml --install-weak-deps=false
   `install_weak_deps` (the text line then says `overrides the recipe's true`).
 - It is **not applied** on APT targets (APT has `install_recommends`, which
   the command line does not set) and to the packages of plugin types. No error:
-  `plan` and `apply` print one line per host that says where it applies:
+  `plan` and `apply` print one line per host that says where it applies (from
+  v1.24.0 with `-d`, and always where it is not applied):
 
   ```text
   --install-weak-deps=false: applies to web-pkg; no effect (nothing to install): tools
@@ -392,6 +393,10 @@ install other packages, change the version of installed ones, or remove one
 `chrony` removes `systemd-timesyncd`, which conflicts with it. Sinter does
 not refuse such an install and does not decide for you; it shows what it
 can establish, so that you can judge.
+
+From v1.24.0 the normal text output shows removed packages, changed versions, a
+difference from the prediction and an effect that is `not determined` after an
+`apply`; `-d` shows all of the following.
 
 What is shown, under the resource (and as `package_side_effects` in the JSON
 report and in MCP `sinter_plan`):

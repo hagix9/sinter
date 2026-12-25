@@ -91,7 +91,7 @@ sinter plan \
 | `--known-hosts` | `known_hosts` ファイル（デフォルト `~/.ssh/known_hosts`）。 |
 | `--sudo` | ターゲット側のすべての操作を `sudo -n` 経由で実行。 |
 | `--format` | `text`（デフォルト）または `json`。 |
-| `--verbose` | 詳細な出力。 |
+| `-d`、`-dd` | 差分などの詳細も表示（v1.24.0 から）。 |
 
 次は [はじめてのレシピ](/ja/getting-started/first-recipe/) で
 ファイル、ディレクトリ、リンク、サービスを追加します。

@@ -71,7 +71,8 @@ groups:
   (`'web-*'`). Hosts left out get no `ssh -G`, connection or change.
 - Unknown names, ambiguous names, an empty selection and a selector combined
   with `--host` or `--limit` are exit 2 before any connection.
-- Plan, apply and audit print `== target resolution ==` first. Read it.
+- Plan, apply and audit print `== target resolution ==` first; plan and apply
+  need `-d` for it since v1.24.0. Read it.
 
 ## Variables files
 
@@ -119,7 +120,8 @@ groups:
 `sinter.yaml` (or `.yml`, `.toml`) in the current directory, or `--config`:
 `recipe_paths`, `inventory`, `vars_files`, `backup.directory`,
 `default_target`, `allow_implicit_apply`, `strict_vars`, (v1.12.0+)
-`recipe_vars` and (v1.18.0+) `environments`.
+`recipe_vars`, (v1.18.0+) `environments` and (v1.24.0+) `approval.mode` (how
+an approval is given; the person's choice, never set it for them).
 
 - Parent directories are never searched; `--no-config` ignores it.
 - Files it names must be owned by you or root and not writable by group or

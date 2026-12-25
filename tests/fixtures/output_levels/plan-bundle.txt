@@ -1,0 +1,98 @@
+== bundle two (<DIR>/two.yaml) ==
+== target resolution ==
+limit: web
+recipe tree (<DIR>/tree.yaml)
+  db01   SKIP   no matching target
+  web01  MATCH  group:web
+  web02  MATCH  group:web
+  selected 2, excluded 1 (0 by --limit)
+recipe second (<DIR>/second.yaml)
+  db01   SKIP   no matching target
+  web01  MATCH  group:web
+  web02  MATCH  group:web
+  selected 2, excluded 1 (0 by --limit)
+recipe nohost (<DIR>/nohost.yaml)
+  db01   SKIP   excluded by --limit (matched: group:db)
+  web01  SKIP   no matching target
+  web02  SKIP   no matching target
+  selected 0, excluded 3 (1 by --limit)
+  SKIP   recipe not run: --limit leaves no host for it
+executions: 4 (3 recipe(s), 3 host(s))
+
+== tree @ web01 (admin@192.0.2.1:22) ==
+== Sinter PLAN ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+backup: planned (nothing is copied during plan)
+BACKUP  /etc/app/conf [planned] -> /var/backups/s/web01
+
+WILL CHANGE  conf [file] known/normal 
+    - old line
+    + new line
+
+summary: 1 changed, 0 possible, 0 failed, 0 indeterminate, 1 total
+status: success
+
+== tree @ web02 (admin@192.0.2.2:22) ==
+== Sinter PLAN ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+backup: planned (nothing is copied during plan)
+BACKUP  /etc/app/conf [planned] -> /var/backups/s/web02
+
+WILL CHANGE  conf [file] known/normal 
+    - old line
+    + new line
+
+summary: 1 changed, 0 possible, 0 failed, 0 indeterminate, 1 total
+status: success
+
+== second @ web01 (admin@192.0.2.1:22) ==
+== Sinter PLAN ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+ok    same [file] known/normal file already matches desired state
+
+summary: 0 changed, 0 possible, 0 failed, 0 indeterminate, 1 total
+status: success
+
+== second @ web02 (admin@192.0.2.2:22) ==
+== Sinter PLAN ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+ok    same [file] known/normal file already matches desired state
+
+summary: 0 changed, 0 possible, 0 failed, 0 indeterminate, 1 total
+status: success
+
+== executions ==
+tree    web01  success  exit=0  admin@192.0.2.1:22
+tree    web02  success  exit=0  admin@192.0.2.2:22
+second  web01  success  exit=0  admin@192.0.2.1:22
+second  web02  success  exit=0  admin@192.0.2.2:22
+executions: 4 total, 4 exit 0, 0 non-zero, 0 not run
+
+== BACKUP SUMMARY ==
+web01
+  PLANNED   /etc/app/conf
+  Store:
+    /var/backups/s/web01
+web02
+  PLANNED   /etc/app/conf
+  Store:
+    /var/backups/s/web02
+Backup result: Planned: 2 / New: 0 / Updated: 0 / Unchanged: 0 / Absent: 0 / Failed: 0 / Skipped: 0
+
+== Sinter PLAN SUMMARY ==
+HOST     OK  WILL CHANGE  POSSIBLE  FAILED  RESULT
+web01     1            1         0       0  PLANNED
+web02     1            1         0       0  PLANNED
+
+RESOURCES THAT WILL CHANGE (2)
+web01
+  file: /etc/app/conf
+web02
+  file: /etc/app/conf
+
+RESULT: PLANNED (nothing was changed)
+Hosts: 2 / OK: 2 / Will change: 2 / Possible: 0 / Failed: 0

@@ -1368,7 +1368,7 @@ fn a40_plan_is_mutation_free_and_defers_instead_of_inventing_state() {
     sinter::output::render_plan(
         &p,
         &sinter::output::RenderOptions {
-            verbose: false,
+            verbose: true,
             format: sinter::output::OutputFormat::Text,
             color: false,
         },

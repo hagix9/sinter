@@ -25,6 +25,7 @@ const FIELDS: &[&str] = &[
     "strict_vars",
     "environments",
     "defaults",
+    "approval",
 ];
 
 /// The keys of `defaults` (v1.19.0 V19-UX-02): a closed set of connection and
@@ -45,9 +46,9 @@ pub const DEFAULT_KEYS: &[&str] = &[
 const REFUSED_DEFAULTS: &[(&str, &str)] = &[
     ("sudo", "privilege is given on each command line (--sudo), never by a file"),
     ("yes", "a confirmation is never given by a project file"),
-    ("approval", "an approval, or how it is asked for, is never given by a project file; the approval mode is your own setting (~/.config/sinter/config.toml)"),
+    ("approval", "an approval, or how it is asked for, is not a default; for how it is asked for use the top-level approval.mode, or your own ~/.config/sinter/config.toml"),
     ("approvals", "an approval is never given by a project file"),
-    ("approval_mode", "the approval mode is your own setting (~/.config/sinter/config.toml), never a project file's"),
+    ("approval_mode", "use the top-level approval.mode, or your own ~/.config/sinter/config.toml"),
     ("approval_request", "give --approval-request on the command line"),
     ("identity", "identity files are named in the inventory or with --identity"),
     ("identity_files", "identity files are named in the inventory or with --identity"),
@@ -404,6 +405,10 @@ const DETECTED: Who = Who {
     label: "project file",
     ask: "name a file you trust with --config, or ignore it with --no-config",
 };
+const FOR_APPROVAL: Who = Who {
+    label: "project file",
+    ask: "fix it, or ignore it with --no-config",
+};
 const NAMED: Who = Who {
     label: "file named by the project file",
     ask: "fix its owner or mode, or name it on the command line",
@@ -450,6 +455,8 @@ pub struct ProjectFile {
     pub backup_directory: Option<String>,
     /// `backup.timestamp`: the layout of recipes that do not say (DESIGN §40.12).
     pub backup_timestamp: Option<bool>,
+    /// `backup.recipients`: for recipes that name none (DESIGN §40.13).
+    pub backup_recipients: Vec<String>,
     pub default_target: Option<String>,
     pub allow_implicit_apply: bool,
     pub strict_vars: bool,
@@ -457,6 +464,10 @@ pub struct ProjectFile {
     pub environments: Option<Environments>,
     /// `defaults` (v1.19.0): typed defaults of command-line options.
     pub defaults: ProjectDefaults,
+    /// `approval.mode` (v1.24.0): how an approval is given. Used only through
+    /// [`crate::approval_mode::effective`], which reads the file by
+    /// [`load_project_for_approval`].
+    pub approval_mode: Option<crate::approval_mode::Mode>,
 }
 
 /// Where the recipe argument was found.
@@ -530,6 +541,32 @@ pub fn load_project(explicit: Option<&Path>, no_config: bool) -> Result<Option<P
         return Ok(None);
     };
     load_detected(&cwd)
+}
+
+/// [`load_project`] for the approval mode, which this file may set: one named
+/// with `--config` is held to the rules of a found one too (not a symbolic link,
+/// file and directory owned by this user or root and not writable by group or
+/// others, judged on the descriptor that is read), and a current directory that
+/// cannot be determined is an error, since its file could ask for a stricter mode.
+pub fn load_project_for_approval(
+    explicit: Option<&Path>,
+    no_config: bool,
+) -> Result<Option<ProjectFile>> {
+    if no_config {
+        return Ok(None);
+    }
+    if let Some(path) = explicit {
+        let (bytes, path) = read_named_trusted(FOR_APPROVAL, &absolute(path)?)?;
+        return parse_project(&bytes, &path, ProjectSource::Explicit).map(Some);
+    }
+    match std::env::current_dir() {
+        Ok(cwd) => load_detected(&cwd),
+        // A current directory that no longer exists holds no file.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(SinterError::schema(format!(
+            "cannot determine the current directory to look for a project file: {e}; name one with --config, or use --no-config"
+        ))),
+    }
 }
 
 fn load_explicit(path: &Path) -> Result<ProjectFile> {
@@ -667,6 +704,26 @@ fn flag(path: &Path, field: &str, v: Option<&Value>) -> Result<bool> {
     }
 }
 
+/// `approval`: the only key is `mode`, one of the approval modes.
+fn parse_approval(path: &Path, v: &Value) -> Result<Option<crate::approval_mode::Mode>> {
+    use crate::approval_mode::Mode;
+    let m = v
+        .as_map()
+        .ok_or_else(|| bad(path, "approval must be a map with mode"))?;
+    if m.keys().any(|k| k != "mode") {
+        return Err(bad(path, "approval: the only field is mode"));
+    }
+    match m.get("mode") {
+        None => Ok(None),
+        Some(v) => v.as_str().and_then(Mode::parse).map(Some).ok_or_else(|| {
+            bad(
+                path,
+                format!("approval.mode must be one of {}", Mode::NAMES.join(", ")),
+            )
+        }),
+    }
+}
+
 /// The schema of a project file. Messages carry field names and paths, and the
 /// parsers report positions only.
 pub(crate) fn parse_project(
@@ -719,6 +776,14 @@ pub(crate) fn parse_project(
         Some(Value::Bool(t)) => Some(*t),
         Some(_) => return Err(bad(path, "backup.timestamp must be true or false")),
     };
+    let backup_recipients = match map
+        .get("backup")
+        .and_then(Value::as_map)
+        .and_then(|b| b.get("recipients"))
+    {
+        None => Vec::new(),
+        Some(v) => crate::backup::parse_recipient_list(v).map_err(|e| bad(path, e))?,
+    };
     let backup_directory = match map.get("backup") {
         None => None,
         Some(v) => {
@@ -726,12 +791,15 @@ pub(crate) fn parse_project(
                 .as_map()
                 .ok_or_else(|| bad(path, "backup must be a map"))?;
             for k in b.keys() {
-                if k != "directory" && k != "timestamp" {
-                    return Err(bad(path, "backup: the fields are directory and timestamp"));
+                if k != "directory" && k != "timestamp" && k != "recipients" {
+                    return Err(bad(
+                        path,
+                        "backup: the fields are directory, timestamp and recipients",
+                    ));
                 }
             }
             match b.get("directory") {
-                None if b.contains_key("timestamp") => None,
+                None if b.contains_key("timestamp") || b.contains_key("recipients") => None,
                 None => return Err(bad(path, "backup: missing required field directory")),
                 Some(Value::Str(s)) => {
                     crate::backup::validate_store_dir(s).map_err(|e| {
@@ -838,6 +906,10 @@ pub(crate) fn parse_project(
         (_, Some(b)) => b,
         (v, None) => flag(path, "strict_vars", v)?,
     };
+    let approval_mode = match map.get("approval") {
+        None => None,
+        Some(v) => parse_approval(path, v)?,
+    };
     Ok(ProjectFile {
         path: path.to_path_buf(),
         source,
@@ -847,11 +919,13 @@ pub(crate) fn parse_project(
         recipe_vars,
         backup_directory,
         backup_timestamp,
+        backup_recipients,
         default_target,
         allow_implicit_apply,
         strict_vars,
         environments,
         defaults,
+        approval_mode,
     })
 }
 
@@ -1310,6 +1384,25 @@ mod tests {
     }
 
     #[test]
+    fn the_approval_mode_is_understood_in_yaml_and_toml() {
+        use crate::approval_mode::Mode;
+        for name in Mode::NAMES {
+            let y = parse(&format!("version: 1\napproval:\n  mode: {name}\n")).unwrap();
+            assert_eq!(y.approval_mode, Mode::parse(name));
+            let t = parse_project(
+                format!("version = 1\n[approval]\nmode = \"{name}\"\n").as_bytes(),
+                Path::new("/p/sinter.toml"),
+                ProjectSource::Detected,
+            )
+            .unwrap();
+            assert_eq!(t.approval_mode, Mode::parse(name));
+        }
+        assert_eq!(parse("version: 1\n").unwrap().approval_mode, None);
+        let empty = parse("version: 1\napproval: {}\n").unwrap();
+        assert_eq!(empty.approval_mode, None);
+    }
+
+    #[test]
     fn only_a_version_is_required() {
         let p = parse("version: 1\n").unwrap();
         assert!(p.recipe_paths.is_empty() && p.inventory.is_none() && !p.strict_vars);
@@ -1337,17 +1430,47 @@ mod tests {
             ),
             (
                 "version: 1\nbackup: {dir: /x}\n",
-                "the fields are directory and timestamp",
+                "the fields are directory, timestamp and recipients",
             ),
             (
                 "version: 1\nbackup: {directory: /x, timestamp: \"no\"}\n",
                 "timestamp must be true or false",
             ),
-            ("version: 1\napproval: {mode: auto}\n", "unknown field"),
             (
                 "version: 1\ndefaults: {approval_mode: auto}\n",
-                "your own setting",
+                "use the top-level approval.mode",
             ),
+            ("version: 1\napproval: auto\n", "approval must be a map"),
+            ("version: 1\napproval:\n", "approval must be a map"),
+            (
+                "version: 1\napproval: {mode: auto, x: 1}\n",
+                "only field is mode",
+            ),
+            (
+                "version: 1\napproval: {modes: auto}\n",
+                "only field is mode",
+            ),
+            (
+                "version: 1\napproval: {mode: AUTO}\n",
+                "approval.mode must be one of",
+            ),
+            (
+                "version: 1\napproval: {mode: \"\"}\n",
+                "approval.mode must be one of",
+            ),
+            (
+                "version: 1\napproval: {mode: true}\n",
+                "approval.mode must be one of",
+            ),
+            (
+                "version: 1\napproval: {mode: }\n",
+                "approval.mode must be one of",
+            ),
+            (
+                "version: 1\napproval: {mode: [auto]}\n",
+                "approval.mode must be one of",
+            ),
+            ("version: 1\napproval_mode: auto\n", "unknown field"),
             ("version: 1\nbackup: {directory: rel}\n", "absolute"),
             ("version: 1\nbackup: {directory: /a/../b}\n", "normalized"),
             ("version: 1\nbackup: {directory: /}\n", "root directory"),
@@ -1422,11 +1545,13 @@ mod tests {
             recipe_vars: None,
             backup_directory: None,
             backup_timestamp: None,
+            backup_recipients: Vec::new(),
             default_target: None,
             allow_implicit_apply: false,
             strict_vars: false,
             environments: None,
             defaults: ProjectDefaults::default(),
+            approval_mode: None,
         }
     }
 

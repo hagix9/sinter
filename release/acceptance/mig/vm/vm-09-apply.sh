@@ -5,7 +5,7 @@ f2() { getent -s files shadow $1 | cut -d: -f2 | sha256sum | cut -c1-16; }
 fs() { getent -s files shadow $1 | awk -F: '{m=substr($2,1,1); c=(m=="!")?"locked":"unlocked"; print $1 " " c " f3-9=" $3 ":" $4 ":" $5 ":" $6 ":" $7 ":" $8 ":" $9}'; }
 R=/srv/snmige2e-restored
 echo "== 11a apply"
-$S apply $W/rr-mapped/restore.yaml snmige-src "${INV[@]}" > $W/out-apply1.txt 2>&1; echo "   rc=$?"
+$S apply $W/rr-mapped/restore.yaml snmige-src "${INV[@]}" -dd > $W/out-apply1.txt 2>&1; echo "   rc=$?"
 grep -vE '^\s*$' $W/out-apply1.txt | grep -vE '^ok ' | sed 's/^/   | /' | tail -30
 echo "== 11b verify on the host"
 for u in ${P}u1 ${P}u2 ${P}u3; do echo "   $u hash equals collected: $([ "$(f2 $u)" = "$(cat $W/hash-collected-$u.dig)" ] && echo yes || echo no); $(fs $u)"; done
@@ -25,5 +25,5 @@ echo "== 11c audit"
 $S audit $W/rr-mapped/restore.yaml snmige-src "${INV[@]}" > $W/out-audit1.txt 2>&1; echo "   rc=$?"
 grep -vE '^\s*$' $W/out-audit1.txt | tail -8 | sed 's/^/   | /'
 echo "== 11d re-apply (expect no change)"
-$S apply $W/rr-mapped/restore.yaml snmige-src "${INV[@]}" > $W/out-apply2.txt 2>&1; echo "   rc=$?"
+$S apply $W/rr-mapped/restore.yaml snmige-src "${INV[@]}" -dd > $W/out-apply2.txt 2>&1; echo "   rc=$?"
 grep -cE '^CHANGED' $W/out-apply2.txt | sed 's/^/   CHANGED lines: /'; tail -4 $W/out-apply2.txt | sed 's/^/   | /'

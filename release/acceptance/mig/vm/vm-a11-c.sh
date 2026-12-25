@@ -41,7 +41,7 @@ export SINTER_IDENTITY=$C/in/re.key
 etcssh() { find /etc/ssh -type f | sort | xargs sha256sum | sha256sum | cut -c1-64; }
 E0=$(etcssh); M0=$(stat -c '%Y %i' $HKF)
 echo "== condition 5: plan of b's recipe on (c) (expect refused; nothing read or written)"
-$S plan $C/in/rr/restore.yaml snmige-src --inventory $C/hosts.yaml > $W/out-a11-c-plan.txt 2>&1; echo "   plan rc=$?"
+$S plan $C/in/rr/restore.yaml snmige-src --inventory $C/hosts.yaml -dd > $W/out-a11-c-plan.txt 2>&1; echo "   plan rc=$?"
 sed 's/\x1b\[[0-9;]*m//g' $W/out-a11-c-plan.txt | grep -iE 'refus|neither|bound to another host|nothing was changed|WARNING|summary|error' | head -6 | sed 's/^/   | /'
 echo "   /etc/ssh tree unchanged: $([ "$(etcssh)" = "$E0" ] && echo yes || echo NO) ; host key mtime/inode unchanged: $([ "$(stat -c '%Y %i' $HKF)" = "$M0" ] && echo yes || echo NO)"
 echo "   canary directory $CD created: $([ -e $CD ] && echo YES || echo no)"

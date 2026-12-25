@@ -1088,6 +1088,8 @@ def t_sinter(a):
     if a[0] == "convert":
         return convert(a)
     if a[0] == "approve":
+        if a[1:3] != ["--mode", "strict"]:
+            return 2
         sys.stdout.write("content digest: %s\nto approve: " % ("ab" * 32)); sys.stdout.flush()
         if sys.stdin.readline().strip() != "ab" * 8 or not os.environ.get("XDG_STATE_HOME"):
             return 5

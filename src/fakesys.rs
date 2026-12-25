@@ -598,14 +598,22 @@ impl FakeFs {
     /// the records, the comparison and the renames, on what the scripted
     /// filesystem holds. The real script is tested in `tests/backup_dedup.rs`
     /// on Linux.
-    fn fsdedup(&mut self, op: &str, dir: &str, rest: &[&str], uid: u32, gid: u32) -> Output {
+    fn fsdedup(
+        &mut self,
+        op: &str,
+        dir: &str,
+        rest: &[&str],
+        stdin: Option<&[u8]>,
+        uid: u32,
+        gid: u32,
+    ) -> Output {
         let name = |rel: &str| format!("{dir}/{rel}");
         let rec = |rel: &str| format!("{dir}/.sinter-paths/{}", rel.replace('/', "%"));
         let text = |fs: &Self, p: &str| match fs.nodes.get(p).map(|n| &n.kind) {
             Some(FakeKind::File(b)) => String::from_utf8_lossy(b).to_string(),
             _ => String::new(),
         };
-        let layout = |fs: &Self, rel: &str| -> Option<Output> {
+        let layout = |fs: &Self, rel: &str, sealed: bool| -> Option<Output> {
             for (i, _) in rel.match_indices('/') {
                 let at = &rel[..i];
                 if let Some(n) = fs.nodes.get(&name(at)) {
@@ -614,11 +622,37 @@ impl FakeFs {
                     }
                 }
             }
-            (fs.nodes.contains_key(&name(rel)) && text(fs, &rec(rel)) != "current").then(|| {
-                Self::reject(&format!(
+            let record = text(fs, &rec(rel));
+            if !fs.nodes.contains_key(&name(rel)) {
+                return None;
+            }
+            if !record.starts_with("current") {
+                return Some(Self::reject(&format!(
                     "{rel} already exists here and is not the last backup"
-                ))
-            })
+                )));
+            }
+            (record.starts_with("current encrypted") != sealed)
+                .then(|| Self::reject(&format!("{rel} is of the other kind here")))
+        };
+        // The state of a source file; the scripted clock is always late enough
+        // for it to stand for the content.
+        let identity = |fs: &Self, p: &str| -> Option<String> {
+            match fs.nodes.get(p) {
+                Some(n) => match &n.kind {
+                    FakeKind::File(b) => Some(format!(
+                        "1:{}:{}.0:{}:{}.0:{:o}.{}.{}",
+                        n.ino,
+                        n.ctime,
+                        b.len(),
+                        n.mtime,
+                        n.mode,
+                        n.uid,
+                        n.gid
+                    )),
+                    _ => None,
+                },
+                None => None,
+            }
         };
         let mark = name(".sinter-host");
         match (op, rest) {
@@ -633,12 +667,80 @@ impl FakeFs {
                     self.file_node(&mark, host.as_bytes(), 0o600, uid, gid);
                     self.mkdir_node(&name(".sinter-paths"), 0o700, uid, gid);
                 }
+                let mut sealed = false;
                 for r in rels {
-                    if let Some(out) = layout(self, r) {
+                    if *r == "//" {
+                        sealed = true;
+                    } else if let Some(out) = layout(self, r, sealed) {
                         return out;
                     }
                 }
+                exited(0, "OK 1000000\n".into(), String::new())
+            }
+            ("seen", [rel, src, to, _clock]) => {
+                let Some(id) = identity(self, src) else {
+                    return Self::reject("the source is not a regular file");
+                };
+                if *rel != "-" {
+                    if let Some(out) = layout(self, rel, true) {
+                        return out;
+                    }
+                    if text(self, &rec(rel)) == format!("current encrypted {id} {to}")
+                        && self.nodes.contains_key(&name(rel))
+                    {
+                        return exited(0, "OK UNCHANGED -\n".into(), String::new());
+                    }
+                }
+                exited(0, format!("OK READ {id}\n"), String::new())
+            }
+            ("put", [run, rel, src, id, bytes]) => {
+                let data = stdin.unwrap_or_default().to_vec();
+                if !self.nodes.contains_key(&name(run)) || data.len().to_string() != *bytes {
+                    return Self::reject("the copy was not written in full");
+                }
+                if identity(self, src).as_deref() != Some(id) {
+                    return Self::reject("the file changed while it was being read");
+                }
+                let mut copy = self.nodes[*src].clone();
+                copy.kind = FakeKind::File(data);
+                copy.ino = self.ino();
+                for (i, _) in rel.match_indices('/') {
+                    let at = format!("{dir}/{run}/{}", &rel[..i]);
+                    if !self.nodes.contains_key(&at) {
+                        self.mkdir_node(&at, 0o700, uid, gid);
+                    }
+                }
+                self.nodes.insert(format!("{dir}/{run}/{rel}"), copy);
                 exited(0, "OK\n".into(), String::new())
+            }
+            // As the scripted `cp -a`: a directory without its files.
+            ("bare", [run, rel, src]) => {
+                let Some(mut copy) = self.nodes.get(*src).cloned() else {
+                    return Self::reject("copy failed");
+                };
+                if let FakeKind::File(b) = &copy.kind {
+                    if !b.is_empty() {
+                        return Self::reject("it holds old password hashes now");
+                    }
+                }
+                copy.ino = self.ino();
+                self.nodes.insert(format!("{dir}/{run}/{rel}"), copy);
+                exited(0, "OK\n".into(), String::new())
+            }
+            ("plain", [rel]) => {
+                let found: Vec<&String> = self
+                    .nodes
+                    .iter()
+                    .filter(|(k, n)| {
+                        matches!(n.kind, FakeKind::File(_))
+                            && !k.contains("/.sinter-paths/")
+                            && k.starts_with(&parent_of(dir))
+                            && k.ends_with(&format!("/{rel}"))
+                    })
+                    .map(|(k, _)| k)
+                    .collect();
+                let first = found.first().map_or("", |f| f.as_str());
+                exited(0, format!("OK {} {first}\n", found.len()), String::new())
             }
             ("drop", [stage]) => {
                 let s = name(stage);
@@ -646,8 +748,15 @@ impl FakeFs {
                 self.nodes.retain(|k, _| *k != s && !k.starts_with(&below));
                 exited(0, "OK\n".into(), String::new())
             }
-            ("settle", [stage, rel]) => {
-                if let Some(out) = layout(self, rel) {
+            ("settle", [stage, rel, source @ ..]) => {
+                let current = match source {
+                    [src, _, to] => match identity(self, src) {
+                        Some(id) => format!("current encrypted {id} {to}"),
+                        None => return Self::reject("the source is not a regular file"),
+                    },
+                    _ => "current".to_string(),
+                };
+                if let Some(out) = layout(self, rel, source.len() == 3) {
                     return out;
                 }
                 let (new, cur) = (format!("{dir}/{stage}/{rel}"), name(rel));
@@ -702,7 +811,7 @@ impl FakeFs {
                     self.nodes.remove(&format!("{new}{k}"));
                     self.nodes.insert(format!("{cur}{k}"), node);
                 }
-                self.file_node(&rec(rel), b"current", 0o600, uid, gid);
+                self.file_node(&rec(rel), current.as_bytes(), 0o600, uid, gid);
                 exited(0, answer, String::new())
             }
             _ => Self::reject("bad arguments"),
@@ -1886,7 +1995,7 @@ impl FakeFs {
             ("sh", ["-c", script, "sh", op, dir, rest @ ..])
                 if *script == crate::fsdedup::SCRIPT =>
             {
-                let out = self.fsdedup(op, dir, rest, uid, gid);
+                let out = self.fsdedup(op, dir, rest, stdin, uid, gid);
                 return Some((out, touched));
             }
             ("sh", ["-c", script, "sh", tree_uid, tree_gid, src, dst, max, _acl])

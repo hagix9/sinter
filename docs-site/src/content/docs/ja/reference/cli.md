@@ -302,8 +302,8 @@ enforcing の場合、標準以外のポートは先に許可が必要です。
 変更によっては、Sinter が使う SSH 接続を切ることがあります（firewalld の zone、source、interface、reload、NetworkManager のプロファイル）。こうした型のリソースは接続の前に分類されます。**R** は常に承認が必要、**C** は管理経路に当たる場合だけ承認が必要、**N** は不要です。接続の後、Sinter は自分の接続を運ぶ interface と firewalld の zone を調べます。判定できなければ、承認の有無にかかわらず変更を拒否します。v1.15.0 から、この制御は firewalld 0.3.0 と `nm_connection` に強制されます。firewalld 0.2.0 は v1.15.0 では強制しません（v1.14.1 と同じ動作。SSH 接続を切りうる変更には firewalld 0.3.0 を使ってください。0.2.0 の変更が安全という意味ではありません）。これらの型を使わない実行は変わりません。通常の実行は変わりません。
 
 - `sinter plan <recipe> --approval-request <dir>` は、ホストごとに `<dir>/<host>.request.json` を書きます。
-- `sinter approve <request> [--expires <分>]` は、端末に要求を表示し、内容の digest の先頭 16 桁を入力させます。要求 1 つにつき承認を 1 つ書き（既定 30 分、最大 24 時間）、その id を表示します。端末が無ければ拒否します。
-  *v1.19.0 から*、入力する値を、digest の全体の後に独立した行で示します。
+- `sinter approve <request> [--expires <分>]` は、端末に要求を表示し、`y` を求めます。管理接続を切る可能性のある要求と、リスクを受け入れる要求では、4 文字のコードを求めます。要求 1 つにつき承認を 1 つ書き（既定 30 分、最大 24 時間）、その id を表示します。端末が無ければ拒否します。承認の方法は、無人実行も含めて[変更できます](#承認の方法)。v1.23.0 までの既定は `strict` でした。
+  *v1.19.0 から*、`strict` で入力する値を、digest の全体の後に独立した行で示します。
 
   ```text
   content digest: 0123456789abcdef…(64 hex digits)
@@ -322,9 +322,18 @@ enforcing の場合、標準以外のポートは先に許可が必要です。
 
 承認は `$XDG_STATE_HOME/sinter`（無ければ `~/.local/state/sinter`）に、コントローラのアカウント専用で置かれます。間違い、古い確認、再使用は防ぎますが、同じアカウントで動くプロセスは防げません。接続が切れた後の回復は保証しません。
 
-### `sinter approve` の尋ね方
+### 承認の方法
 
-*v1.23.0 から。* 入力の手間を選べます。設定は、承認する人自身のもので、承認するマシンに置きます。
+*v1.23.0 から。プロジェクトファイルでの指定、既定の `confirm`、無人実行できる `auto` は v1.24.0 から。*
+入力の手間を選べます。プロジェクトごとの設定は[プロジェクトファイル](#プロジェクトファイル)に、自分の設定は、
+承認するマシンにある自分の設定ファイルに書きます。
+
+```text
+# sinter.yaml   （プロジェクトファイル）
+version: 1
+approval:
+  mode: confirm        # strict、short、confirm、auto のどれか
+```
 
 ```toml
 # ~/.config/sinter/config.toml   （$XDG_CONFIG_HOME/sinter/config.toml）
@@ -334,36 +343,66 @@ mode = "short"
 
 | 方式 | 操作 |
 |------|------|
-| `strict` | 内容の digest の先頭 16 桁を入力します。**既定**で、これまでと同じです。 |
-| `short` | 4 文字のコードを入力します。コードだけを独立した行に表示するので、digest から探す必要はありません。大文字と小文字は区別しません。 |
-| `confirm` | `y` と答えます。それ以外は、Enter だけでも「いいえ」です。 |
-| `auto` | 操作は不要です。要求を表示して承認します。 |
+| `strict` | 内容の digest の先頭 16 桁を入力します。v1.23.0 までの既定です。 |
+| `short` | 4 文字のコードを入力します。コードだけを独立した行に表示します。大文字と小文字は区別しません。 |
+| `confirm` | `y` と答えます。それ以外は、Enter だけでも「いいえ」です。管理接続を切る可能性のある要求（クラス R、C）と、リスクを受け入れる要求では、4 文字のコードを入力します。v1.24.0 からの**既定**です。 |
+| `auto` | 操作は不要です。危険な要求でも何も尋ねません。CI、タイマーなどの無人実行に使います。 |
 
-`sinter approve <request> --mode short` は 1 回だけ方式を指定し、設定ファイルより優先します。
-`short` の画面の最後は次のようになります。
+次の順に調べ、最初に見つかった指定を使います。
+
+1. `sinter approve` または `sinter apply` の `--mode MODE`：この実行 1 回だけの指定です。
+2. プロジェクトファイルの `approval.mode`：カレントディレクトリの `sinter.yaml`、または `--config` で
+   指定したファイルです。`--no-config` で無視します。
+3. 自分の設定ファイル：指定のないプロジェクトで使う既定値です。
+4. `confirm`。
+
+使う方式と、それを決めたものを、操作の前に 1 行で表示します。
+
+```text
+approval: auto (./sinter.yaml)
+```
+
+`apply` は、`auto` のときと、`--mode` かプロジェクトファイルで指定したときに、ホストに接続する前に 1 回だけ
+表示します。`sinter approve --show-mode` は、要求なしでこの行を表示し、何も承認しません。`apply` の JSON では
+`approval` フィールド（`mode`、`source`、`file`、使った承認の `approvals`）に入ります。承認の記録と台帳にも残ります。
+
+**無人実行。** `auto` では、次の 1 つのコマンドで足ります。
+
+```sh
+sinter apply site.yaml --host web01 --mode auto
+```
+
+承認が必要な変更があると、`apply` が plan、要求の作成、承認、承認の使用、適用までを行います。検査は、3 つの
+コマンドを別々に実行したときと同じです。入力を待つことはありません。ほかの方式では、承認が必要なのに
+`--approval` がなければ `apply` は止まり、端末がなければ `sinter approve` はすぐに止まります。
+
+`short` では、`sinter approve` の画面の最後は次のようになります。
 
 ```text
 content digest: 0123456789abcdef…（16 進 64 桁）
-approval mode: short (--mode)
 
     approval code:  K7RD
 
 type the 4 characters of the approval code to approve:
 ```
 
-- **どの方式でも変わらないこと。** 要求はすべて表示します。承認は完全な digest を持ち、ホスト、
-  plan、変数、ファイルに結び付きます。期限があり、1 回だけ使え、`apply --approval` が照合し直し、
-  使った方式とともに台帳に記録します。`auto` でも端末が必要です。
-- **危険な要求には、必ずコードが必要です。** 管理接続を切る可能性のあるリソース（クラス R、C）を
-  含む要求と、リスクを受け入れる要求（`accept_risk` と `--accept-risk`）では、`confirm` と `auto`
-  を使いません。4 文字のコードを求め、理由を表示します。`strict` は strict のままです。
-- **決められるのは本人だけです。** レシピ、`sinter.yaml`、インベントリ、ターゲット、プラグイン、MCP
-  クライアントからは変更できません。このようなキーを書いたプロジェクトファイルは拒否します。設定
-  ファイルは、本人が所有し他人が書き込めない通常ファイルで、置き場所のディレクトリも同じ条件です。
-  条件を満たさないときや、未知のキーや方式があるときは `sinter approve` が止まります。より簡単な
-  方式に切り替わることはありません。
-- **影響しないもの：** Tunnel の承認（`--sign`、`--cosign`）、`--accept-risk`、`sinter plugin install`
+- **どの方式でも変わらないこと。** 承認は完全な digest を持ち、ホスト、plan、変数、ファイルに結び付きます。
+  期限があり、1 回だけ使え、`apply` が照合し直し、台帳に記録します。`auto` が自動にするのは承認だけです。
+  権限の検査、入力の検証、対象の制限、バックアップ、完全性の検査、`--accept-risk`、すべての拒否は同じです。
+- **ほかからは変更できません。** レシピ、バンドル、include したファイル、変数ファイル、インベントリ、ターゲット、
+  プラグイン、MCP クライアントは方式を決められません。2 つのファイルはどちらも、本人が所有し（プロジェクト
+  ファイルは root の所有でも可）、他人が書き込めない通常ファイルで、シンボリックリンクは使えません。置き場所の
+  ディレクトリも同じ条件です。`--config` で指定したファイルにもこの条件を適用します。条件を満たさないときや、
+  未知のキーや方式があるときは止まります。別の方式に切り替わることはありません。壊れたプロジェクトファイルが
+  あると `--mode` を付けても止まります。自分の設定ファイルは、それが方式を決めるときだけ読みます。
+- **影響しないもの：** Tunnel の承認（`--sign`、`--cosign`）と runner、`--accept-risk`、`sinter plugin install`
   などの確認。承認が要らない通常の `apply` は、これまでどおり何も尋ねません。
+
+**他人が作ったプロジェクト。** clone したリポジトリの `sinter.yaml` に `approval.mode: auto` があると、そのディレクトリでの `sinter apply` は、
+レシピのすべての変更を承認なしで行います。ホストへの接続を切る可能性のある変更も同じです。clone の後はすべての
+ファイルが自分の所有になるため、誰がこの設定を書いたかを Sinter は判別できません。自分の設定ファイルの指定も、
+これより優先されません。先に `sinter.yaml` を読んでください（`sinter approve --show-mode` でも確認できます）。
+承認を求めるようにするには `--mode confirm` を、プロジェクトファイル全体を無視するには `--no-config` を使います。
 
 ## discover（v1.15.0 から）
 
@@ -637,7 +676,8 @@ Skills は参照情報です。取り込み・有効化・公開のどれも、�
 | `--no-ssh-config` | off | OpenSSH クライアント設定を参照しない。 |
 | `--plugin-root <DIR>` | `$XDG_CONFIG_HOME/sinter/plugins`、なければ `~/.config/sinter/plugins` | コントローラー上の Resource Plugin ルート。レシピがプラグインを有効にしたときだけ読む（v1.9.0 から）。[Resource Plugins](/ja/reference/resource-plugins/) を参照。 |
 | `--sudo` | off | ターゲット側操作を `sudo -n -u root` 経由で実行。ターゲットのユーザーがすでに root なら sudo を使わずに実行します。`password_hash` を持つ `user` リソースには root が必要です（root のログインか `--sudo`）。 |
-| `--verbose` | off | 詳細な出力。 |
+| `-d`、`--detail`、`-dd`、`--full-detail` | off | [`plan` と `apply` が表示する量](#plan-と-apply-が表示する量)（v1.24.0 から）と [`audit`](#表示する量) が表示する量。 |
+| `--verbose` | off | `plan` と `apply` では `-dd` と同じ。 |
 | `--format` | `text` | `text` または `json`。`audit` では [`junit`](#ci-で-audit-の結果を使うjunit-xml) も使えます。 |
 
 短縮形の `-H`、`-p`、`-u`、`-i` は v1.10.0 から利用できます。長いオプションは
@@ -720,7 +760,7 @@ sinter plan  nginx.yaml --inventory hosts.yaml
 sinter apply nginx.yaml --hosts hosts.yaml
 ```
 
-plan（および apply/audit）は最初にターゲット解決の結果を表示します。
+`audit` と、`-d` を付けた `plan`・`apply`（v1.23.0 までは常に）は、最初にターゲット解決の結果を表示します。
 
 ```text
 == target resolution ==
@@ -833,7 +873,7 @@ sinter plan  recipes/nginx.yaml web01
 sinter apply recipes/nginx.yaml @web
 ```
 
-使ったパスは、最初に `inventory: /path/to/project/hosts.yaml (auto-detected)` と表示します
+使ったパスは、常に最初に `inventory: /path/to/project/hosts.yaml (auto-detected)` と表示します
 （`--format json` では stderr）。
 
 検出したファイルは利用者が指定したものではないので、次の場合は exit 2 で拒否します。
@@ -1077,7 +1117,8 @@ ok: bundle site: 10 recipe(s) from 2 nested bundle(s)
   要約行は `exit 0`、`non-zero`、`not run` の件数を示します。
 - テキスト出力では各実行の通常のレポートの前に
   `== <レシピ> @ <ホスト> (<user>@<address>:<port>) ==` を、最後に
-  `== executions ==` の要約を出力します。
+  `== executions ==` の要約を出力します。v1.24.0 からの `plan` と `apply` は、失敗した実行と
+  実行しなかったものだけを並べ、`-d` ですべてを並べます。
 - 先に 1 台を変更し、サービスを確認してから残りに進む方法は、
   [複数のホストに段階的に適用する](/ja/guides/staged-apply/)を参照してください。
 
@@ -1362,6 +1403,8 @@ backup:
 default_target: "@web"     # 任意
 allow_implicit_apply: false
 strict_vars: false
+approval:
+  mode: confirm            # 任意：承認の方法（v1.24.0）
 ```
 
 `version` 以外は任意です。相対パスはこのファイルの場所が基準で、`~` と環境変数は展開しません。
@@ -1371,6 +1414,10 @@ strict_vars: false
   `secrets` は読みません。ファイルがなければ何も変わりません。サブディレクトリから実行すると、上のプロジェクトファイルは読まず、
   そのことを note で示します。カレントディレクトリの `sinter.yaml` という名前のレシピはプロジェクトファイルとして読まれて拒否されるので、
   改名するか `--no-config` を使ってください。
+- **`approval.mode`。** *v1.24.0 から。* `strict`、`short`、`confirm`、`auto` のどれかで、このディレクトリでの
+  `apply` と `approve` の[承認の方法](#承認の方法)を決めます。自分の設定ファイルより優先され、`--mode` はこれより
+  優先されます。`auto` では誰にも尋ねないので、他人のリポジトリでは先にプロジェクトファイルを読んでください。
+  v1.23.0 までの Sinter は、このフィールドのあるファイルを拒否します。
 - **拒否するもの。** カレントディレクトリで見つけたファイルには、自動検出のインベントリと同じ規則を適用します。
   候補は 1 つだけ、シンボリックリンクは不可、ファイルとディレクトリの所有者は自分か root で、グループと他者が書き込めないこと。
   プロジェクトファイルが指定するファイル（検索で見つけたレシピ、`inventory`、`vars_files`）も同じです。
@@ -1420,7 +1467,7 @@ strict_vars: false
   入れ子のバンドルのラベル、1 つのレシピを指す 2 つのキーは拒否します。各レシピのファイルは最初に表示します
   （`vars: recipe 20_web: ...`、`vars: none for recipe 30_c (not listed in recipe_vars)`）。
 
-有効な設定は最初に表示します（`config:`、`recipe:`、`inventory:`、`vars:`、`backup store:`）。`--format json` では stderr に出し、
+有効な設定は最初に表示します（`config:`、`recipe:`、`inventory:`、`vars:`、`backup store:`）。v1.24.0 から、`plan` と `apply` のテキスト出力では `-d` を付けたときに表示し、付けないときは、Sinter が自分で選んだもの（見つけたインベントリやレシピ、`default_target`）だけを表示します。`--format json` では stderr に出し、
 ドキュメントの `resolved` に入ります。
 
 ### オプションの既定値
@@ -1443,7 +1490,7 @@ defaults:
 - **使えるのはこの 6 つのキーだけです。** `validate`、`plan`、`apply`、`audit`、`vars explain` のうち、そのオプションがあるコマンドに効きます。権限を与えるもの、承認するもの、鍵やホスト鍵を指定するもの、ホスト・環境・レシピを選ぶもの、検査を緩めるものは既定値にできません。`sudo`、`yes`、`approval`、`identity`、`known_hosts`、`host`、`limit`、`selector`、`env`、`var`、`vars_file` などは、代わりに使うものを示して拒否します（`inventory` は最上位のフィールド、`selector` は `default_target` を使います）。それ以外のキー、型や値の誤り、最上位と `defaults` の両方の `strict_vars` は、何かを読む前、接続する前に exit 2 です。
 - **優先順位**（強い順）: コマンドラインのオプション（`-u`、`-p`、`--no-ssh-config`、`--format`（`--format text` も）、`--verbose`、`--strict-vars`）、`user` と `port` ではインベントリのホスト自身の `user` / `port`、`defaults`、OpenSSH のクライアント設定（`ssh -G`。`no_ssh_config` なら使わない）、組み込みの既定値。プロジェクト全体の既定値が、インベントリに書いたホストごとの値を上書きすることはありません。
 - boolean の既定値はオプションを有効にすることしかできません。`--no-verbose` のようなオプションはありません。組み込みの値で実行するには `--no-config` を使います（既定値を含め、プロジェクトファイル全体を無視します）。
-- 実行で使った既定値は、ほかの設定と一緒に最初に表示します（`defaults: user=deploy, port=2222 (defaults of the project file; …)`）。`--format json` では stderr に出し、既定値が効いているときだけ `resolved.defaults`（値は文字列）に入ります。
+- 実行で使った既定値は、ほかの設定と一緒に最初に表示します（v1.24.0 からの `plan` と `apply` では `-d` のとき。`defaults: user=deploy, port=2222 (defaults of the project file; …)`）。`--format json` では stderr に出し、既定値が効いているときだけ `resolved.defaults`（値は文字列）に入ります。
 
 ## 部分実行
 
@@ -1512,16 +1559,18 @@ resources:
 ```
 
 - *v1.18.0 から。* 既知の秘密と重なるバックアップのパスは、`plan` と `apply` が
-  ターゲットに接続する前に拒否します（終了コード 2、`backup_covers_secret`、上書き
-  オプションなし）。バックアップは暗号化されず、この検査は秘密の検出機能ではありません。
-  宣言するパスに秘密が含まれないことを確認してください（[`backup`](/ja/reference/recipe-format/#backup)
-  の限界を参照）。
+  ターゲットに接続する前に拒否します（終了コード 2、`backup_covers_secret`）。
+  *v1.24.0 から*、秘密のファイル 1 つであれば、代わりに
+  [暗号化して保存](#暗号化バックアップ)できます。それ以外のコピーは平文です。この検査は
+  秘密の検出機能ではないので、宣言するパスにほかの秘密が含まれないことを確認してください
+  （[`backup`](/ja/reference/recipe-format/#backup) の限界を参照）。
 - `validate` は宣言だけを検査します。`plan` はパスを一覧表示するだけで
-  （`BACKUP  <path> [planned]`）何もコピーしません。`audit` はバックアップを
+  （`BACKUP  <path> [planned]`。v1.24.0 からは `-d` のとき）何もコピーしません。`audit` はバックアップを
   扱いません。
 - `apply` は最初のリソースを実行する前に全パスをコピーします。保存先は
-  `--sudo` 時 `/var/lib/sinter/backups/<run-id>/<元のパス>`、それ以外は
-  ターゲットユーザの `~/.sinter/backups/<run-id>/<元のパス>` です。
+  `--sudo` 時 `/var/lib/sinter/backups/<ホスト>/latest/<元のパス>`、それ以外は
+  ターゲットユーザの `~/.sinter/backups/` の下です（v1.23.0 までの既定は
+  `<run-id>/<元のパス>`）。`timestamp: true` では実行ごとのディレクトリになり、
   `<run-id>`（`<UTC 時刻>-<乱数>`）は 1 回の実行の全ホストで共通で
   （バンドルではレシピごとに `-<NN>-<レシピ名>` が付きます）、各ホストの
   バックアップはそのホスト上に置かれます。選択されたホストだけが対象です。
@@ -1548,44 +1597,50 @@ resources:
 - バックアップが 1 つでも失敗すると、リソースを 1 つも実行せずに apply を
   中止します（終了コード 5）。エラーには途中まで書かれた実行ディレクトリが
   示され、そのまま残ります。
-- バックアップの内容は出力に現れません。Sinter はバックアップを復元・
-  ローテーション・削除しません。バックアップはロールバックではありません。
+- バックアップの内容は出力に現れません。Sinter が自動で復元することはなく、
+  ローテーションも削除もしません。バックアップはロールバックではありません。
+  自分でファイルを戻すときは [`sinter backup restore`](#バックアップの一覧と復元) を使います。
 
 ### ホストごとの保存と、同じ状態を 1 つだけ残す保存
 
-*v1.23.0 から。* `backup.timestamp` で保存先の並べ方を選びます。どの場合も、コピーは管理対象ホストに
+`backup.timestamp`（v1.23.0 から）で保存先の並べ方を選びます。どの場合も、コピーは管理対象ホストに
 残ります。コントローラには集めません。
 
 | `timestamp` | ホスト `web01` の `/etc/ssh/sshd_config` のコピー |
 |---|---|
-| 書かない | `<保存先>/<run-id>/etc/ssh/sshd_config`（これまでと同じ） |
+| 書かない、または `false` | `<保存先>/web01/latest/etc/ssh/sshd_config`：同じ状態は 1 つだけ（**v1.24.0 からの既定**） |
 | `true` | `<保存先>/web01/<run-id>/etc/ssh/sshd_config`：ホスト名の下に、実行ごとの日時付きディレクトリ |
-| `false` | `<保存先>/web01/etc/ssh/sshd_config`：同じ状態は 1 つだけ |
 
 ```yaml
 backup:
   directory: /data/backups/sinter
-  timestamp: false
   paths:
     - /etc/ssh/sshd_config
 ```
 
-`timestamp: false` の動作は次のとおりです。
+**v1.24.0 で変わりました。** `timestamp` を書かない場合、v1.23.0 までは実行ごとにディレクトリ（`<保存先>/<run-id>/…`）を作りました。
+v1.24.0 からは、`<保存先>/<ホスト>/latest/` の下に同じ状態を 1 つだけ残します。実行ごとに分けるには
+`timestamp: true`（`<保存先>/<ホスト>/<run-id>/…`）と書いてください。v1.23.0 の `timestamp: false` が
+作ったコピー（`<保存先>/<ホスト>/<パス>`、`latest` なし）もそのまま残り、v1.24.0 の最初の実行が
+`latest/` に新しいコピーを作ります。既存のバックアップを移動・変更・削除することはなく、
+`sinter backup list` と `restore` はすべての形式を扱えます。コピーをパスで探すスクリプトは、
+書き換えが必要です。
+
+既定の動作（`timestamp: false` も同じ）は次のとおりです。
 
 - 元の名前のコピーは、**常に最新**です。ファイルが変わっていれば、それまで最新だったコピーに日時（UTC、
   置き換えた時刻）を付けて残します。
 
   ```text
-  /data/backups/sinter/web01/etc/ssh/sshd_config                    最新
-  /data/backups/sinter/web01/etc/ssh/sshd_config.20261224-190000Z   過去のもの
+  /data/backups/sinter/web01/latest/etc/ssh/sshd_config                    最新
+  /data/backups/sinter/web01/latest/etc/ssh/sshd_config.20261224-190000Z   過去のもの
   ```
 
 - 変わっていなければ、`apply` を何度実行してもコピーは増えません。
 - 比べるのは、種類、内容、サイズ、モード、所有者、グループ、ACL などの拡張属性、ファイルの更新時刻、
   リンク先、ディレクトリの構成です。アクセス時刻と、ディレクトリ自体の更新時刻は含めません。比較は
   管理対象ホストの中で行います。
-- 同じと確認できないときは、両方を残してその旨を表示します。確認にはホストに `getfattr`（`attr`
-  パッケージ）が必要です。無い場合は、実行のたびにコピーを残します。
+- 同じと確認できないときは、両方を残してその旨を表示します。
 - 過去のコピーを削除・上書きすることはありません。1 秒以内に重なったものには `-2`、`-3` が付きます。
 - 完全に保存できたコピーだけを最新とします。保存に失敗したときや、実行が強制終了したときは、最後の
   正常なコピーがそのまま残り、`apply` は最初の変更の前に止まります。元のファイルが無くなっても、
@@ -1599,7 +1654,8 @@ backup:
 が使います。
 
 コピーの名前がほかのコピーと重なるパスは拒否します。たとえば、`/etc/app` をディレクトリとして保存した後に
-`/etc/app/x` を宣言した場合です。そのパスには別の `directory` を指定してください。**既存のバックアップを、
+`/etc/app/x` を宣言した場合です（別のレシピで宣言した場合も同じ）。そのパスに別の `directory` を指定するか、
+`timestamp: true` を使ってください。**既存のバックアップを、
 移動・変更・削除することはありません。** `timestamp` を変えたときも同じです。
 
 `plan` は、何も作らずに保存先を表示します。最後のサマリーに結果が出ます。
@@ -1613,8 +1669,136 @@ backup:
 | `FAILED` / `SKIPPED` | 保存していません。メッセージを確認してください。 |
 
 Sinter は過去のコピーを削除しません。容量を空けるときは、中身を確かめて、不要なものを自分で削除して
-ください。コピーの状態に戻すときは、まず今のファイルと比べ、その内容をレシピに反映します（または `cp -a`
-で手で戻し、SELinux を使うホストでは `restorecon` を実行します）。その後、サービスを再起動してください。
+ください。
+
+### 暗号化バックアップ
+
+*v1.24.0 から。* age の公開鍵を指定すると、秘密のファイルもバックアップできます。書き込まれるのは、
+暗号化したコピーだけです。
+
+```yaml
+backup:
+  recipients:
+    - age1...                       # 公開鍵だけ（sinter secrets keygen）
+  paths:
+    - /etc/ssh/sshd_config          # 通常のコピー
+    - /etc/pki/tls/private/web.key  # 暗号化：web.key.age
+    - path: /etc/app/settings.ini
+      encrypt: true                 # 指定したので暗号化
+```
+
+- `recipients` はプロジェクトファイルにも書けます。レシピに書いたものを優先します。
+- 暗号化するのは、この実行が秘密として書くファイルそのもの、名前（`.pem` は内容）から秘密とわかる
+  ファイル、`encrypt: true` を付けたパスです。`plan` とサマリーに `(encrypted)` と表示します。
+- `recipients` が無ければ、そのパスは拒否します。代わりに平文でコピーすることはありません。
+- `recipients` があっても拒否するもの：秘密を含むディレクトリ（そのファイル自体を指定してください）、
+  リンクなど通常ファイルでないもの、他のアカウントのディレクトリにあるファイル、
+  16 MiB を超えるファイル。同じホストの別のレシピが書く秘密には `encrypt: true` が必要です。
+- コントローラが接続を通してファイルを読み、メモリ上で暗号化し、暗号化したコピーだけを送り返します。
+  バックアップに秘密鍵は不要で、ホストに送ることもありません。**秘密鍵は、別の安全な場所に保管して
+  ください。秘密鍵が無いとコピーを読めません。**
+- コピーには、元のファイルの所有者、モード、時刻、ACL などの属性が付きます。`age -d` だけで内容を
+  取り出せます。
+- 変わっていないことは、内容を使わずに判断します（inode、変更時刻、サイズ、公開鍵が同じ）。そのため、
+  同じ内容を書き直すとコピーが 1 つ増えます。管理者が時計を戻すと、変更を隠せます。
+- いま暗号化するファイルに、以前の平文のコピーがあれば、その場所を知らせます。削除はしません。残すか
+  どうかは自分で決めてください。
+
+#### 暗号化が必要なファイル
+
+重要なファイルが、すべて秘密というわけではありません。暗号化が必要なのは、内容を読まれては困る
+ファイルです。
+
+| ファイル | バックアップ |
+|---|---|
+| `/etc/sudoers`、`/etc/sudoers.d/*`、`sshd_config`、`/etc/passwd`、`/etc/group`、`/etc/pam.d/*`、`/etc/fstab`、`/etc/crypttab`、nftables と firewalld のファイル | 通常のコピー。`sensitive` も `recipients` も不要 |
+| `/etc/security`、`/etc/security/opasswd` | `opasswd` が無いか空なら平文。中身があればファイルを指定し、`recipients` が必要 |
+| `/etc/shadow`、`/etc/gshadow`、SSH と TLS の秘密鍵、リソースが `sensitive` として書くファイル | 暗号化。`recipients` が必要。ファイルそのものを指定する |
+
+ディレクトリは暗号化せずにコピーします。そのため `/etc` と `/etc/ssh` は常に拒否し、`/etc/security` は
+`opasswd` に中身がある場合に拒否します。`/etc/sudoers.d` を拒否するのは、その中のファイルをリソースが
+秘密として書く場合だけです。
+
+#### バックアップの制限
+
+- 秘密かどうかは、パス、リソースの宣言、`.pem` と `.pub` では内容で判断します。普通の名前のファイルに
+  書かれたパスワードは見つけられません。そのファイルに `encrypt: true` を指定してください。
+- ディレクトリ全体を暗号化することはできません。中の秘密のファイルを 1 つずつ指定してください。
+- 暗号化したコピーは、内容ではなく元のファイルの状態で比べます。同じ内容を書き直すと、コピーが 1 つ
+  増えます。
+- 同じ保存先を同時に使う実行は、最大 120 秒、順番を待ちます。それを超えるとバックアップは失敗し、何も
+  変更しません。
+
+### バックアップの一覧と復元
+
+*v1.24.0 から。*
+
+```bash
+sinter backup list web01 --sudo                     # このホストのすべてのコピー
+sinter backup list web01 --sudo --path /etc/ssh/sshd_config
+sinter backup restore /etc/ssh/sshd_config web01 --sudo
+sinter backup restore /etc/ssh/sshd_config web01 --sudo \
+  --from /var/lib/sinter/backups/web01/latest/etc/ssh/sshd_config.20261224-190000Z
+```
+
+ホストは、インベントリの名前、`--host H`、またはこのマシンを指す `--local` で指定します。接続の
+オプションは `plan` と同じです。保存先は、プロジェクトファイルの指定、無ければ既定の場所です。レシピで
+保存先を指定している場合は `--store` を付けてください。`list` は読み取りだけで、内容は表示しません。
+
+`restore` は、**ファイルまたはシンボリックリンクを 1 つ**、所有者、モード、時刻、ACL などの属性とともに
+戻します。`--from` が無ければ、`latest/` の下の最新のコピーを使います。`--from` には、以前の
+バージョンの形式も含めて、ホスト上のどのコピーでも指定できます。ディレクトリは復元しません。その場合は、
+手で行う `cp -a` のコマンドを表示します。
+
+- 使うコピー、今のファイル、今のファイルの保存先を表示してから確認します。確認の方法は承認モードに
+  従います（`--mode`、無ければ設定したモード、どちらも無ければ `confirm`）。`confirm` は `[y/N]` を
+  尋ね、接続やログインを切るおそれのあるファイル（sshd、ファイアウォール、ネットワーク、sudo、PAM、
+  アカウント）では 4 文字のコードを求めます。`auto` は何も尋ねません。端末が無くても動くのは `auto`
+  だけで、ほかのモードはすぐに止まります。
+- 先に今のファイルをバックアップするので、同じコマンドをもう一度実行すると元に戻せます。`--no-backup`
+  を付けると保存しないため、今のファイルは失われます。確認を断ると何も変更せず、終了コードは 2 です。
+- ディレクトリのコピーから 1 つだけ戻すには、`--from` でそのファイルを指定します
+  （`.../latest/etc/nginx/nginx.conf`）。コピーが別の保存先にある場合は、`--store` でその保存先を
+  指定してください。
+- 暗号化したコピーには identity ファイルが必要です（`--age-identity`、無ければ `SINTER_IDENTITY`、
+  次に既定の identity）。コントローラのメモリ上で復号します。このとき今のファイルも暗号化して保存するので、
+  `--recipient` かプロジェクトファイルの `recipients` が必要です。
+- 新しいファイルを横に用意して確かめてから、1 回の操作で置き換えます。その前に失敗した場合、今の
+  ファイルは変わりません。
+- sudoers のファイルは `visudo -cf`、sshd_config のファイルは `sshd -t` で、置き換える前に、設定全体と
+  合わせて検査します。接続に使うアカウントが `sudo` を使えなくなる sudoers は、すぐに元へ戻します。
+  検査するプログラムが無い場合や、たどれない `include` がある場合は、復元を拒否します。`-d` で実行した
+  検査を、`-dd` でそのコマンドと結果を表示します。ほかのファイルには検査がありません。アカウントの
+  ファイル（`passwd`、`shadow`、`group`、`gshadow`）は、互いに合う組で復元してください。Sinter が復元
+  するのは 1 回に 1 ファイルで、組として合うかどうかは検査しません。
+- sudoers の検査を行うのは `/etc/sudoers` と `/etc/sudoers.d/*` を復元するときです。それ以外の場所にあって
+  sudoers から `include` されるファイルは、この検査では読みますが、そのファイル自体の復元は、ほかの
+  ファイルと同じく検査なしです。置き換えてから最後の
+  検査が終わるまでの一瞬に停電や強制終了が起きると、新しいファイルが残ります。`visudo` の検査には合格
+  していますが、接続に使うアカウントの権限は確かめていません。`sudo` が使えなくなったときは
+  [下の手順](#復元の後で-sudo-が使えないとき)で戻してください。
+- **サービスの再読み込みや再起動は行いません。** 自分で行ってください。レシピも直してください。直さないと、
+  次の `apply` がレシピの内容を書きます。
+- 端末が無い場合は `sinter backup restore PATH HOST --mode auto` を使います。`--format json` を付けると、
+  結果を JSON（`sinter-backup-restore/1`、`sinter-backup-list/1`）で出力します。
+
+MCP と Tunnel からは使えません。
+
+#### 復元の後で sudo が使えないとき
+
+sudoers を復元する間は、別の root のセッションを開いたままにしてください。無い場合は、マシンのコンソールか
+レスキューモードで、root として次を実行します。
+
+```bash
+ls -d /etc/.sinter-stage.* /etc/sudoers.d/.sinter-stage.*   # 中断した復元だけが残すもの
+ls /var/lib/sinter/backups/HOST/latest/etc/                 # 別の保存先なら、その場所
+cp -a /var/lib/sinter/backups/HOST/latest/etc/sudoers /etc/sudoers
+visudo -c
+```
+
+中断した復元は、置き換える前のファイルを `.sinter-stage.*` の中に `previous` として残します。
+`--no-backup` を使っていなければ、同じファイルがバックアップの最新のコピーにもあります。`visudo -c` が
+設定を受け入れ、`sudo` が使えるようになったら、`.sinter-stage.*` のディレクトリを削除してください。
 
 ## ターミナルの色
 
@@ -1895,16 +2079,50 @@ DNF 4 の削除を含むほかのリモートコマンドは詳細を出しま�
 
 ## plan / apply の出力を読む
 
-`plan` は `== Sinter PLAN ==` で、`apply` は `== Sinter APPLY ==` で始まり、
-続いて `target facts:` 行（ターゲットで検出されたホスト名、OS、ファミリ、
-バージョン、アーキテクチャ）が出力されます。各リソースは 1 行のステータスと、
-該当する場合は diff と理由を出力します:
+`plan` は `== Sinter PLAN == <host>` で、`apply` は `== Sinter APPLY == <host>` で始まります。
+インベントリやバンドルを使うときは `== <recipe> @ <host> (<user>@<address>:<port>) ==` です。
+続いて各リソースを 1 行ずつ、必要なときは理由も付けて表示します:
 
 ```text
-CHANGED  motd [template] known/normal
+== Sinter APPLY == web01
+
+ok    nginx [package]
+CHANGED  motd [template]
+FAILED  site [file] cannot inspect the parent paths of /srv/www/index.html: …
+blocked  reload_check [command]
+```
+
+### plan と apply が表示する量
+
+*v1.24.0 から。*
+
+| 段階 | 長い形 | 短い形 | 表示する内容 |
+|---|---|---|---|
+| 通常 | なし | なし | ホスト、リソースごとの 1 行、失敗や不確かな変更の理由の全文、`needs root`、ターゲットに残ったファイル、警告、使ったリスク許可、インストールで削除または置き換えられるパッケージ、ターゲットにないプログラム、実行したハンドラと実行しなかったハンドラ、部分実行で除いたもの、バックアップの件数、サマリー |
+| 簡潔な詳細 | `--detail` | `-d` | 加えて、すべてのリソースの理由、差分（変更前と変更後）、ターゲットの facts、インストールのオプション、パッケージへの影響のすべて、バックアップの保存先、有効な設定、ターゲット解決の表 |
+| 完全な詳細 | `--full-detail` | `-dd` | 加えて、`known/…`、すべての注記、変更のなかったバックアップ、`summary:` 行と `status:` 行。v1.23.0 が表示していたものすべて |
+
+```text
+CHANGED  motd [template]          # 通常
+
+CHANGED  motd [template]          # -d
+    + managed by sinter
+    - (previous content)
+
+CHANGED  motd [template] known/normal          # -dd
     + managed by sinter
     - (previous content)
 ```
+
+- 段階で変わるのはテキストだけです。Sinter が観測、判断、実行する内容、終了コード、JSON 出力は同じで、
+  機密の値はどの段階でも伏せます。
+- 省いたものがあるときは、最後に `details: -d, -dd` と表示します。適用する前に、`sinter plan -d` で差分を
+  確認してください。
+- `--verbose` は `-dd` と同じです。複数を指定したときは詳しいほうになり、コマンドラインの `-d` は
+  プロジェクトファイルの `verbose: true` より優先します。
+- スクリプトでは `--format json` を使ってください。以前のバージョンのテキストを読むスクリプトには `-dd` が必要です。
+
+リソースのステータスの意味:
 
 | ステータス | 意味 |
 |-----------|------|
@@ -1919,7 +2137,7 @@ CHANGED  motd [template] known/normal
 | `blocked` | 前のリソースの失敗/indeterminate や依存関係未解決のため、実行されませんでした。 |
 | `?` | 結果が不明（`apply`。v1.22.0 までは `plan` でも使い、いまは `POSSIBLE`）。 |
 
-`known/` の接頭辞は、リソースの現在状態が完全に観測された（`known`）か、
+`-dd` で表示する `known/` の接頭辞は、リソースの現在状態が完全に観測された（`known`）か、
 部分的に不明（`unknown`）かを示します。ハンドラは実行された場合に限り
 末尾の `handlers:` に列挙され、キューに入ったが実行されなかったハンドラは
 `pending handlers` に表示されます。`plan` では `apply` が実行する予定のもの、
@@ -1957,7 +2175,8 @@ Hosts: 2 / OK: 33 / Changed: 3 / Failed: 0
   `CHANGED` には数えません。
 - 失敗したときは、変更済みのもの、失敗したもの、到達しなかったホスト（`NOT RUN`。数の代わりに `-`）を
   表示します。
-- バックアップを宣言したレシピでは、先に `BACKUP SUMMARY` を表示します。
+- バックアップを宣言したレシピでは、先に件数を `Backup result:` に表示します。`BACKUP SUMMARY` の全体は、
+  `-dd` のときと、バックアップが失敗したときに表示します（v1.23.0 までは常に）。
 - sensitive なリソースは id だけを表示します。
 - 色は言葉を補うだけなので、色が無くても情報は同じです。JSON 出力と MCP サーバーは、サマリーによって
   変わりません。
@@ -2053,7 +2272,7 @@ audit が再起動や再読み込みをすることはなく、失われたハ�
 
 確認する対象、判定、終了コードは、どの段階でも同じです。表示のために観測を増やすこともありません。複数を
 指定したときは、詳しいほうになります。`-dd` より多く書いても `-dd` と同じです。JSON と JUnit XML に段階はありません。
-`--verbose` は別の機能で、段階を変えません（*v1.23.0 から*）。
+`audit` の `--verbose` は別の機能で、段階を変えません（*v1.23.0 から*）。
 
 ```text
 PASS           package nginx           installed 1.28.0-1.el10.x86_64
@@ -2319,7 +2538,7 @@ handler オブジェクトのフィールド:
 |-----------|----|----|
 | `backup.run_id` | 文字列または null | 実行 ID（`apply`）。`plan` では `null`。 |
 | `backup.directory` | 文字列または null | ターゲット上の実行ディレクトリ（`apply`）。`plan` では `null`。 |
-| `backup.entries` | 配列 | 宣言順に 1 パス 1 オブジェクト: `path`（文字列）、`status`（`planned`、`backed_up`、`absent`。`timestamp: false` では v1.23.0 から `updated` と `unchanged` も）、`kind`（`file`、`directory`、`symlink`、または null）、`destination`（文字列または null）。v1.23.0 から、値があるときだけ `previous`（それまで最新だったコピーの、日時付きの名前）と `note`。 |
+| `backup.entries` | 配列 | 宣言順に 1 パス 1 オブジェクト: `path`（文字列）、`status`（`planned`、`backed_up`、`absent`。`timestamp: true` 以外では `updated` と `unchanged` も）、`kind`（`file`、`directory`、`symlink`、または null）、`destination`（文字列または null）。v1.23.0 から、値があるときだけ `previous`（それまで最新だったコピーの、日時付きの名前）と `note`。v1.24.0 から、暗号化したコピーには `encrypted: true`。 |
 
 ### インベントリとバンドル
 

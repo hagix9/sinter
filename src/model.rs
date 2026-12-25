@@ -192,8 +192,13 @@ pub struct Model {
     /// here goes to the project file's store, else the default one.
     pub backup_stores: BTreeMap<String, String>,
     /// `backup.timestamp` of the recipe that declares a path (DESIGN §40.12);
-    /// a path not here follows the project file, else the layout without it.
+    /// a path not here follows the project file, else `false`.
     pub backup_timestamps: BTreeMap<String, bool>,
+    /// `backup.recipients` per path: the recipe that declares it, else the
+    /// project file ([`Model::use_backup_recipients`], DESIGN §40.13).
+    pub backup_recipients: BTreeMap<String, Vec<String>>,
+    /// The paths declared with `encrypt: true`.
+    pub backup_encrypt: BTreeSet<String>,
     /// The resources a path of `backups` is declared for (`resources` of a
     /// `backup.paths` entry, DESIGN §49.6). A path not here belongs to the
     /// recipe as a whole.
@@ -266,6 +271,27 @@ impl Model {
         self
     }
 
+    /// `recipients` of the project file for the backups of a recipe that names
+    /// none (DESIGN §40.13). Before anything that checks or takes a backup.
+    pub fn use_backup_recipients(&mut self, recipients: &[String]) {
+        if !recipients.is_empty() {
+            for p in &self.backups {
+                self.backup_recipients
+                    .entry(p.clone())
+                    .or_insert_with(|| recipients.to_vec());
+            }
+        }
+    }
+
+    /// What decides which backups are encrypted.
+    pub fn backup_encryption(&self) -> crate::backup::Encryption<'_> {
+        crate::backup::Encryption {
+            recipients: &self.backup_recipients,
+            declared: &self.backup_encrypt,
+            secrets: &self.secret_writes,
+        }
+    }
+
     /// A model of nothing: no resource, handler or variable, only the
     /// recipe's `targets`. It stands in for a recipe that is parsed and
     /// checked but never frozen because no host runs it (`--limit` left every
@@ -284,6 +310,8 @@ impl Model {
             backups: Vec::new(),
             backup_stores: BTreeMap::new(),
             backup_timestamps: BTreeMap::new(),
+            backup_recipients: BTreeMap::new(),
+            backup_encrypt: BTreeSet::new(),
             backup_resources: BTreeMap::new(),
             backups_skipped: Vec::new(),
             secret_writes: Vec::new(),
@@ -423,6 +451,8 @@ fn prepare_in_budget(
         backups: Vec::new(),
         backup_stores: BTreeMap::new(),
         backup_timestamps: BTreeMap::new(),
+        backup_recipients: BTreeMap::new(),
+        backup_encrypt: BTreeSet::new(),
         backup_resources: BTreeMap::new(),
         entry: None,
         targets: None,
@@ -990,6 +1020,8 @@ struct LoadState {
     /// The stores the documents name for those paths.
     backup_stores: BTreeMap<String, String>,
     backup_timestamps: BTreeMap<String, bool>,
+    backup_recipients: BTreeMap<String, Vec<String>>,
+    backup_encrypt: BTreeSet<String>,
     backup_resources: BTreeMap<String, Vec<String>>,
     /// Canonical path of the entry recipe (the first document loaded).
     entry: Option<PathBuf>,
@@ -1218,6 +1250,7 @@ fn secret_writes_of(
             out.push(crate::backup::SecretWrite {
                 resource: fr.id.clone(),
                 path,
+                area: crate::backup::Area::of_type(&fr.type_),
             })
         };
         match fr.type_.as_str() {
@@ -1242,11 +1275,11 @@ fn secret_writes_of(
             }
             // The verifier is stored in the cluster's data directory, whose
             // location Sinter does not know (psql connects to the server):
-            // unresolved, so every declared backup conflicts (fail closed).
+            // unresolved (`backup::Area::PostgresData`).
             "postgresql_role" if fr.with.contains_key("password_verifier") => push(&mut out, None),
             // System configuration types write files whose paths the model
             // does not track; when one is secret, its files are unresolved
-            // (fail closed, audit A-04).
+            // within the area of the type (audit A-04, `backup::Area`).
             "hostname" | "locale" | "timezone" | "tuned" | "crypto_policy" | "nm_connection"
             | "dnf_module" | "selinux_boolean"
                 if secret =>
@@ -1297,6 +1330,15 @@ fn expand_document(canon: &Path, doc: Document, state: &mut LoadState) -> Result
         let own = doc.backup_paths.iter().map(|p| (p.clone(), t));
         state.backup_timestamps.extend(own);
     }
+    if !doc.backup_recipients.is_empty() {
+        let own = doc.backup_paths.iter();
+        state
+            .backup_recipients
+            .extend(own.map(|p| (p.clone(), doc.backup_recipients.clone())));
+    }
+    state
+        .backup_encrypt
+        .extend(doc.backup_encrypt.iter().cloned());
     state.backup_resources.extend(
         doc.backup_resources
             .iter()
@@ -5190,8 +5232,25 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
     let secret_writes = secret_writes_of(&frozen, &kmod_files);
     {
         let declared: Vec<String> = state.backups.iter().map(|(p, _)| p.clone()).collect();
-        if let Some(m) = crate::backup::secret_backup_conflict(&declared, &secret_writes) {
-            warnings.push(format!("plan and apply refuse this recipe: {}", m));
+        let conflict = |recipients: &BTreeMap<String, Vec<String>>| {
+            let enc = crate::backup::Encryption {
+                recipients,
+                declared: &state.backup_encrypt,
+                secrets: &secret_writes,
+            };
+            crate::backup::backup_conflict(&declared, &secret_writes, &enc)
+        };
+        if let Some(m) = conflict(&state.backup_recipients) {
+            // The project file, which a recipe does not know, may name them.
+            let mut with = state.backup_recipients.clone();
+            for p in &declared {
+                with.entry(p.clone()).or_insert_with(|| vec![String::new()]);
+            }
+            let unless = match conflict(&with) {
+                None => " unless the project file has backup.recipients",
+                Some(_) => "",
+            };
+            warnings.push(format!("plan and apply refuse this recipe{unless}: {m}"));
         }
     }
     for fr in &frozen {
@@ -5273,6 +5332,8 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
         backups: state.backups.into_iter().map(|(p, _)| p).collect(),
         backup_stores: state.backup_stores,
         backup_timestamps: state.backup_timestamps,
+        backup_recipients: state.backup_recipients,
+        backup_encrypt: state.backup_encrypt,
         backup_resources: state.backup_resources,
         backups_skipped: Vec::new(),
         secret_writes,

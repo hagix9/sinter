@@ -9,5 +9,5 @@ PW=$(openssl rand -hex 16); H=$(printf '%s' "$PW" | openssl passwd -6 -stdin); u
 printf '%s:%s\n' ${P}u1 "$H" | chpasswd -e; unset H; chage -m 1 -M 180 -W 10 -- ${P}u1
 echo "   u1 hash digest equals collected: $([ "$(f2 ${P}u1)" = "$(cat $W/hash-collected-${P}u1.dig)" ] && echo yes || echo no)"
 echo "== 10b plan"
-$S plan $W/rr-mapped/restore.yaml snmige-src "${INV[@]}" > $W/out-plan1.txt 2>&1; echo "   rc=$?"
+$S plan $W/rr-mapped/restore.yaml snmige-src "${INV[@]}" -dd > $W/out-plan1.txt 2>&1; echo "   rc=$?"
 sed 's/^/   | /' $W/out-plan1.txt

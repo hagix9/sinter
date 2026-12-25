@@ -16,6 +16,7 @@ use sinter::engine::{Engine, Mode, RunOptions, RunReport, TargetSpec};
 use sinter::executor::{Completion, FakeTarget, Output};
 use sinter::fakepkg::FakePkg;
 use sinter::model::load_model;
+use sinter::output::Head;
 
 fn run_as(tag: &str, name: &str, extra: &str, mode: Mode, fake: FakeTarget) -> RunReport {
     let dir = trusted_root(tag);
@@ -60,8 +61,8 @@ fn text(r: &RunReport, mode: Mode) -> String {
         color: false,
     };
     match mode {
-        Mode::Plan => sinter::output::render_plan(r, &o, &mut out),
-        Mode::Apply => sinter::output::render_apply(r, &o, &mut out),
+        Mode::Plan => sinter::output::render_plan_detail(r, &o, 1, Head::Plain, &mut out),
+        Mode::Apply => sinter::output::render_apply_detail(r, &o, 1, Head::Plain, &mut out),
     }
     .unwrap();
     String::from_utf8(out).unwrap()

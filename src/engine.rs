@@ -681,7 +681,7 @@ impl Engine {
         // v1.18.0 MIG-BACKUP-SAFETY (audit A-06): refused before the
         // connection and the facts, so nothing is observed either. Checked
         // again first thing in `run_in_budget`.
-        crate::backup::check_secret_backups(&model.backups, &model.secret_writes)?;
+        crate::backup::check_backup_secrets(&model.backups, &model.backup_encryption())?;
         progress.emit(&ProgressEvent::StageStarted {
             stage: Stage::Connect,
             total: None,
@@ -1226,7 +1226,7 @@ impl Engine {
         // change). Every caller of `run` (CLI, approval re-plan, MCP) passes
         // here; the CLI also checks the recipes of a bundle together before
         // contacting a host. Plan and apply alike, so plan shows the refusal.
-        crate::backup::check_secret_backups(&self.model.backups, &self.model.secret_writes)?;
+        crate::backup::check_backup_secrets(&self.model.backups, &self.model.backup_encryption())?;
         // SR1 (design §11.8): the apply of an approval path (a local
         // approval or the operate runner) runs only with the snapshot of its
         // re-plan. Built any other way, it refuses before anything else.
@@ -1314,6 +1314,7 @@ impl Engine {
                     named_store: self.backup_store.as_deref(),
                     timestamp: self.backup_timestamp,
                     host: &backup_host,
+                    encryption: self.model.backup_encryption(),
                 },
                 &id,
                 &mut stage,
@@ -1331,9 +1332,11 @@ impl Engine {
                 named_store: self.backup_store.as_deref(),
                 timestamp: self.backup_timestamp,
                 host: &backup_host,
+                encryption: self.model.backup_encryption(),
             };
-            crate::backup::check_planned_stores(&mut self.fs, &self.model.backups, &settings)
-                .map_err(|e| {
+            let encrypted =
+                crate::backup::check_planned_stores(&mut self.fs, &self.model.backups, &settings)
+                    .map_err(|e| {
                     SinterError::plan(crate::target_deps::explain_backup_refusal(e).message)
                 })?;
             let default = crate::backup::store_root(self.fs.sudo(), &self.fs.home_env());
@@ -1341,6 +1344,7 @@ impl Engine {
                 &self.model.backups,
                 &settings,
                 &default,
+                &encrypted,
             ))
         };
         let backup = crate::backup::with_skipped(backup, &self.model.backups_skipped);

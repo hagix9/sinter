@@ -14,7 +14,7 @@ pub const PROGRAM: &str = "/bin/sh";
 pub const SCRIPT: &str = include_str!("fsdedup.sh");
 
 /// SHA-256 of [`SCRIPT`], pinned by a test: the script is reviewed as a whole.
-pub const SCRIPT_SHA256: &str = "b4055878f87b5f1e66db0ef933f28893ac9eb91875fb50dc5e0395406da37398";
+pub const SCRIPT_SHA256: &str = "d9d7d9c2c71fd781e67da97acf23d68ca158a1adf0db03f927422a7b584de482";
 
 /// The command line of one operation.
 pub fn argv(op: &str, host_dir: &str, rest: &[&str]) -> Vec<String> {

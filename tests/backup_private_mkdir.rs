@@ -78,19 +78,22 @@ fn store_and_run_directories_are_created_private_in_one_call() {
             .into_iter()
             .map(|c| (c.args.clone(), c.sudo))
             .collect();
-        // The store, the backups directory and the run directory (three
-        // creations), each with the mode set by mkdir itself.
-        assert_eq!(created.len(), 3, "sudo={sudo}: {created:?}");
+        // The store, the backups directory, the host's directory and the two
+        // of the working directory, each with the mode set by mkdir itself.
+        assert_eq!(created.len(), 5, "sudo={sudo}: {created:?}");
         for (args, _) in &created {
             assert_eq!(&args[..3], ["-m", "0700", "--"], "sudo={sudo}: {args:?}");
         }
         assert_eq!(created[0].0[3], store);
         assert_eq!(created[1].0[3], backups);
-        assert!(
-            created[2].0[3].starts_with(&format!("{backups}/")),
-            "{:?}",
-            created[2]
-        );
+        let host = format!("{backups}/localhost");
+        assert_eq!(created[2].0[3], host);
+        for (args, _) in &created[3..] {
+            assert!(
+                args[3].starts_with(&format!("{host}/.sinter-stage-")),
+                "{args:?}"
+            );
+        }
         // No plain `mkdir` (and no `-p`) anywhere in the backup stage.
         assert!(
             mkdirs(&r)
@@ -132,9 +135,11 @@ fn an_existing_store_is_neither_recreated_nor_loosened() {
     let r = apply(true, t);
     assert_eq!(r.status, AggregateStatus::Success);
     let m = mkdirs(&r);
-    assert_eq!(m.len(), 1, "only the run directory is created: {m:?}");
+    assert_eq!(m.len(), 3, "only the host's directories are created: {m:?}");
     assert_eq!(&m[0].args[..3], ["-m", "0700", "--"]);
-    assert!(m[0].args[3].starts_with("/var/lib/sinter/backups/"));
+    assert!(m
+        .iter()
+        .all(|c| c.args[3].starts_with("/var/lib/sinter/backups/localhost")));
 }
 
 #[test]
@@ -270,7 +275,7 @@ fn a_root_login_without_sudo_creates_its_store_private_too() {
     let r = apply(false, t);
     assert_eq!(r.status, AggregateStatus::Success);
     let m = mkdirs(&r);
-    assert_eq!(m.len(), 3, "{m:?}");
+    assert_eq!(m.len(), 5, "{m:?}");
     assert!(
         m.iter()
             .all(|c| c.args[..3] == ["-m", "0700", "--"] && !c.sudo),
@@ -278,5 +283,5 @@ fn a_root_login_without_sudo_creates_its_store_private_too() {
     );
     assert_eq!(m[0].args[3], "/root/.sinter");
     assert_eq!(m[1].args[3], "/root/.sinter/backups");
-    assert!(m[2].args[3].starts_with("/root/.sinter/backups/"));
+    assert_eq!(m[2].args[3], "/root/.sinter/backups/localhost");
 }

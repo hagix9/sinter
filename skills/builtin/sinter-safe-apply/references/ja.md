@@ -77,17 +77,22 @@ firewalld 0.2.0 は強制されません（注記のみ）。接続を切り得�
 
 ```sh
 sinter plan site.yaml --host web01 --approval-request ./req   # ./req/<host>.request.json を書き出す
-sinter approve ./req/web01.request.json                       # 端末のみ。リクエストを表示し、
-                                                              # ダイジェストの先頭 16 桁の 16 進を
-                                                              # 求め、承認 id を表示する
+sinter approve ./req/web01.request.json                       # 端末で実行。リクエストを表示し、
+                                                              # y かコードを求め、承認 id を
+                                                              # 表示する
 sinter apply site.yaml --host web01 --approval <ID>           # ホストごとに承認 1 つ
 sinter approvals list                                         # 未使用、使用済み、期限切れ、中断
 ```
 
-- v1.23.0+: `sinter approve` の尋ね方（既定は 16 桁、4 文字のコード、`y`、質問なし）は、本人が
-  `--mode` または自分の `~/.config/sinter/config.toml` で選べます。選ぶのは本人です。AI がこの
-  設定を変えたり、承認を通すために簡単な方式を勧めたりしてはいけません。
-- `sinter approve` は端末がなければ拒否します。端末があることは人間が承認した
+- 承認の方法は、本人が選べます。`strict`（16 桁。古い版の既定）、`short`（4 文字のコード）、`confirm`（`y`。
+  危険な要求ではコード。既定（v1.24.0+））、`auto`（質問なし。（v1.24.0+）では危険な要求でも尋ねず、端末も
+  不要で、`sinter apply` が自分で承認する）があります。`--mode`（v1.23.0+）、プロジェクトファイルの
+  `approval.mode`（v1.24.0+）、自分の `~/.config/sinter/config.toml` の順に調べ、最初の指定を使います。
+  選ぶのは本人です。AI がこれらのファイルの設定を変えたり、承認を通すために簡単な方式を勧めたりしては
+  いけません。
+- 他人が作ったプロジェクトを適用する前に、`sinter.yaml` に `approval.mode: auto` があれば伝えます。
+  `--mode confirm` か `--no-config` で、承認を求めるようになります。
+- `auto` 以外では、`sinter approve` は端末がなければ拒否します。端末があることは人間が承認した
   証明ではなく、誤操作に対する防護です。
 - 承認は一度だけ使え、plan のダイジェストに結び付き、既定で 30 分有効です
   （`--expires <minutes>`、最大 24 時間）。

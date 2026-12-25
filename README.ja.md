@@ -169,6 +169,8 @@ sinter audit --host host.example recipe.yaml
   終了コード 7、観測エラー時は 6 で終了します。v1.23.0 から、レシピの `checks:` で稼働状態（待ち受けポート、
   プロセス、マウント、インターフェース、DNS、TCP、HTTP）を宣言でき、`audit` だけが確認します。`--detail`（`-d`）と
   `--full-detail`（`-dd`）は、同じ結果を、観測した内容とともに表示します。`--format junit` は、CI 向けに JUnit XML で出力します。
+- `plan` と `apply` は、ホスト、リソース、結果、失敗、警告、件数を表示します。v1.24.0 から、`-d` で差分、理由、
+  パスを、`-dd` で残りのすべてを表示します。
 
 `--host`を省略した場合はローカルホストが対象になります。
 SSHおよびpasswordless `sudo -n`は`--host … --sudo`で利用できます。
@@ -233,8 +235,10 @@ sinter apply nginx.yaml --inventory hosts.yaml
 - `--limit web01`（`web01,web02`、`group:web`、`'web-*'` も可）は、選択されたホストの
   うち名指ししたものだけで実行し、残りのホストには接続しません。
 - v1.23.0 から：`plan`、`apply`、`audit` の最後に、ホスト別の集計と変更した対象の一覧を表示します。`sinter approve` は 16 桁の
-  代わりに 4 文字のコードや `y` でも承認できます（本人の設定。危険な要求では必ずコードが必要）。`backup.timestamp: false` は、
-  ホストごとに同じ状態を 1 つだけ残し、最新のコピーを元の名前で保存します。
+  代わりに 4 文字のコードや `y` でも承認できます（本人の設定。危険な要求ではコードが必要。v1.24.0 からは `y` が既定で、プロジェクトファイルでも指定でき、`auto` なら無人で実行可）。
+- v1.24.0 から：バックアップは `<保存先>/<ホスト>/latest/` の下に、同じ状態を 1 つだけ残します（`backup.timestamp: true` で
+  実行ごとのディレクトリ）。`backup.recipients` で秘密のファイルを暗号化して保存し、`sinter backup list` と
+  `sinter backup restore` でコピーを一覧して、ファイルを 1 つ戻せます。
 - v1.10.0 から：カレントディレクトリの `sinter.yaml` または `--config` のプロジェクトファイルで、
   `recipe_paths`、`inventory`、`vars_files`、`backup.directory`、`default_target` を設定できます。レシピがどこにあっても
   `sinter apply moge.yaml web01` で実行できます。`--vars-file` は繰り返し指定でき、レシピの `backup.directory` でターゲット上の保存先を指定できます。
@@ -318,8 +322,8 @@ sinter apply nginx.yaml --inventory hosts.yaml
   `not_run` とし、`plan`/`audit` は選択された全ホストを
   回ります。一部が失敗して終了コード 0 になることはありません。
 - `backup.paths` は、`apply` が何かを変更する前に選択された各ホスト上で
-  コピーされます（`~/.sinter/backups/<run-id>/`、`--sudo` 時は
-  `/var/lib/sinter/backups/<run-id>/`）。バックアップが失敗すると apply は
+  コピーされます（`~/.sinter/backups/<ホスト>/latest/`、`--sudo` 時は
+  `/var/lib/sinter/backups/<ホスト>/latest/`）。バックアップが失敗すると apply は
   止まります。バックアップはロールバックではありません。
 
 詳細: [CLIリファレンス](https://sinter.fulltrust.co.jp/ja/reference/cli/)。

@@ -4,6 +4,34 @@ All notable changes to Sinter are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Encrypted backups: `backup.recipients` (age public keys, in the recipe or the project file). A single file that Sinter knows as a secret, and any path with `encrypt: true`, is then backed up as `<name>.age`. The controller encrypts in memory; no plaintext and no private key is written on or sent to the host. Without recipients such a path is refused as before, never copied in plaintext. Each of `/etc/shadow`, `/etc/gshadow` and the SSH host keys can be declared like this. Directories with secrets, links and files in another account's directory stay refused. Rewriting the same content keeps another copy, because no digest of a secret is stored.
+- `sinter backup list` shows the copies on one host, of every layout. `sinter backup restore PATH` puts one file or symbolic link back, plain or encrypted: it checks the copy, prepares the new file, backs up the present one and then replaces it in one step. It asks as the approval mode says (`--mode`, else the configured mode, else `confirm`), only `auto` works without a terminal, and it restarts no service. Not available over MCP or the Tunnel.
+- `approval.mode` in the project file (`strict`, `short`, `confirm`, `auto`). The first of these that names a mode decides: `--mode`, the project file, your own `~/.config/sinter/config.toml`, else `confirm`. The project file and its directory must belong to you or root and not be writable by others, also with `--config`; a file that fails a check, or has an unknown key or mode, stops the command, also when `--mode` decides. A recipe, bundle, included file, variables file, inventory, target or plugin cannot set it. Sinter up to v1.23.0 refuses a project file with this field.
+- `auto` works unattended (CI, timers): it asks nothing for any request, needs no terminal, and `sinter apply` makes, approves and uses the approval it needs by itself. Digest, binding, expiry, single use, ledger, `--accept-risk` and every refusal are as with `--approval`. `sinter apply --mode MODE` sets the mode for one run. MCP and tunnel approvals never use this setting. **Note:** a cloned project's files belong to you, so the checks do not show who wrote `approval.mode: auto`; read the project file first, or use `--mode confirm` or `--no-config`.
+- The mode and what named it are shown before an operation (`approval: auto (./sinter.yaml)`), are the field `approval` in the JSON of `apply`, and are kept in the approval record and the ledger. `sinter approve --show-mode` shows them without a request. `sinter approve` takes `--config` and `--no-config`.
+- `sinter plan` and `sinter apply` take `--detail` (`-d`) and `--full-detail` (`-dd`), as `audit` does. `--verbose` means `-dd` for them.
+
+- Restoring a sudoers or sshd_config file checks it first (`visudo -cf`, `sshd -t`), alone and in the whole configuration, without touching the real files. A sudoers file that turns out invalid in place, or that takes `sudo` away from the connecting account, is put back at once by the same process. `-d` and `-dd` show the checks.
+
+### Changed
+
+- A `file`, `template` or `file_merge` that writes `/etc/sudoers` or a file in `/etc/sudoers.d` without `validate` is now checked with `/usr/sbin/visudo -cf` before it is published. Install sudo before such a resource; without `visudo` it fails.
+- A backup next to a secret whose file Sinter does not know (a sensitive `hostname`, `locale`, `timezone`, `tuned`, `crypto_policy`, `nm_connection`, `dnf_module` or `selinux_boolean`, a `postgresql_role` with `password_verifier`) is refused only where that resource can write. Before, it was refused for every path, also for `/etc/sudoers`.
+- When a backup fails after some paths were copied, the JSON record names the directory that keeps those copies (`backup.directory`, `backup.directories`) in the default layout too.
+- Storing a copy waits only for that copy to reach the disk, not for everything other programs write to the same file system.
+- `/etc/security/opasswd` (old password hashes) is judged on the host: a plain backup of it or of `/etc/security` is accepted while the file is absent or empty, and refused when it holds something; its content is never read for a plain copy, so a hash written during the copy is not kept either. Its other files can be declared one by one, and the file itself is kept encrypted with `backup.recipients`.
+- **The default layout of backups.** Without `backup.timestamp`, copies now go to `<store>/<host>/latest/<path>`, and each state is kept once: the newest copy under the original name, older ones with a date, nothing added when nothing changed. Up to v1.23.0 every run made `<store>/<run-id>/<path>`. For a directory per run write `timestamp: true` (`<store>/<host>/<run-id>/<path>`, unchanged).
+  - From v1.22 or earlier, or v1.23 without `timestamp`: the old `<store>/<run-id>/` directories stay as they are; new copies go to the new place. Scripts that look for copies by path must be adapted.
+  - From v1.23 with `timestamp: false`: copies were at `<store>/<host>/<path>`, now there is `latest/` in between. The old ones stay; the first run makes one new copy.
+  - Nothing is moved, converted or deleted, and `sinter backup list` and `restore` read all layouts.
+  - A directory backed up by one recipe and a file in it by another are refused in the default layout, since both would have the same place. Give one its own `directory`, or use `timestamp: true`.
+- `sinter approve` without a setting asks for `y` (`confirm`); before, for 16 hex digits (`strict`). A request that can cut the management connection or accepts a risk asks for the 4-character code. To keep the old behaviour pass `--mode strict` or set the mode in a file; scripts that drive a terminal and type the digits need it.
+- `auto` no longer asks for a code for such a request, also when your own `config.toml` sets it.
+- `sinter approve` reads the project file of the current directory: a broken or untrusted one stops it (`--no-config` ignores it).
+- The text output of `plan` and `apply` is shorter. Without an option it shows the host, one line per resource, failures with their full reason, warnings, used risk allowances, what a package install removes, handlers that ran or were left out, and the closing summary; the header names the host. Differences, target facts, reasons of unchanged resources, backup paths, the settings in effect and the target resolution table are shown with `-d`; notes, `known/…` and the `summary:` and `status:` lines with `-dd`, which holds everything v1.23.0 showed. **Scripts that read the text of a plan or apply must pass `-dd` or, better, use `--format json`.** What Sinter observes and does, exit codes, JSON, and the output of `audit` are unchanged.
+
 ## [1.23.0] - 2026-12-25
 
 ### Added

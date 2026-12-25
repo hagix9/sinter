@@ -1046,6 +1046,13 @@ pub(crate) enum Settled {
     Older(String),
 }
 
+/// A regular file about to be kept encrypted: what its copy is bound to.
+pub(crate) struct SourceState {
+    /// Device, inode, change time, size and modification time.
+    pub identity: String,
+    pub size: u64,
+}
+
 impl TargetFs {
     #[allow(clippy::too_many_arguments)]
     pub fn new_for(
@@ -3613,6 +3620,22 @@ impl TargetFs {
     /// One operation of the fixed script [`crate::fsdedup`]; its answer line
     /// without `OK`.
     fn dedup(&mut self, op: &str, dir: &str, rest: &[&str]) -> Result<String> {
+        let out = self.dedup_output(op, dir, rest, None)?;
+        String::from_utf8_lossy(&out)
+            .lines()
+            .next()
+            .and_then(|l| l.strip_prefix("OK"))
+            .map(|l| l.trim().to_string())
+            .ok_or_else(|| SinterError::apply("the backup store gave no answer"))
+    }
+
+    fn dedup_output(
+        &mut self,
+        op: &str,
+        dir: &str,
+        rest: &[&str],
+        stdin: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>> {
         if self.identity.is_some() {
             return Err(SinterError::apply(
                 "internal error: the backup store would be used as a tree's account",
@@ -3620,18 +3643,16 @@ impl TargetFs {
         }
         let mut req = ExecRequest::new(crate::fsdedup::PROGRAM);
         req.args = crate::fsdedup::argv(op, dir, rest);
+        req.stdin = stdin;
         req.env = base_env();
         req.env.insert("HOME".to_string(), self.home_env());
         req.timeout_secs = BACKUP_COPY_TIMEOUT_SECS;
         let out = self.ex.run(&req)?;
-        let text = String::from_utf8_lossy(&out.stdout);
         match out.completion {
-            Completion::Exited(0) => text
-                .lines()
-                .next()
-                .and_then(|l| l.strip_prefix("OK"))
-                .map(|l| l.trim().to_string())
-                .ok_or_else(|| SinterError::apply("the backup store gave no answer")),
+            Completion::Exited(0) if out.stdout_truncated => {
+                Err(SinterError::apply("the backup store's answer is too long"))
+            }
+            Completion::Exited(0) => Ok(out.stdout),
             Completion::Exited(c) => {
                 let stderr = String::from_utf8_lossy(&out.stderr);
                 let reason = stderr.lines().find_map(|l| l.strip_prefix("REJECT: "));
@@ -3651,37 +3672,315 @@ impl TargetFs {
 
     /// Whether `dir` is the backup directory of `host` on this machine and
     /// every path of `rels` can be kept there. Read-only.
-    pub(crate) fn dedup_check(&mut self, dir: &str, host: &str, rels: &[&str]) -> Result<()> {
+    pub(crate) fn dedup_check(&mut self, dir: &str, host: &str, rels: &[String]) -> Result<()> {
         let mut rest = vec![host];
-        rest.extend(rels);
+        rest.extend(rels.iter().map(String::as_str));
         self.dedup("check", dir, &rest).map(|_| ())
     }
 
     /// [`TargetFs::dedup_check`], and the marker of a directory that is new.
+    /// Answers the target's time, in seconds.
     pub(crate) fn dedup_open(
         &mut self,
         _permit: &MutationPermit,
         dir: &str,
         host: &str,
-        rels: &[&str],
-    ) -> Result<()> {
+        rels: &[String],
+    ) -> Result<String> {
         let mut rest = vec![host];
-        rest.extend(rels);
+        rest.extend(rels.iter().map(String::as_str));
         self.identity_memo.clear();
-        self.dedup("open", dir, &rest).map(|_| ())
+        self.dedup("open", dir, &rest)
+    }
+
+    /// Whether the last encrypted copy `rel` is of this very state of the
+    /// regular file `src` (`None`), else that state. Read-only. Without `rel`
+    /// there is no last copy to ask about.
+    pub(crate) fn dedup_seen(
+        &mut self,
+        dir: &str,
+        rel: Option<&str>,
+        src: &str,
+        recipients: &str,
+        clock: &str,
+    ) -> Result<Option<SourceState>> {
+        let answer = self.dedup("seen", dir, &[rel.unwrap_or("-"), src, recipients, clock])?;
+        let mut w = answer.split_whitespace();
+        match (w.next(), w.next()) {
+            (Some("UNCHANGED"), _) => Ok(None),
+            (Some("READ"), Some(id)) => {
+                let size = id.split(':').nth(3).and_then(|s| s.parse().ok());
+                Ok(Some(SourceState {
+                    identity: id.to_string(),
+                    size: size.ok_or_else(|| {
+                        SinterError::apply("the backup store gave an unknown answer")
+                    })?,
+                }))
+            }
+            _ => Err(SinterError::apply(
+                "the backup store gave an unknown answer",
+            )),
+        }
+    }
+
+    /// Store ciphertext as `rel` of the private run directory `run`, with the
+    /// attributes of `src`, which must still have the identity `id`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dedup_put(
+        &mut self,
+        _permit: &MutationPermit,
+        dir: &str,
+        run: &str,
+        rel: &str,
+        src: &str,
+        id: &str,
+        sealed: Vec<u8>,
+    ) -> Result<()> {
+        self.identity_memo.clear();
+        let bytes = sealed.len().to_string();
+        self.dedup_output("put", dir, &[run, rel, src, id, &bytes], Some(sealed))
+            .map(|_| ())
+    }
+
+    /// Copy `/etc/security`, or a file of old password hashes in it, as `rel` of
+    /// the private run directory `run` without reading those files, which must
+    /// be empty.
+    pub(crate) fn dedup_bare(
+        &mut self,
+        _permit: &MutationPermit,
+        dir: &str,
+        run: &str,
+        rel: &str,
+        src: &str,
+    ) -> Result<()> {
+        self.identity_memo.clear();
+        self.dedup("bare", dir, &[run, rel, src]).map(|_| ())
+    }
+
+    /// Whether the program for files of this kind accepts `candidate` as `dest`
+    /// (DESIGN §40.14). Changes nothing. The answer is one line per check:
+    /// what was checked, the command and its result, separated by tabs.
+    pub(crate) fn access_check(
+        &mut self,
+        kind: crate::fsaccess::Checked,
+        candidate: &str,
+        dest: &str,
+    ) -> Result<Vec<String>> {
+        self.access_run("check", &[kind.kind(), candidate, dest])
+            .map(|(_, lines)| lines)
+    }
+
+    /// Put a staged sudoers file in place, check the real configuration and the
+    /// access of the connecting account, and put the previous file back when a
+    /// check fails: one process on the target. `Err` whose `changed` is not set:
+    /// the destination is as it was.
+    pub(crate) fn access_swap(
+        &mut self,
+        _permit: &MutationPermit,
+        staged: &StagedObject,
+        base: &str,
+        present: Option<(u64, u64)>,
+    ) -> Result<Vec<String>> {
+        let present = present.map_or("-".to_string(), |(d, i)| format!("{d}:{i}"));
+        let account = self.ex.sudo_account().unwrap_or_else(|| "-".to_string());
+        let args = [
+            staged.dir.as_str(),
+            base,
+            staged.staged.name.as_str(),
+            staged.staged.payload_id.as_str(),
+            &present,
+            &account,
+        ];
+        self.access_run("swap", &args).map(|(_, lines)| lines)
+    }
+
+    fn access_run(&mut self, op: &str, rest: &[&str]) -> Result<(i32, Vec<String>)> {
+        if self.identity.is_some() {
+            return Err(SinterError::apply(
+                "internal error: a file of root would be checked as a tree's account",
+            ));
+        }
+        self.identity_memo.clear();
+        let mut req = ExecRequest::new(crate::fsaccess::PROGRAM);
+        req.args = crate::fsaccess::argv(op, rest);
+        req.env = base_env();
+        req.env.insert("HOME".to_string(), self.home_env());
+        req.timeout_secs = BACKUP_COPY_TIMEOUT_SECS;
+        let out = self.ex.run(&req)?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let said = |tag: &str| {
+            stderr
+                .lines()
+                .find_map(|l| l.strip_prefix(tag))
+                .map(crate::diff::sanitize_line)
+        };
+        match out.completion {
+            Completion::Exited(0) => Ok((
+                0,
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(str::to_string)
+                    .collect(),
+            )),
+            Completion::Exited(crate::fsaccess::EXIT_REJECT) => Err(SinterError::apply(
+                said("REJECT: ").unwrap_or_else(|| "the check did not run".to_string()),
+            )),
+            Completion::Exited(crate::fsaccess::EXIT_PUT_BACK) => Err(SinterError::apply(format!(
+                "{}; the previous state was put back",
+                said("PUTBACK: ").unwrap_or_else(|| "a check failed".to_string())
+            ))),
+            _ if op == "check" => Err(SinterError::apply("the check did not complete")),
+            Completion::Exited(_) => Err(SinterError::apply(format!(
+                "{}; the previous file could NOT be put back: look at it now, over a connection that is still open",
+                said("STUCK: ").unwrap_or_else(|| "the replacement did not end as it should".to_string())
+            ))
+            .changed()),
+            Completion::Signaled(_) | Completion::Indeterminate { .. } => {
+                Err(SinterError::indeterminate(
+                    "the answer of the replacement was lost: the new file or the previous one is in place; look at it before anything else",
+                )
+                .changed())
+            }
+        }
+    }
+
+    /// How many plaintext copies of a path the store holds, and the first.
+    /// Read-only.
+    pub(crate) fn dedup_plain(&mut self, dir: &str, rel: &str) -> Result<(u64, String)> {
+        let answer = self.dedup("plain", dir, &[rel])?;
+        let (n, first) = answer.split_once(' ').unwrap_or((&answer, ""));
+        match n.parse() {
+            Ok(n) => Ok((n, first.to_string())),
+            Err(_) => Err(SinterError::apply(
+                "the backup store gave an unknown answer",
+            )),
+        }
+    }
+
+    /// Every copy of a path (`-`: of all) as the records of the script's `list`.
+    /// Read-only.
+    pub(crate) fn dedup_list(&mut self, dir: &str, path: &str) -> Result<Vec<String>> {
+        let out = self
+            .dedup_output("list", dir, &[path], None)
+            .map_err(|mut e| {
+                if e.message.contains("answer is too long") {
+                    e.message = "the store holds more copies than one list can show; name a path"
+                        .to_string();
+                }
+                e
+            })?;
+        Ok(out
+            .split(|b| *b == 0)
+            .filter(|r| !r.is_empty())
+            .map(|r| String::from_utf8_lossy(r).to_string())
+            .collect())
+    }
+
+    /// Put every attribute of `src` on the staged file `dest`, not its content.
+    pub(crate) fn copy_attributes(
+        &mut self,
+        _permit: &MutationPermit,
+        src: &str,
+        dest: &str,
+    ) -> Result<()> {
+        self.identity_memo.clear();
+        let args = [
+            "--attributes-only",
+            "--preserve=all",
+            "--no-dereference",
+            "--no-target-directory",
+            "--",
+            src,
+            dest,
+        ];
+        self.run_argv_ok_mutating("/bin/cp", &args.map(str::to_string))
+            .map(|_| ())
+    }
+
+    /// The owner and group of a staged link itself.
+    pub(crate) fn set_link_owner(
+        &mut self,
+        _permit: &MutationPermit,
+        path: &str,
+        uid: u32,
+        gid: u32,
+    ) -> Result<()> {
+        self.identity_memo.clear();
+        let args = ["-h", "--", &format!("{uid}:{gid}"), path].map(str::to_string);
+        self.run_argv_ok_mutating("/bin/chown", &args).map(|_| ())
+    }
+
+    /// The modification time (as `stat` prints it) of a staged object itself.
+    pub(crate) fn set_mtime(
+        &mut self,
+        _permit: &MutationPermit,
+        path: &str,
+        time: &str,
+    ) -> Result<()> {
+        self.identity_memo.clear();
+        let args = ["-h", "-m", "-d", time, "--", path].map(str::to_string);
+        self.run_argv_ok_mutating("/usr/bin/touch", &args)
+            .map(|_| ())
+    }
+
+    /// Read a regular file of `size` bytes into memory that is cleared when it
+    /// is dropped, without following a link: for the controller to encrypt, or
+    /// to open an encrypted copy.
+    /// More than `max` bytes are refused.
+    pub(crate) fn read_private(
+        &mut self,
+        path: &str,
+        size: u64,
+        max: usize,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        let size = usize::try_from(size)
+            .ok()
+            .filter(|s| *s <= max)
+            .ok_or_else(|| {
+                SinterError::apply(format!(
+                    "the file is larger than {max} bytes, the most that passes through the controller"
+                ))
+            })?;
+        let mut sink = crate::executor::SecretSink::new(size, max)?;
+        let args = [
+            format!("if={path}"),
+            "iflag=nofollow,nonblock".to_string(),
+            format!("bs={}", size + 1),
+            "count=1".to_string(),
+            "status=none".to_string(),
+        ];
+        let mut req = self.argv_request("/usr/bin/dd", &args, true);
+        req.timeout_secs = BACKUP_COPY_TIMEOUT_SECS;
+        let run = self.ex.read_private(&req, &mut sink)?;
+        match run.completion {
+            Completion::Exited(0) if !run.overflow && sink.len() == size => {
+                Ok(sink.into_zeroizing())
+            }
+            Completion::Exited(0) => Err(SinterError::apply(
+                "the file changed while it was being read",
+            )),
+            _ => Err(SinterError::apply("the file could not be read")),
+        }
     }
 
     /// Publish the staged copy of `rel` unless it is the same as the last
-    /// backup; `false` when the two could not be compared in full.
+    /// backup; `false` when the two could not be compared in full. `source` is
+    /// the regular file it was copied from and the target's time before that;
+    /// `recipients` marks an encrypted copy.
     pub(crate) fn dedup_settle(
         &mut self,
         _permit: &MutationPermit,
         dir: &str,
         stage: &str,
         rel: &str,
+        source: Option<(&str, &str)>,
+        recipients: Option<&str>,
     ) -> Result<(Settled, bool)> {
         self.identity_memo.clear();
-        let answer = self.dedup("settle", dir, &[stage, rel])?;
+        let mut rest = vec![stage, rel];
+        rest.extend(source.iter().flat_map(|(path, clock)| [*path, *clock]));
+        rest.extend(recipients);
+        let answer = self.dedup("settle", dir, &rest)?;
         let mut w = answer.split_whitespace();
         let (what, suffix, note) = (w.next(), w.next(), w.next());
         // The suffix becomes part of a path in the report: only its own form.

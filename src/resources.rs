@@ -245,6 +245,19 @@ impl ValidateSpec {
         self
     }
 
+    /// The check of a file that has one by its place and none of its own: a
+    /// sudoers file (DESIGN §40.14). visudo may quote lines of the file.
+    pub(crate) fn of_place(path: &str) -> Option<Self> {
+        (crate::fsaccess::Checked::of(path) == Some(crate::fsaccess::Checked::Sudoers)).then(|| {
+            ValidateSpec {
+                program: "/usr/sbin/visudo".to_string(),
+                args: vec!["-cf".to_string()],
+                timeout_secs: 60,
+                show_output: false,
+            }
+        })
+    }
+
     /// Whether the recipe placed the staged path itself (`{{ staged }}`).
     fn places_staged(&self) -> bool {
         self.args
@@ -454,7 +467,7 @@ impl Engine {
         let (validate, validate_sensitive) =
             match ev_validate(&vals, "validate", res.with.get("validate"))? {
                 Some((spec, s)) => (Some(spec), s),
-                None => (None, false),
+                None => (ValidateSpec::of_place(&path), false),
             };
         let content_sensitive = content.sensitive || res.sensitive;
         let effective_content_sensitive = res.sensitive || content_sensitive || validate_sensitive;
@@ -3548,7 +3561,7 @@ impl Engine {
         let (validate, validate_sensitive) =
             match ev_validate(&vals, "validate", res.with.get("validate"))? {
                 Some((spec, s)) => (Some(spec), s),
-                None => (None, false),
+                None => (ValidateSpec::of_place(&path), false),
             };
         let stat = self.observe_stat(res, &path)?;
         let sensitive = res.sensitive || rendered.1 || validate_sensitive;

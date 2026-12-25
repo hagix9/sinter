@@ -15,7 +15,7 @@ Japanese: [references/ja.md](references/ja.md).
 - Never propose shell commands on the host, a `command` resource, disabled
   checks or skipped plans as the fix. Suggest a corrected recipe, a corrected
   invocation, or a step the host owner takes deliberately.
-- `--verbose` adds per-resource detail; `--format json` gives structured
+- `--verbose` (the same as `-dd` for plan and apply since v1.24.0) adds per-resource detail; `--format json` gives structured
   results.
 
 ## Exit codes

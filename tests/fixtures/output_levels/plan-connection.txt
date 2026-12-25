@@ -1,0 +1,21 @@
+== Sinter PLAN ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+WILL CHANGE  sshd [file] known/normal 
+    - Port 2222
+    + Port 22
+    note: WARNING: privileged path: this resource creates, replaces or removes a path below /etc/ssh; review it before apply
+
+summary: 1 changed, 0 possible, 0 failed, 0 indeterminate, 1 total
+status: success
+
+== Sinter PLAN SUMMARY ==
+HOST         OK  WILL CHANGE  POSSIBLE  FAILED  RESULT
+localhost     0            1         0       0  PLANNED
+
+RESOURCES THAT WILL CHANGE (1)
+localhost
+  file: /etc/ssh/sshd_config
+
+RESULT: PLANNED (nothing was changed)
+Hosts: 1 / OK: 0 / Will change: 1 / Possible: 0 / Failed: 0

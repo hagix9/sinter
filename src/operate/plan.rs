@@ -137,7 +137,16 @@ pub fn model_digest(model: &Model) -> String {
             })
         })
         .collect();
-    let backups: Vec<J> = model.backups.iter().map(|b| json!(b)).collect();
+    // Which copies are encrypted, and to whom, is part of what is approved; a
+    // path without either keeps the form it always had.
+    let backups: Vec<J> = model
+        .backups
+        .iter()
+        .map(|b| match model.backup_recipients.get(b) {
+            None if !model.backup_encrypt.contains(b) => json!(b),
+            to => json!({"path": b, "recipients": to, "encrypt": model.backup_encrypt.contains(b)}),
+        })
+        .collect();
     super::digest(&json!({"resources": resources, "handlers": handlers, "backups": backups}))
 }
 

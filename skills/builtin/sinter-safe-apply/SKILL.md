@@ -90,19 +90,26 @@ The flow, all on the controller, by a person:
 
 ```sh
 sinter plan site.yaml --host web01 --approval-request ./req   # writes ./req/<host>.request.json
-sinter approve ./req/web01.request.json                       # terminal only; shows the request,
-                                                              # asks for the first 16 hex digits
-                                                              # of its digest; prints an approval id
+sinter approve ./req/web01.request.json                       # on a terminal; shows the request,
+                                                              # asks for y or a code; prints an
+                                                              # approval id
 sinter apply site.yaml --host web01 --approval <ID>           # one approval per host
 sinter approvals list                                         # unused, used, expired, interrupted
 ```
 
-- v1.23.0+: the person can choose how `sinter approve` asks (16 digits by
-  default, a 4-character code, `y`, or no question) with `--mode` or in their
+- The person can choose how an approval is given: `strict` (16 digits),
+  `short` (a 4-character code), `confirm` (`y`, or the code for a dangerous
+  request; the default (v1.24.0+), `strict` in older versions) or `auto` (no
+  question; (v1.24.0+) also for dangerous requests, without a terminal, and
+  `sinter apply` then approves by itself). The first that names one decides:
+  `--mode` (v1.23.0+), `approval.mode` of the project file (v1.24.0+), their
   own `~/.config/sinter/config.toml`. That choice is theirs: do not set it,
-  edit that file or suggest an easier mode to get past an approval.
-- `sinter approve` refuses without a terminal. A terminal is not proof that
-  a person approved; it is a guard against mistakes.
+  edit those files for it or suggest an easier mode to get past an approval.
+- Before someone applies a project from somebody else, point out an
+  `approval.mode: auto` in its `sinter.yaml`: `--mode confirm` or
+  `--no-config` brings the question back.
+- In every mode but `auto`, `sinter approve` refuses without a terminal. A
+  terminal is not proof that a person approved; it is a guard against mistakes.
 - An approval is single-use, bound to the plan digest, valid 30 minutes by
   default (`--expires <minutes>`, at most 24 hours).
 - `apply --approval` checks and spends the approvals before contacting any

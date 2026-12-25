@@ -17,6 +17,7 @@ use common::*;
 use sinter::engine::{AggregateStatus, Engine, Mode, RunOptions, RunReport, TargetSpec};
 use sinter::executor::{CommandRecord, Completion, FakeTarget, Output};
 use sinter::model::load_model;
+use sinter::output::Head;
 use sinter::package_effects::{
     Comparison, EffectKind, EffectSource, Knowledge, PackageSideEffects, REASON_DNF_AT_APPLY,
     REASON_MUTATION_UNFINISHED,
@@ -79,6 +80,22 @@ fn names(k: &Knowledge, kind: EffectKind) -> Vec<String> {
 }
 
 fn text(r: &RunReport, mode: Mode) -> String {
+    let mut out = Vec::new();
+    let o = sinter::output::RenderOptions {
+        verbose: false,
+        format: sinter::output::OutputFormat::Text,
+        color: false,
+    };
+    match mode {
+        Mode::Plan => sinter::output::render_plan_detail(r, &o, 1, Head::Plain, &mut out),
+        Mode::Apply => sinter::output::render_apply_detail(r, &o, 1, Head::Plain, &mut out),
+    }
+    .unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+/// The text without an option.
+fn normal(r: &RunReport, mode: Mode) -> String {
     let mut out = Vec::new();
     let o = sinter::output::RenderOptions {
         verbose: false,
@@ -182,6 +199,8 @@ fn apt_install_without_dependencies_reports_nothing_else_and_matches() {
             "    package side effects: the actual changes match the prediction made right before the change",
         ]
     );
+    // Nothing in it for the normal output.
+    assert!(side_effect_lines(&normal(&r, Mode::Apply)).is_empty());
 }
 
 #[test]
@@ -269,6 +288,14 @@ fn apt_plan_and_apply_show_the_conflict_removal() {
             "      not compared: remove systemd-timesyncd [amd64]: architecture",
         ],
         "{t}"
+    );
+    // The normal output keeps what was really removed.
+    assert_eq!(
+        side_effect_lines(&normal(&apply, Mode::Apply)),
+        vec![
+            "    package side effects (actual, installed-package list before and after): remove 1, install 0 other, change version 0",
+            "      remove systemd-timesyncd 255.4-1ubuntu8 [amd64]",
+        ]
     );
     let j = sinter::output::run_report_json(&apply, "apply");
     let aj = &j["resources"][0]["package_side_effects"];
@@ -443,7 +470,7 @@ fn an_unrecognized_simulation_is_not_determined_and_never_empty() {
     let r = run(&pkg(&dir, "r.yaml", "nano", ""), Mode::Plan, t);
     assert_success(&r);
     assert!(matches!(fx(&r).preview, Knowledge::NotDetermined { .. }));
-    let t = text(&r, Mode::Plan);
+    let t = normal(&r, Mode::Plan);
     assert!(
         t.contains(
             "    package side effects (plan preview): not determined: the apt simulation did not succeed\n"

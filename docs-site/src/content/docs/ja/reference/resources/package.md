@@ -337,7 +337,7 @@ sinter apply site.yaml --install-weak-deps=false
   （テキストの行には `overrides the recipe's true` と表示されます）。
 - APT ターゲット（APT には `install_recommends` があり、コマンドラインでは設定しません）と、
   プラグイン型のパッケージには**適用されません**。エラーにはならず、`plan` と `apply` は
-  ホストごとに 1 行で適用先を表示します:
+  ホストごとに 1 行で適用先を表示します（v1.24.0 からは `-d` のとき。適用されないものは常に）:
 
   ```text
   --install-weak-deps=false: applies to web-pkg; no effect (nothing to install): tools
@@ -364,6 +364,10 @@ sinter apply site.yaml --install-weak-deps=false
 例えば Ubuntu 24.04 で `chrony` をインストールすると、競合する `systemd-timesyncd`
 が削除されます。Sinter はこのようなインストールを拒否せず、管理者に代わって判断も
 しません。管理者が判断できるよう、確定できることを表示します。
+
+v1.24.0 から、通常のテキスト出力では、削除されるパッケージ、変わるバージョン、予測との
+違い、`apply` のあとで `not determined` になった影響だけを表示し、`-d` で次のすべてを
+表示します。
 
 リソースの下（および JSON レポートと MCP `sinter_plan` の `package_side_effects`）に
 表示する内容:

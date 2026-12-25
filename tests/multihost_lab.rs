@@ -171,6 +171,19 @@ fn json(o: &std::process::Output) -> serde_json::Value {
 }
 
 fn recipe(lab: &Lab, name: &str, targets: &str, file: &Path, backup: &[&Path]) -> String {
+    recipe_with(lab, name, targets, file, backup, "")
+}
+
+/// `options`: lines of the `backup` block. Every lab keeps its backups in a
+/// store of its own, so tests that run at the same time never share one.
+fn recipe_with(
+    lab: &Lab,
+    name: &str,
+    targets: &str,
+    file: &Path,
+    backup: &[&Path],
+    options: &str,
+) -> String {
     let list: String = backup
         .iter()
         .map(|p| format!("    - {}\n", p.display()))
@@ -178,7 +191,11 @@ fn recipe(lab: &Lab, name: &str, targets: &str, file: &Path, backup: &[&Path]) -
     let backup = if backup.is_empty() {
         String::new()
     } else {
-        format!("backup:\n  paths:\n{list}")
+        let store = lab.p("store");
+        format!(
+            "backup:\n  directory: {}\n{options}  paths:\n{list}",
+            store.display()
+        )
     };
     let p = lab.p(name);
     std::fs::write(
@@ -216,8 +233,10 @@ fn only_selected_hosts_are_contacted_and_backed_up() {
         "db01 is not a target and must be untouched"
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+    // The default layout: the newest copy under the host's name.
     let dir = ex[0]["result"]["backup"]["directory"].as_str().unwrap();
-    let copy = format!("{}{}", dir, file.display());
+    assert_eq!(dir, format!("{}/web01", lab.p("store").display()));
+    let copy = format!("{dir}/latest{}", file.display());
     assert_eq!(
         std::fs::read_to_string(copy).unwrap(),
         "old SECRET_CANARY_MH"
@@ -228,7 +247,6 @@ fn only_selected_hosts_are_contacted_and_backed_up() {
         String::from_utf8_lossy(&o.stderr)
     );
     assert!(!all.contains("SECRET_CANARY_MH"), "backup content leaked");
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -269,47 +287,41 @@ fn backup_failure_on_one_host_stops_every_later_change() {
 }
 
 #[test]
-fn same_machine_under_two_names_collides_instead_of_mixing_backups() {
-    // Both inventory hosts are this machine, so both executions would write
-    // the same run directory. The second must fail rather than merge.
-    let Some(lab) = Lab::start() else { return };
-    let file = lab.p("conf");
-    std::fs::write(&file, "old").unwrap();
-    let r = recipe(
-        &lab,
-        "r.yaml",
-        "targets:\n  groups: [all-linux]\n",
-        &file,
-        &[&file],
-    );
-    let o = lab.run(&["apply", &r]);
-    let v = json(&o);
-    assert_eq!(o.status.code(), Some(5), "{v}");
-    let ex = v["executions"].as_array().unwrap();
-    assert_eq!(ex[0]["status"], "success");
-    assert_eq!(ex[1]["status"], "error");
-    assert!(
-        ex[1]["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("collision"),
-        "{v}"
-    );
-    // Execution-level backup records stay with their own execution: db01
-    // completed into its directory, web01 failed without claiming it.
-    let (a, b) = (&ex[0]["backup"], &ex[1]["backup"]);
-    assert_eq!(a["status"], "completed", "{v}");
-    assert_eq!(a["directory"], ex[0]["result"]["backup"]["directory"]);
-    assert_eq!(a["entries"][0]["status"], "backed_up");
-    assert_eq!(b["status"], "failed", "{v}");
-    assert!(
-        b["directory"].is_null(),
-        "a collided directory is not ours: {v}"
-    );
-    assert_eq!(b["entries"][0]["status"], "not_run");
-    assert_eq!(a["run_id"], b["run_id"]);
-    if let Some(d) = ex[0]["result"]["backup"]["directory"].as_str() {
-        let _ = std::fs::remove_dir_all(d);
+fn same_machine_under_two_names_keeps_the_backups_apart() {
+    // Both inventory hosts are this machine and use one store. Each execution
+    // keeps its copies below the host's own name, in both layouts, so neither
+    // overwrites or merges with the other.
+    for options in ["", "  timestamp: true\n"] {
+        let Some(lab) = Lab::start() else { return };
+        let file = lab.p("conf");
+        std::fs::write(&file, "old").unwrap();
+        let r = recipe_with(
+            &lab,
+            "r.yaml",
+            "targets:\n  groups: [all-linux]\n",
+            &file,
+            &[&file],
+            options,
+        );
+        let o = lab.run(&["apply", &r]);
+        let v = json(&o);
+        assert_eq!(o.status.code(), Some(0), "{v}");
+        let ex = v["executions"].as_array().unwrap();
+        assert_eq!(ex.len(), 2);
+        // db01 ran first and saved the state before the change, web01 the state after it.
+        for (e, host, content) in [(&ex[0], "db01", "old"), (&ex[1], "web01", "new")] {
+            assert_eq!(e["target"]["name"], host, "{v}");
+            assert_eq!(e["status"], "success", "{v}");
+            let b = &e["backup"];
+            assert_eq!(b["status"], "completed", "{v}");
+            assert_eq!(b["directory"], e["result"]["backup"]["directory"]);
+            assert_eq!(b["entries"][0]["status"], "backed_up", "{v}");
+            let to = b["entries"][0]["destination"].as_str().unwrap();
+            let own = format!("{}/{host}/", lab.p("store").display());
+            assert!(to.starts_with(&own), "{to} is not below {own}");
+            assert_eq!(std::fs::read_to_string(to).unwrap(), content);
+        }
+        assert_eq!(ex[0]["backup"]["run_id"], ex[1]["backup"]["run_id"]);
     }
 }
 
@@ -337,7 +349,12 @@ fn backup_failure_record_lists_each_path_outcome() {
     let v = json(&o);
     let b = &v["executions"][0]["backup"];
     assert_eq!(b["status"], "failed", "{v}");
-    let dir = b["directory"].as_str().expect("run directory was created");
+    // The copy made before the failure stays, and the record says where.
+    let dir = b["directory"].as_str().expect("the host's directory");
+    assert_eq!(b["directories"], serde_json::json!([dir]), "{v}");
+    let copy = format!("{dir}/latest{}", file.display());
+    assert_eq!(b["entries"][0]["destination"], copy, "{v}");
+    assert!(std::path::Path::new(&copy).exists(), "{copy}");
     let st: Vec<_> = b["entries"]
         .as_array()
         .unwrap()
@@ -359,29 +376,39 @@ fn backup_failure_record_lists_each_path_outcome() {
     );
     assert!(!out.contains("SECRET_CANARY_FAIL"), "backup content leaked");
     assert!(!o.stdout.contains(&0x1b), "no ANSI in JSON");
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
 fn bundle_backups_are_recorded_per_recipe() {
+    bundle_backups("");
+}
+
+#[test]
+fn bundle_backups_with_a_timestamp_have_a_directory_per_recipe() {
+    bundle_backups("  timestamp: true\n");
+}
+
+fn bundle_backups(options: &str) {
     let Some(lab) = Lab::start() else { return };
     let f1 = lab.p("one");
     let f2 = lab.p("two");
     std::fs::write(&f1, "one SECRET_CANARY_B1").unwrap();
     std::fs::write(&f2, "two SECRET_CANARY_B2").unwrap();
-    recipe(
+    recipe_with(
         &lab,
         "first.yaml",
         "targets:\n  hosts: [web01]\n",
         &f1,
         &[&f1],
+        options,
     );
-    recipe(
+    recipe_with(
         &lab,
         "second.yaml",
         "targets:\n  hosts: [web01]\n",
         &f2,
         &[&f2],
+        options,
     );
     let b = lab.p("stack.yaml");
     std::fs::write(&b, "version: 1\nrecipes: [first.yaml, second.yaml]\n").unwrap();
@@ -397,20 +424,27 @@ fn bundle_backups_are_recorded_per_recipe() {
     assert_eq!(b2["status"], "completed");
     let d1 = b1["directory"].as_str().unwrap();
     let d2 = b2["directory"].as_str().unwrap();
-    assert!(
-        d1.ends_with("-01-first") && d2.ends_with("-02-second"),
-        "{d1} {d2}"
-    );
     assert_eq!(b1["entries"][0]["path"], f1.to_str().unwrap());
     assert_eq!(b2["entries"][0]["path"], f2.to_str().unwrap());
-    // Each recipe's directory holds only its own path.
-    assert!(std::path::Path::new(&format!("{d1}{}", f1.display())).exists());
-    assert!(!std::path::Path::new(&format!("{d1}{}", f2.display())).exists());
-    assert!(std::path::Path::new(&format!("{d2}{}", f2.display())).exists());
+    assert_eq!(b1["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(b2["entries"].as_array().unwrap().len(), 1);
+    let has = |d: &str, f: &Path| Path::new(&format!("{d}{}", f.display())).exists();
+    if options.is_empty() {
+        // One directory of the host: the newest copy of each path.
+        assert_eq!(d1, d2);
+        let latest = format!("{d1}/latest");
+        assert!(has(&latest, &f1) && has(&latest, &f2), "{latest}");
+    } else {
+        assert!(
+            d1.ends_with("-01-first") && d2.ends_with("-02-second"),
+            "{d1} {d2}"
+        );
+        // Each recipe's directory holds only its own path.
+        assert!(has(d1, &f1) && !has(d1, &f2));
+        assert!(has(d2, &f2));
+    }
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(!out.contains("SECRET_CANARY_B"), "backup content leaked");
-    let _ = std::fs::remove_dir_all(d1);
-    let _ = std::fs::remove_dir_all(d2);
 }
 
 #[test]

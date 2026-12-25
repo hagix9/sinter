@@ -359,6 +359,23 @@ paths = [
 owner = "known"
 note = "v1.23.0 development sources and tests: version mentions are stable facts, reviewed at step 3"
 
+# ---- known: v1.24.0 development files naming a release as data ----
+# Registered before the version bump: comments and tests that name the release a layout or a field came with.
+[[point]]
+id = "H-v1240"
+paths = [
+  "src/backup_restore.rs", "src/output_levels_tests.rs", "tests/backup_dedup.rs", "tests/backup_host_dirs.rs",
+  "tests/backup_restore.rs"
+]
+owner = "known"
+note = "v1.24.0 development sources and tests: version mentions are stable facts, reviewed at step 3"
+
+[[point]]
+id = "H-v1240-nginx"
+paths = ["docs/wp-pkg-progress-phase4-linux-validation-matrix.md"]
+owner = "known"
+note = "an example of apt's output that names nginx 1.24.0, not a Sinter release"
+
 [docs]
 # RELEASE.md step 12b: the only paths D may change
 allow_list = ["docs-site/**", "README.md", "README.ja.md", ".devcontainer/install-sinter.sh", ".github/workflows/start.yml",

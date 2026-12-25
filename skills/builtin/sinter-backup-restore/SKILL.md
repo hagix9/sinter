@@ -1,6 +1,6 @@
 ---
 name: sinter-backup-restore
-description: "What Sinter backups are and are not, and how recovery works. Covers the recipe backup declaration (paths, directory, resources), where apply stores copies on each target, what is copied and refused, backups in plan, audit and partial runs, and the rule that Sinter never restores, rotates or deletes backups — recovery is a new recipe, plan and apply by a human. Use when a recipe declares backup, when someone asks to roll back or restore after an apply, or when a backup failure stopped an apply."
+description: "What Sinter backups are and are not, and how recovery works. Covers the recipe backup declaration (paths, directory, resources, timestamp, recipients), where apply stores copies on each target, what is copied, encrypted and refused, backups in plan, audit and partial runs, listing copies and putting one file back with the CLI, and the rule that Sinter never restores on its own, rotates or deletes backups. Use when a recipe declares backup, when someone asks to roll back or restore after an apply, or when a backup failure stopped an apply."
 license: Apache-2.0 OR MIT
 ---
 
@@ -14,7 +14,8 @@ Japanese: [references/ja.md](references/ja.md).
 - **Sinter never restores automatically**, and never rotates or deletes
   backups. A backup is not a rollback (DESIGN §36 forbids automatic rollback
   or restore). A failed apply leaves earlier changes in place.
-- Recovery is a human decision: write or adjust a recipe that describes the
+- Recovery is a human decision: put one file back with `sinter backup restore`
+  (v1.24.0+, local CLI only), or write or adjust a recipe that describes the
   state you want back, then validate, plan and apply it with the CLI, and
   audit afterwards.
 - MCP tools never take, list or restore backups.
@@ -43,18 +44,23 @@ backup:
 - Store precedence: the path's `directory`, the file's `backup.directory`,
   the project file's `backup.directory`, the default store.
 - `timestamp` (v1.23.0+, also in the project file): `true` stores below
-  `<store>/<host>/<run-id>/`; `false` stores each state once below
-  `<store>/<host>/`: the original name is always the newest copy, an older one
-  is `<name>.<YYYYMMDD-HHMMSSZ>`, and nothing is added when nothing changed.
-  Without it: `<store>/<run-id>/` as before. Existing copies are never moved.
+  `<store>/<host>/<run-id>/`; `false`, the default since v1.24.0, stores each
+  state once below `<store>/<host>/latest/`: the original name is always the
+  newest copy, an older one is `<name>.<YYYYMMDD-HHMMSSZ>`, and nothing is
+  added when nothing changed. Older versions stored below `<store>/<run-id>/`
+  by default, and `false` had no `latest`. Existing copies are never moved.
+- `recipients: [age1...]` (v1.24.0+, also in the project file; public keys
+  only): a single secret file is kept encrypted as `<name>.age`. `encrypt: true`
+  on a path entry asks for it for any other file.
 
 ## What apply does
 
 - Copies every declared path before the first resource runs, into
-  `/var/lib/sinter/backups/<run-id>/<original path>` with `--sudo`, or
-  `~/.sinter/backups/<run-id>/<original path>` of the target user otherwise
+  `/var/lib/sinter/backups/<host>/latest/<original path>` with `--sudo`, or
+  `~/.sinter/backups/<host>/latest/<original path>` of the target user otherwise
   (or the declared store). Each host keeps its own copy.
-- `<run-id>` is `<UTC timestamp>-<random>`, shared by all hosts of one
+- With `timestamp: true` there is a directory per run instead of `latest`:
+  `<run-id>` is `<UTC timestamp>-<random>`, shared by all hosts of one
   invocation, suffixed per recipe in a bundle.
 - Files, directories (recursively) and symlinks (as links) keep mode, ACLs,
   ownership and timestamps; other extended attributes and SELinux labels are
@@ -69,23 +75,24 @@ backup:
   and names the kept partial run directory.
 - Backup content never appears in output.
 - v1.18.0+: plan and apply refuse, before contacting any host, a backup
-  path that overlaps a known secret (exit 2, `backup_covers_secret`, no
-  override): a file a resource of the run writes as a secret, or the host's
+  path that overlaps a known secret (exit 2, `backup_covers_secret`), unless
+  it is exactly one secret file and `recipients` is given (v1.24.0+): a file a resource of the run writes as a secret, or the host's
   own secrets (`/`, `/etc`, `/etc/ssh`, shadow files, `.ssh`, `private`,
-  key-like names). `audit` is not refused.
+  key-like names). `audit` is not refused. An important file that is not
+  secret (sudoers, `sshd_config`, `passwd`, PAM) needs no encryption.
 - This is not a secret detector: it does not classify directory contents and
   can miss secrets written by earlier runs, commands, plugins or packages,
   hard links, bind mounts, or secrets under other names (`.pgpass`, for
-  example). The store is plaintext and Sinter offers no encrypted backup.
+  example). Every copy that is not marked `(encrypted)` is plaintext.
   Before declaring a path, make sure it holds no secret; never widen a path
-  to get past a refusal; keep secrets in an encrypted backup of your own.
+  to get past a refusal; name the secret file itself with `recipients`.
 - **A file copy is not a database backup.** Use the database's own tools for
   a live database.
 
 ## Plan, audit and partial runs
 
 - `validate` checks the declaration only.
-- `plan` lists each path with its store (`BACKUP <path> [planned]`) and copies
+- `plan` lists each path with its store (`BACKUP <path> [planned]`, since v1.24.0 with `-d`) and copies
   nothing. Read the stores before running someone else's recipe.
 - `audit` ignores backups.
 - Partial runs (v1.16.0+): a declared backup that nothing that runs can need
@@ -100,16 +107,21 @@ backup:
 1. Observe first: run `sinter audit` (or `sinter_audit_host`) or `sinter plan`
    against the affected target to see the current state. After an
    indeterminate apply (exit 6) this is mandatory before anything else.
-2. Find the copy: the apply output and JSON name the run directory on the
-   target. Only someone with access to that host can read it; do not ask for
+2. Find the copy: `sinter backup list HOST [--path PATH]` (v1.24.0+), or the
+   destination in the apply output. Only someone with access to that host can read it; do not ask for
    its content in the conversation, especially for sensitive files.
-3. Express the wanted state as a recipe: for example a `file` resource whose
+3. For one file or link the person can run `sinter backup restore PATH HOST`
+   (`--from` for another copy, `--age-identity` for an encrypted one). It asks
+   as the approval mode says, backs up the present file first and restarts no
+   service. A sudoers or sshd_config file is checked first (`visudo`, `sshd -t`).
+   Correct the recipe too, or the next apply writes its content again.
+4. Otherwise express the wanted state as a recipe: for example a `file` resource whose
    `source` is a controller-side copy the person retrieved, a `package` with
    the wanted `state`, a `service` state. Use typed resources; do not suggest
    copying files back with shell commands on the host.
-4. Validate, plan, review the plan, and let the person apply with the CLI
+5. Validate, plan, review the plan, and let the person apply with the CLI
    (with the approval flow if connection-risk resources are involved).
-5. Audit the result.
+6. Audit the result.
 
 Cleaning up old backups is the host owner's task; Sinter does not delete
 them.

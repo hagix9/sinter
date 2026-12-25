@@ -64,7 +64,7 @@ groups:
   （`'web-*'`）。外されたホストには `ssh -G` も接続も変更も行われません。
 - 未知の名前、曖昧な名前、空の選択、`--host` や `--limit` と組み合わせた
   セレクタは、接続前に終了コード 2 になります。
-- plan・apply・audit は最初に `== target resolution ==` を表示します。必ず読んでください。
+- plan・apply・audit は最初に `== target resolution ==` を表示します（plan と apply は、v1.24.0 から `-d` のとき）。必ず読んでください。
 
 ## 変数ファイル
 
@@ -108,8 +108,8 @@ groups:
 
 カレントディレクトリの `sinter.yaml`（または `.yml`、`.toml`）か `--config`:
 `recipe_paths`、`inventory`、`vars_files`、`backup.directory`、
-`default_target`、`allow_implicit_apply`、`strict_vars`、（v1.18.0+）`environments`、そして（v1.12.0+）
-`recipe_vars`。
+`default_target`、`allow_implicit_apply`、`strict_vars`、（v1.18.0+）`environments`、（v1.12.0+）
+`recipe_vars`、そして（v1.24.0+）`approval.mode`（承認の方法。本人が選ぶもので、AI は設定しません）。
 
 - 親ディレクトリは探索されません。`--no-config` で無視できます。
 - 参照されるファイルは自分か root の所有で、グループやその他が書き込めない必要

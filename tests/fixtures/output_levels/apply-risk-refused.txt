@@ -1,0 +1,20 @@
+== Sinter APPLY ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+FAILED  shared [file] known/normal parent path /opt/app grants group or other write access; refusing unsafe path (0777); it has no sticky bit, so another user could replace entries below it: remove that write access (for example mode 0755), set the sticky bit on a directory owned by root, or use another location. Publishing a whole file directly in such a directory is a rule (writable-parent) an administrator may accept: This resource declares accept_risk: [writable-parent], but this run does not enable it: run with --accept-risk writable-parent if you mean it.
+
+note: accept_risk writable-parent is declared but not enabled for this run (resources: shared): the rule refuses as without an allowance; run with --accept-risk writable-parent to enable it
+
+summary: 0 changed, 0 possible, 1 failed, 0 indeterminate, 1 total
+status: apply_failed
+
+== Sinter APPLY SUMMARY ==
+HOST         OK  CHANGED  FAILED  RESULT
+localhost     0        0       1  FAILED
+
+FAILED RESOURCES (1)
+localhost
+  file: /opt/app/f
+
+RESULT: FAILED
+Hosts: 1 / OK: 0 / Changed: 0 / Failed: 1

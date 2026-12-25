@@ -1,0 +1,24 @@
+== Sinter APPLY ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+CHANGED  a [file] known/normal 
+FAILED  gone [file] known/normal cannot inspect the parent paths of /etc/app/none/b: stat exited with status 1 (a parent directory may be missing or inaccessible)
+blocked  after [file] known/blocked_by_fail_fast cannot inspect the parent paths of /etc/app/none/b: stat exited with status 1 (a parent directory may be missing or inaccessible)
+
+summary: 1 changed, 0 possible, 1 failed, 0 indeterminate, 3 total
+status: apply_failed
+
+== Sinter APPLY SUMMARY ==
+HOST         OK  CHANGED  FAILED  NOT RUN  RESULT
+localhost     0        1       1        1  FAILED
+
+CHANGED RESOURCES (1)
+localhost
+  file: /etc/app/a
+
+FAILED RESOURCES (1)
+localhost
+  file: /etc/app/none/b
+
+RESULT: FAILED
+Hosts: 1 / OK: 0 / Changed: 1 / Failed: 1 / Not run: 1

@@ -248,9 +248,10 @@ early, and the script checks on every run, also when no handler runs.
      such as another file or a package, stays until you remove it.
    - *From a backup.* If the recipe declares [`backup`](/en/reference/cli/#backups-before-apply),
      the files as they were before the run are on the host, by default under
-     `/var/lib/sinter/backups/<run-id>/` with `--sudo`. Copy them back and restart the
-     service yourself. Use the backup of the run that made the change; a later run
-     saves the changed file. Correct the recipe too, or the next apply writes the same
+     `/var/lib/sinter/backups/<host>/latest/` with `--sudo`. Put a file back with
+     [`sinter backup restore`](/en/reference/cli/#list-and-restore-backups) and restart the
+     service yourself. If an apply ran after the one that made the change, the newest copy is
+     the changed file: choose an older one with `--from`. Correct the recipe too, or the next apply writes the same
      content again.
 4. **Do the pending handlers by hand**, for example `sudo systemctl restart
    myapp.service`. The next apply does not run them. See

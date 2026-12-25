@@ -192,7 +192,7 @@ if [ -z "$KBBAD" ]; then
   XDG_STATE_HOME="$E8ST" kbs w1 plan wn --install-weak-deps=false --approval-request "$KB/wreq"
   E8Q=$(ls "$KB/wreq/"*.request.json 2> /dev/null); E8A=""
   if [ "$(printf '%s\n' "$E8Q" | grep -c .)" = 1 ]; then
-    XDG_STATE_HOME="$E8ST" timeout -k 5 180 python3 -I "$KB/pty.py" "$EXE" approve "$E8Q" > "$KB/w2.out" 2>&1
+    XDG_STATE_HOME="$E8ST" timeout -k 5 180 python3 -I "$KB/pty.py" "$EXE" approve --mode strict "$E8Q" > "$KB/w2.out" 2>&1
     E8A=$(tr -d '\r' < "$KB/w2.out" | sed -n 's/^approved: \([0-9a-f]\{32\}\)$/\1/p'); fi
   kbe approved "$(kbrc w1):$([ -n "$E8A" ] && echo yes || echo no)" 0:yes
   XDG_STATE_HOME="$E8ST" kbs w3 apply wn --approval "${E8A:-none}" --install-weak-deps=true

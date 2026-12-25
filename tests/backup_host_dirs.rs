@@ -116,7 +116,7 @@ fn the_first_run_keeps_the_original_name_under_the_host() {
     let r = apply("web01", "r1", LATEST, base()).unwrap();
     let b = report(&r);
     assert_eq!(b.entries[0].status, BackupStatus::BackedUp);
-    let at = format!("{HOME}/etc/app/a");
+    let at = format!("{HOME}/latest/etc/app/a");
     assert_eq!(b.entries[0].destination.as_deref(), Some(&*at));
     assert_eq!(b.entries[0].store.as_deref(), Some(HOME));
     assert_eq!(b.directories, [HOME]);
@@ -153,9 +153,9 @@ fn the_same_state_is_kept_once_and_a_change_dates_the_older_one() {
         assert_eq!(e.status, BackupStatus::Updated);
         let previous = e.previous.clone().unwrap();
         fs = r.fake_fs.unwrap();
-        assert!(previous.starts_with(&format!("{HOME}/etc/app/a.2")));
+        assert!(previous.starts_with(&format!("{HOME}/latest/etc/app/a.2")));
         assert!(fs.nodes.contains_key(&previous));
-        let now = &fs.nodes[&format!("{HOME}/etc/app/a")];
+        let now = &fs.nodes[&format!("{HOME}/latest/etc/app/a")];
         assert_eq!((now.mode & 0o777, now.uid), (mode, uid));
     }
     assert_eq!(backups_of(&fs).len(), first.len() + 3);
@@ -174,7 +174,7 @@ fn a_source_that_is_gone_leaves_its_last_backup() {
         .fake_fs
         .unwrap()
         .nodes
-        .contains_key(&format!("{HOME}/etc/app/a")));
+        .contains_key(&format!("{HOME}/latest/etc/app/a")));
 }
 
 #[test]
@@ -197,27 +197,58 @@ fn timestamp_true_keeps_a_directory_per_run_under_the_host() {
 }
 
 #[test]
-fn without_timestamp_the_layout_is_the_one_before() {
+fn the_default_is_one_copy_per_state() {
     let plain = "  directory: /var/backups/s\n  paths: [/etc/app/a]\n";
     let r = apply("web01", "r1", plain, base()).unwrap();
     assert_eq!(
         report(&r).entries[0].destination.as_deref(),
-        Some("/var/backups/s/r1/etc/app/a")
+        Some("/var/backups/s/web01/latest/etc/app/a")
     );
-    assert_eq!(report(&r).directories, ["/var/backups/s/r1"]);
-    assert!(!r.fake_fs.unwrap().nodes.contains_key(HOME));
+    assert_eq!(report(&r).directories, [HOME]);
+    // The run layout of v1.22 and earlier is not written any more, and a store
+    // that has it, or the undated copies of v1.23.0, keeps them untouched.
+    let mut fs = r.fake_fs.unwrap();
+    assert!(!fs.nodes.contains_key("/var/backups/s/r1"));
+    let old = [
+        "/var/backups/s/r0/etc/app/a",
+        "/var/backups/s/web01/etc/app/a",
+    ];
+    for at in ["/var/backups/s/r0", HOME] {
+        for d in ["", "/etc", "/etc/app"] {
+            fs.mkdir_node(&format!("{at}{d}"), 0o700, 0, 0);
+        }
+    }
+    for p in old {
+        fs.put_file(p, b"before", 0o600, 0, 0);
+    }
+    let r = apply("web01", "r2", plain, again(fs)).unwrap();
+    assert_eq!(report(&r).entries[0].status, BackupStatus::Unchanged);
+    let fs = r.fake_fs.unwrap();
+    for p in old {
+        assert_eq!(fs.file_bytes(p).as_deref(), Some(&b"before"[..]), "{p}");
+    }
     // The project file's setting applies to a recipe that says nothing, and
     // a recipe's own setting wins over it.
-    for (own, want) in [
-        ("", "/var/backups/s/web01/etc/app/a"),
-        ("  timestamp: true\n", "/var/backups/s/web01/r1/etc/app/a"),
+    for (project, own, want) in [
+        (false, "", "/var/backups/s/web01/latest/etc/app/a"),
+        (true, "", "/var/backups/s/web01/r1/etc/app/a"),
+        (
+            false,
+            "  timestamp: true\n",
+            "/var/backups/s/web01/r1/etc/app/a",
+        ),
+        (
+            true,
+            "  timestamp: false\n",
+            "/var/backups/s/web01/latest/etc/app/a",
+        ),
     ] {
         let r = run(
             Run {
                 mode: Mode::Apply,
                 host: "web01",
                 id: "r1",
-                project: Some(false),
+                project: Some(project),
             },
             &format!("  directory: /var/backups/s\n{own}  paths: [/etc/app/a]\n"),
             base(),
@@ -260,7 +291,7 @@ fn hosts_are_apart_and_a_name_cannot_lead_elsewhere() {
         );
         assert!(name.len() < 200);
         assert!(seen.insert(store.clone()), "{host:?} shares {store}");
-        assert!(fs.nodes.contains_key(&format!("{store}/etc/app/a")));
+        assert!(fs.nodes.contains_key(&format!("{store}/latest/etc/app/a")));
     }
 }
 
@@ -304,7 +335,10 @@ fn a_path_cannot_take_the_name_of_another_backup() {
     let dated = report(&r).entries[0].previous.clone().unwrap();
     let mut fs = r.fake_fs.unwrap();
     // A file of the very name an older backup has here.
-    let source = dated.strip_prefix(HOME).unwrap().to_string();
+    let source = dated
+        .strip_prefix(&format!("{HOME}/latest"))
+        .unwrap()
+        .to_string();
     fs.put_file(&source, b"3", 0o640, 0, 0);
     let recipe =
         |p: &str| format!("  directory: /var/backups/s\n  timestamp: false\n  paths: [{p}]\n");
@@ -351,6 +385,9 @@ fn a_failed_copy_keeps_the_earlier_backups_and_stops_the_apply() {
     let b = e.backup.unwrap();
     assert_eq!(b.entries[0].status, BackupStatus::Unchanged);
     assert_eq!(b.entries[1].status, BackupStatus::Failed);
+    // The record says where the copy made before the failure is.
+    assert_eq!(b.directories, [HOME]);
+    assert_eq!(b.directory.as_deref(), Some(HOME));
     assert!(!before.is_empty());
 }
 
@@ -361,7 +398,7 @@ fn plan_names_the_place_and_changes_nothing() {
     assert_eq!(e.status, BackupStatus::Planned);
     assert_eq!(
         e.destination.as_deref(),
-        Some("/var/backups/s/web01/etc/app/a")
+        Some("/var/backups/s/web01/latest/etc/app/a")
     );
     assert!(!r.fake_fs.unwrap().nodes.contains_key("/var/backups/s"));
     let r = plan("web01", DATED, base()).unwrap();
@@ -402,7 +439,7 @@ fn the_setting_is_a_boolean_and_nothing_prints_content() {
         };
         render_apply(&r, &ro, &mut out).unwrap();
         let out = String::from_utf8(out).unwrap();
-        assert!(out.contains("web01/etc/app/a"), "{out}");
+        assert!(out.contains("web01/latest/etc/app/a"), "{out}");
         assert!(!out.contains(CANARY));
     }
 }

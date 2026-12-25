@@ -151,7 +151,7 @@ fn place_as(who: Who, recipe: &Path, cwd: &Path, me: u32) -> Result<Place> {
                     who,
                     &shown,
                     format!(
-                        "the recipe's directory is reached through the symbolic link {}",
+                        "its directory is reached through the symbolic link {}",
                         walked.strip_prefix(cwd).unwrap_or(&walked).display()
                     ),
                 ));
@@ -161,13 +161,8 @@ fn place_as(who: Who, recipe: &Path, cwd: &Path, me: u32) -> Result<Place> {
     // The walk above saw the whole path; this also holds if the last component
     // was changed into a link since.
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
-    let fd = open_at(None, shown.as_os_str(), flags).map_err(|e| {
-        refuse_as(
-            who,
-            &shown,
-            format!("cannot open the recipe's directory: {e}"),
-        )
-    })?;
+    let fd = open_at(None, shown.as_os_str(), flags)
+        .map_err(|e| refuse_as(who, &shown, format!("cannot open its directory: {e}")))?;
     let md = fstat(&fd).map_err(|e| refuse_as(who, &shown, e))?;
     Ok(Place { fd, md, shown })
 }

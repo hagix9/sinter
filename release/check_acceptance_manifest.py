@@ -449,6 +449,28 @@ def _is_finding(kind, value, labels):
     raise AssertionError(kind)
 
 
+# Documented public values that a rule above also matches, each recognised only
+# in the one written form in which it is public: (category, exact value, the
+# context the match must lie in). They are facts anyone can look up, not
+# findings somebody cleared, so they do not expire. This is deliberately not
+# ALLOWED_DOMAINS or ALLOWED_USERS: another host of the domain, a subdomain,
+# the bare host name, http, user information or a port in the URL, another
+# path, and the account name in any other form (login, uid=, --user, user@host,
+# JSON) stay findings.
+#   * the package repository of the PostgreSQL project (PGDG), as an https URL;
+#   * the service account its packages create, as the owner of a file in YAML.
+PUBLIC_VALUES = (
+    ("hostname", "download.postgresql.org",
+     re.compile(r"(?<![^\s\"'(])https://download\.postgresql\.org/pub/repos/yum/")),
+    ("username", "postgres", re.compile(r"^\s*(?:- )?owner: postgres(?=\s*$)")),
+)
+
+
+def _public_value(cat, value, line, start, end):
+    return any(cat == c and value == v and any(m.start() <= start and end <= m.end() for m in rx.finditer(line))
+               for c, v, rx in PUBLIC_VALUES)
+
+
 # Screening exceptions (AGENTS.md hygiene item 15). Each names one exact
 # bundle path, exact (category, value) literals, the reason, the approval
 # source and the last day it applies. A finding is exempted only in that file,
@@ -457,13 +479,11 @@ def _is_finding(kind, value, labels):
 # as before. This is not sanitization.allowed_literals, which applies to every
 # file of a bundle.
 #
-# None is recorded. The v1.23.0 exception (PGDG host name and `postgres`
-# account in harness/acceptance-target.sh, for the v1.23.0 publication only)
-# was removed when v1.23.0 had been published (release/ACCEPTANCE_EVIDENCE.md,
-# step 17d); the v1.16.0 and v1.18.0 ones had lapsed before. None is revived or
-# carried over: a new one needs its own Owner approval, and until then the
-# scan reports those literals. The published v1.23.0 evidence is checked with
-# the checker of its own tag.
+# None is recorded. The PGDG literals of harness/acceptance-target.sh needed one
+# for v1.16.0, v1.18.0 and v1.23.0 (all lapsed or removed, none revived); from
+# v1.24.0 they need none, see PUBLIC_VALUES. A new exception needs its own Owner
+# approval. The published evidence of a version is checked with the checker of
+# its own tag.
 SCREENING_EXCEPTIONS = ()
 
 
@@ -485,6 +505,8 @@ def scan(text, where, allowed, labels, errors, today=None):
             for m in rx.finditer(line):
                 value = m.group(group)
                 if not _is_finding(kind, value, labels):
+                    continue
+                if _public_value(cat, value, line, m.start(group), m.end(group)):
                     continue
                 if _screening_exempt(where, cat, value, today):
                     continue

@@ -1,0 +1,16 @@
+
+== BACKUP SUMMARY ==
+localhost
+  SKIPPED   /etc/app/conf
+Backup result: New: 0 / Updated: 0 / Unchanged: 0 / Absent: 0 / Failed: 0 / Skipped: 1
+
+== Sinter APPLY SUMMARY ==
+HOST         OK  CHANGED  FAILED  RESULT
+localhost     -        -       -  FAILED
+
+ERRORS (1)
+localhost
+  backup failed; no resource was executed: backup store path /var/backups/s is a file, not a directory
+
+RESULT: FAILED
+Hosts: 1 / OK: 0 / Changed: 0 / Failed: 0 / Errors: 1

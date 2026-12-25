@@ -1,0 +1,53 @@
+== partial plan ==
+Included:
+  same
+  conf
+  off
+Excluded:
+  run  SKIPPED_BY_USER
+Blocked dependencies:
+  none
+
+== Sinter PLAN ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+backup: planned (nothing is copied during plan)
+BACKUP  /etc/app/conf [planned] -> /var/backups/s/localhost
+BACKUP  /etc/app/same [planned] -> /var/backups/s/localhost
+BACKUP  /etc/app/none [planned] -> /var/backups/s/localhost
+
+ok    same [file] known/normal file already matches desired state
+WILL CHANGE  conf [file] known/normal also changes: mode 0644 -> 0600
+    - old line
+    + new line
+skip  off [file] known/skipped_by_condition condition evaluated to false
+
+pending handlers (apply will run them): reload
+
+summary: 1 changed, 0 possible, 0 failed, 0 indeterminate, 3 total
+status: success
+PARTIAL_PLAN: 0 recipe(s) and 1 resource(s) excluded by the user: not observed, not changed, not verified
+
+== BACKUP SUMMARY ==
+localhost
+  PLANNED   /etc/app/conf
+  PLANNED   /etc/app/same
+  PLANNED   /etc/app/none
+  Store:
+    /var/backups/s/localhost
+Backup result: Planned: 3 / New: 0 / Updated: 0 / Unchanged: 0 / Absent: 0 / Failed: 0 / Skipped: 0
+
+== Sinter PLAN SUMMARY ==
+HOST         OK  WILL CHANGE  POSSIBLE  FAILED  SKIPPED  RESULT
+localhost     1            1         0       0        1  PLANNED
+
+RESOURCES THAT WILL CHANGE (1)
+localhost
+  file: /etc/app/conf
+
+HANDLERS THAT WILL RUN (1)
+localhost
+  handler: reload
+
+RESULT: PLANNED (nothing was changed)
+Hosts: 1 / OK: 1 / Will change: 1 / Possible: 0 / Failed: 0 / Skipped: 1

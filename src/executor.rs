@@ -603,6 +603,16 @@ impl Executor {
         }
     }
 
+    /// The account whose `sudo` the commands go through (a name, or a uid for
+    /// this machine); `None` when they need no `sudo`.
+    pub fn sudo_account(&self) -> Option<String> {
+        self.wraps_sudo().then(|| match self {
+            Executor::Local(_) => unsafe { libc::getuid() }.to_string(),
+            Executor::Ssh(s) => s.user.clone(),
+            Executor::Fake(_) => "sinter".to_string(),
+        })
+    }
+
     /// Whether this executor takes part in observation batching (DESIGN
     /// §69): an SSH target does (round trips are what a batch saves); a local
     /// target does not (no round trips to save); a scripted target only when
@@ -792,6 +802,40 @@ impl Executor {
             Executor::Fake(_) => Err(SinterError::apply(
                 "secret collection reads only over SSH; the scripted target is refused",
             )),
+        }
+    }
+
+    /// Read a file the controller encrypts for a backup (DESIGN §40.13): like
+    /// [`run_secret`](Self::run_secret), on every kind of target, because the
+    /// bytes only ever go back encrypted.
+    pub(crate) fn read_private(
+        &mut self,
+        req: &ExecRequest,
+        sink: &mut SecretSink,
+    ) -> Result<SecretRun> {
+        if matches!(self, Executor::Ssh(_)) {
+            return self.run_secret(req, sink);
+        }
+        if !req.sensitive || req.stdin.is_some() {
+            return Err(SinterError::apply(
+                "internal error: a secret read must be a sensitive request without input",
+            ));
+        }
+        sink.clear();
+        self.record(req);
+        match self {
+            Executor::Local(l) => l.read_private(req, sink),
+            Executor::Fake(f) => {
+                let mut out = f.run(req);
+                let overflow = sink.push(&out.stdout) || out.stdout_truncated;
+                zeroize::Zeroize::zeroize(&mut out.stdout);
+                Ok(SecretRun {
+                    completion: out.completion,
+                    overflow,
+                    stderr_len: out.stderr.len(),
+                })
+            }
+            Executor::Ssh(_) => unreachable!("answered above"),
         }
     }
 
@@ -1235,6 +1279,81 @@ impl LocalExecutor {
             stderr,
             stdout_truncated: out_trunc,
             stderr_truncated: err_trunc,
+        })
+    }
+}
+
+impl LocalExecutor {
+    /// [`Executor::read_private`] on this machine: standard output goes into
+    /// the sink and nowhere else, standard error nowhere.
+    fn read_private(&mut self, req: &ExecRequest, sink: &mut SecretSink) -> Result<SecretRun> {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(req.timeout_secs.max(1));
+        let wrap = self.wraps_sudo();
+        let (program, args) = self.wrap(req, wrap);
+        let mut child = Command::new(&program)
+            .args(&args)
+            .env_clear()
+            .envs(&req.env)
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .map_err(|e| SinterError::apply(format!("failed to start {}: {e}", req.program)))?;
+        let mut pipe = child.stdout.take();
+        let mut own = std::mem::replace(sink, SecretSink::new(0, 0)?);
+        let reader = std::thread::spawn(move || {
+            let mut chunk = zeroize::Zeroizing::new([0u8; 8192]);
+            let mut bad = pipe.is_none();
+            while let Some(p) = pipe.as_mut() {
+                match p.read(&mut chunk[..]) {
+                    Ok(0) => break,
+                    Ok(n) => bad |= own.push(&chunk[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => {
+                        bad = true;
+                        break;
+                    }
+                }
+            }
+            (own, bad)
+        });
+        let outcome = wait_for_child(&mut || child.try_wait(), deadline, Duration::from_millis(5));
+        let completion = match outcome {
+            WaitOutcome::Exited(s) => classify_status(&s),
+            _ => {
+                // SAFETY: the child leads its own process group.
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                Completion::Indeterminate {
+                    started: true,
+                    reason: "the read did not end in time".to_string(),
+                }
+            }
+        };
+        let (own, overflow) = reader
+            .join()
+            .map_err(|_| SinterError::apply("the file could not be read"))?;
+        *sink = own;
+        let shadow = Output {
+            completion: completion.clone(),
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+        };
+        self.stats.note(req, wrap, started.elapsed(), Some(&shadow));
+        Ok(SecretRun {
+            completion,
+            overflow,
+            stderr_len: 0,
         })
     }
 }

@@ -295,6 +295,10 @@ if cmd == "plan":
 if cmd == "approve":
     if not (os.isatty(0) and os.isatty(1)) and defect != "approve-pipe-ok":
         sys.stderr.write("sinter approve needs a terminal on stdin and stdout\n"); sys.exit(2)
+    if args[1:3] == ["--mode", "strict"]:
+        del args[1:3]
+    elif defect != "approve-pipe-ok":
+        sys.stderr.write("the default mode asks no digits\n"); sys.exit(2)
     req = json.load(open(args[1]))
     m = req.pop("mac", "")
     if m != mac(req) and defect != "tamper-ok":

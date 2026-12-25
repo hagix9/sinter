@@ -181,7 +181,7 @@ echo "   artifact written: $(ls $R1/r1-06a.age 2>/dev/null | wc -l)"
 echo "   OBS R1-06a refused by: machine-id=$(tr -d '\r' < $W/out-r1-06a.txt | grep -c 'machine-id could not be read') keyscan-no-answer-after-retry=$(tr -d '\r' < $W/out-r1-06a.txt | grep -c 'also on one retry') keyscan-other=$(tr -d '\r' < $W/out-r1-06a.txt | grep -c 'ssh-keyscan did not succeed') hostkey-set=$(tr -d '\r' < $W/out-r1-06a.txt | grep -c 'could not be confirmed')"
 echo "   EXPECT R1-06a: rc 4 '/etc/machine-id could not be read (32 lower-case hex digits) ... no file was read', artifact 0; a keyscan refusal instead = machine-id check NOT REACHED (recorded, not PASS) [REMEASURE-PLAN §1 R1-06a]"
 echo "-- R1-06b same-host plan (expect refusal: machine_id unavailable)"
-$S plan $W/rr-hk/restore.yaml snmige-src "${INV[@]}" > $W/out-r1-06b.txt 2>&1; echo "   plan rc=$?"
+$S plan $W/rr-hk/restore.yaml snmige-src "${INV[@]}" -dd > $W/out-r1-06b.txt 2>&1; echo "   plan rc=$?"
 show_out $W/out-r1-06b.txt
 umount /etc/machine-id; echo "   umount rc=$? machine-id mounts now: $(findmnt -n /etc/machine-id | wc -l)"
 
@@ -200,7 +200,7 @@ $S "${RR[@]}" --rebuilt-host-recovery $OTHER --output-dir $R1/rr-07c > $R1/rr-07
 grep -E '^# REBUILT-HOST|machine_id|recovery|target_ssh_host_key_sha256' $R1/rr-07c/restore.yaml | sed 's/^/   > /'
 grep -o '"host_identity_path": *"[^"]*"' $R1/rr-07c/restore-report.json | sed 's/^/   report /'
 echo "-- R1-07d plan of that recipe on this host (its key is the source key): expect a WARNING line"
-$S plan $R1/rr-07c/restore.yaml snmige-src "${INV[@]}" > $W/out-r1-07d.txt 2>&1; echo "   plan rc=$?"
+$S plan $R1/rr-07c/restore.yaml snmige-src "${INV[@]}" -dd > $W/out-r1-07d.txt 2>&1; echo "   plan rc=$?"
 show_out $W/out-r1-07d.txt
 # regression observability (added 2026-12-07 after round 1: no WARNING line matched): case-insensitive
 echo "   (a host whose key is neither: covered by unit tests; a real rebuilt host is a formal acceptance condition)"

@@ -54,6 +54,8 @@ pub fn loggable_args(args: &[String]) -> Vec<String> {
                 named
             } else if let Some(named) = crate::fsdedup::loggable_arg(a) {
                 named
+            } else if let Some(named) = crate::fsaccess::loggable_arg(a) {
+                named
             } else if let Some(named) = crate::fsvtree::loggable_arg(a) {
                 named
             } else {

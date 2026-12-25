@@ -1,0 +1,73 @@
+== bundle two (<DIR>/two.yaml) ==
+== target resolution ==
+limit: web
+recipe tree (<DIR>/tree.yaml)
+  db01   SKIP   no matching target
+  web01  MATCH  group:web
+  web02  MATCH  group:web
+  selected 2, excluded 1 (0 by --limit)
+recipe second (<DIR>/second.yaml)
+  db01   SKIP   no matching target
+  web01  MATCH  group:web
+  web02  MATCH  group:web
+  selected 2, excluded 1 (0 by --limit)
+recipe nohost (<DIR>/nohost.yaml)
+  db01   SKIP   excluded by --limit (matched: group:db)
+  web01  SKIP   no matching target
+  web02  SKIP   no matching target
+  selected 0, excluded 3 (1 by --limit)
+  SKIP   recipe not run: --limit leaves no host for it
+executions: 4 (3 recipe(s), 3 host(s))
+
+== tree @ web01 (admin@192.0.2.1:22) ==
+== Sinter AUDIT ==
+DRIFT conf [file]
+    content: observed=[redacted] desired=[redacted]
+summary: 1 total, 0 compliant, 1 drifted, 0 not_auditable, 0 not_applicable, 0 errors
+status: drift
+note: audit compares this host with the recipe; whether a service has loaded its present configuration, listens on its port or answers requests is checked only as far as the recipe declares it under checks:
+
+== tree @ web02 (admin@192.0.2.2:22) ==
+== Sinter AUDIT ==
+DRIFT conf [file]
+    content: observed=[redacted] desired=[redacted]
+summary: 1 total, 0 compliant, 1 drifted, 0 not_auditable, 0 not_applicable, 0 errors
+status: drift
+note: audit compares this host with the recipe; whether a service has loaded its present configuration, listens on its port or answers requests is checked only as far as the recipe declares it under checks:
+
+== second @ web01 (admin@192.0.2.1:22) ==
+== Sinter AUDIT ==
+PASS same [file]
+    reason: file matches desired state
+summary: 1 total, 1 compliant, 0 drifted, 0 not_auditable, 0 not_applicable, 0 errors
+status: no_drift
+note: audit compares this host with the recipe; whether a service has loaded its present configuration, listens on its port or answers requests is checked only as far as the recipe declares it under checks:
+
+== second @ web02 (admin@192.0.2.2:22) ==
+== Sinter AUDIT ==
+PASS same [file]
+    reason: file matches desired state
+summary: 1 total, 1 compliant, 0 drifted, 0 not_auditable, 0 not_applicable, 0 errors
+status: no_drift
+note: audit compares this host with the recipe; whether a service has loaded its present configuration, listens on its port or answers requests is checked only as far as the recipe declares it under checks:
+
+== executions ==
+tree    web01  drift  exit=7  admin@192.0.2.1:22
+tree    web02  drift  exit=7  admin@192.0.2.2:22
+second  web01  no_drift  exit=0  admin@192.0.2.1:22
+second  web02  no_drift  exit=0  admin@192.0.2.2:22
+executions: 4 total, 2 exit 0, 2 non-zero, 0 not run
+
+== Sinter AUDIT SUMMARY ==
+HOST     OK  DRIFT  FAILED  RESULT
+web01     1      1       0  DRIFT
+web02     1      1       0  DRIFT
+
+DRIFTED RESOURCES (2)
+web01
+  file: /etc/app/conf
+web02
+  file: /etc/app/conf
+
+RESULT: DRIFT
+Hosts: 2 / OK: 2 / Drift: 2 / Failed: 0

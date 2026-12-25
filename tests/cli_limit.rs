@@ -304,7 +304,7 @@ fn without_limit_the_output_and_behavior_are_those_of_v1_6_0() {
     let ports = common::ClosedPorts::reserve(3);
     let inv = f.inventory([ports.port(0), ports.port(1), ports.port(2)]);
     let r = f.write("r.yaml", WEB);
-    let o = f.run(&["plan", &r, "--inventory", &inv, "--no-ssh-config"]);
+    let o = f.run(&["plan", "-d", &r, "--inventory", &inv, "--no-ssh-config"]);
     assert_eq!(o.status.code(), Some(3));
     let out = text(&o.stdout);
     assert!(!out.contains("--limit"), "{out}");
@@ -379,6 +379,7 @@ fn text_output_names_the_limit_and_what_it_left_out() {
     let r = f.write("r.yaml", WEB);
     let o = f.run(&[
         "plan",
+        "-d",
         &r,
         "--inventory",
         &inv,
@@ -1018,6 +1019,7 @@ fn a_recipe_no_host_runs_does_not_stop_the_run_with_or_without_a_variables_file(
     // The text output says so.
     let o = f.run(&[
         "plan",
+        "-d",
         &b,
         "--inventory",
         &inv,

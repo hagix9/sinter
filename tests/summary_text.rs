@@ -293,7 +293,7 @@ resources:
     has(
         &render(Command::Apply, &[e], false),
         &[
-            "Backup result: New: 1 / Updated: 0",
+            "Backup result: New: 0 / Updated: 0 / Unchanged: 1",
             "CHANGED RESOURCES (1)\nweb01\n  file: /etc/app/same\n",
             "OK: 0 / Changed: 1 / Failed: 0",
         ],

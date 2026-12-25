@@ -15,6 +15,17 @@ pub struct RenderOptions {
     pub color: bool,
 }
 
+impl RenderOptions {
+    /// The detail level of a caller that only knows `verbose`.
+    fn level(&self) -> u8 {
+        if self.verbose {
+            2
+        } else {
+            0
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputFormat {
     Text,
@@ -27,7 +38,7 @@ pub fn render_plan(
     out: &mut dyn Write,
 ) -> std::io::Result<()> {
     match opts.format {
-        OutputFormat::Text => render_text(report, opts, "PLAN", out),
+        OutputFormat::Text => render_text(report, opts, "PLAN", opts.level(), Head::Plain, out),
         OutputFormat::Json => render_json(report, "plan", out),
     }
 }
@@ -38,9 +49,51 @@ pub fn render_apply(
     out: &mut dyn Write,
 ) -> std::io::Result<()> {
     match opts.format {
-        OutputFormat::Text => render_text(report, opts, "APPLY", out),
+        OutputFormat::Text => render_text(report, opts, "APPLY", opts.level(), Head::Plain, out),
         OutputFormat::Json => render_json(report, "apply", out),
     }
+}
+
+/// [`render_plan`] at a detail level (v1.24.0 B2): 0 is the normal output, 1
+/// `--detail`, 2 `--full-detail` and `--verbose`. Only the text has levels.
+/// `head` says where the header line names the host.
+pub fn render_plan_detail(
+    report: &RunReport,
+    opts: &RenderOptions,
+    level: u8,
+    head: Head<'_>,
+    out: &mut dyn Write,
+) -> std::io::Result<()> {
+    match opts.format {
+        OutputFormat::Text => render_text(report, opts, "PLAN", level, head, out),
+        OutputFormat::Json => render_json(report, "plan", out),
+    }
+}
+
+/// [`render_apply`] at a detail level, as [`render_plan_detail`].
+pub fn render_apply_detail(
+    report: &RunReport,
+    opts: &RenderOptions,
+    level: u8,
+    head: Head<'_>,
+    out: &mut dyn Write,
+) -> std::io::Result<()> {
+    match opts.format {
+        OutputFormat::Text => render_text(report, opts, "APPLY", level, head, out),
+        OutputFormat::Json => render_json(report, "apply", out),
+    }
+}
+
+/// The header line of one report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Head<'a> {
+    /// The caller names no host.
+    Plain,
+    /// The host stands on the header line.
+    Host(&'a str),
+    /// The caller already printed a line with the recipe and the host: the
+    /// report repeats its own header only at level 2.
+    Printed,
 }
 
 /// Render an Audit report. The text form is [`AuditReport::render_text`]
@@ -234,20 +287,33 @@ fn render_text(
     report: &RunReport,
     opts: &RenderOptions,
     header: &str,
+    level: u8,
+    head: Head<'_>,
     out: &mut dyn Write,
 ) -> std::io::Result<()> {
-    writeln!(out, "== Sinter {} ==", header)?;
-    writeln!(
-        out,
-        "target facts: hostname={} os={} family={} version={} arch={}",
-        sanitize_line(&report.facts.hostname),
-        sanitize_line(&report.facts.os_name),
-        sanitize_line(&report.facts.os_family),
-        sanitize_line(&report.facts.os_version),
-        sanitize_line(&report.facts.arch)
-    )?;
+    match head {
+        Head::Host(h) => writeln!(out, "== Sinter {} == {}", header, sanitize_line(h))?,
+        Head::Printed if level < 2 => {}
+        _ => writeln!(out, "== Sinter {} ==", header)?,
+    }
+    if level > 0 {
+        writeln!(
+            out,
+            "target facts: hostname={} os={} family={} version={} arch={}",
+            sanitize_line(&report.facts.hostname),
+            sanitize_line(&report.facts.os_name),
+            sanitize_line(&report.facts.os_family),
+            sanitize_line(&report.facts.os_version),
+            sanitize_line(&report.facts.arch)
+        )?;
+    }
     if let Some(line) = install_weak_deps_host_line(report) {
-        writeln!(out, "{}", line)?;
+        // An option the run could not follow is not a detail.
+        let split = install_weak_deps_split(report);
+        let took = !split.applied.is_empty() || !split.nothing.is_empty();
+        if level > 0 || !split.not_applied.is_empty() || !took {
+            writeln!(out, "{}", line)?;
+        }
     }
     // v1.22.0 P2C-F01: once per target, before the resources, when a
     // program some of them need is missing there.
@@ -256,11 +322,12 @@ fn render_text(
     }
     writeln!(out)?;
 
-    if let Some(b) = &report.backup {
-        render_backup_text(b, opts, out)?;
+    if let Some(b) = report.backup.as_ref().filter(|b| shows_backups(b, level)) {
+        render_backup_text(b, opts, level, out)?;
         writeln!(out)?;
     }
 
+    let mut last_reason = String::new();
     for r in &report.resources {
         let status = match human_status(r) {
             // A plan changes nothing: its word says what apply would do.
@@ -275,17 +342,26 @@ fn render_text(
         } else {
             r.reason.clone()
         };
-        writeln!(
-            out,
-            "{}  {} [{}] {}/{} {}",
-            status,
-            sanitize_line(&r.id),
-            r.type_,
-            if r.unknown { "unknown" } else { "known" },
-            r.disposition.label(),
-            sanitize_line(&reason.unwrap_or_default())
-        )?;
-        if let Some(d) = &r.diff {
+        let what = format!("{}  {} [{}]", status, sanitize_line(&r.id), r.type_);
+        let reason = sanitize_line(&reason.unwrap_or_default());
+        // What a failure blocks repeats the reason of the failure.
+        let repeats = r.disposition == Disposition::BlockedByFailFast && reason == last_reason;
+        if level > 1 {
+            writeln!(
+                out,
+                "{} {}/{} {}",
+                what,
+                if r.unknown { "unknown" } else { "known" },
+                r.disposition.label(),
+                reason
+            )?;
+        } else if reason.is_empty() || (level == 0 && (is_quiet(r) || repeats)) {
+            writeln!(out, "{}", what)?;
+        } else {
+            writeln!(out, "{} {}", what, reason)?;
+        }
+        last_reason = reason;
+        if let Some(d) = r.diff.as_ref().filter(|_| level > 0) {
             match &d.body {
                 DiffBody::Redacted => {
                     writeln!(out, "    diff: redacted")?;
@@ -309,7 +385,7 @@ fn render_text(
             }
         }
         for n in &r.notes {
-            if let Some(line) = note_line(n, r.sensitive, opts.verbose) {
+            if let Some(line) = note_line(n, r.sensitive, level > 1) {
                 writeln!(out, "    note: {}", line)?;
             }
         }
@@ -320,7 +396,7 @@ fn render_text(
         for w in &r.warnings {
             writeln!(out, "    note: {}", sanitize_line(&w.text()))?;
         }
-        if let Some(o) = report.install_options.get(&r.id) {
+        if let Some(o) = report.install_options.get(&r.id).filter(|_| level > 0) {
             for line in install_option_lines(o) {
                 writeln!(out, "    {}", line)?;
             }
@@ -329,7 +405,12 @@ fn render_text(
         // Built from validated names and fixed wording; a sensitive
         // resource's names are `[redacted]`.
         if let Some(fx) = report.package_effects.get(&(r.id.clone(), r.loop_index)) {
-            for line in fx.text_lines() {
+            let lines = if level > 0 {
+                fx.text_lines()
+            } else {
+                fx.notable_lines()
+            };
+            for line in lines {
                 writeln!(out, "    {}", sanitize_line(&line))?;
             }
         }
@@ -376,7 +457,8 @@ fn render_text(
             )?;
         }
     }
-    if !report.handlers_pending.is_empty() {
+    // In a plan the closing summary lists the handlers that will run.
+    if !report.handlers_pending.is_empty() && (level > 0 || header != "PLAN") {
         writeln!(out)?;
         writeln!(
             out,
@@ -395,10 +477,17 @@ fn render_text(
         )?;
     }
 
-    if !report.manager_reloads.is_empty() {
+    // One that worked or is planned is a detail; one that failed, or was left
+    // out by a stopped run, is not.
+    let reloads: Vec<_> = report
+        .manager_reloads
+        .iter()
+        .filter(|m| level > 0 || !matches!(manager_reload_status(m), "CHANGED" | "?"))
+        .collect();
+    if !reloads.is_empty() {
         writeln!(out)?;
         writeln!(out, "manager reloads (systemd daemon-reload):")?;
-        for m in &report.manager_reloads {
+        for m in reloads {
             let reason = if m.sensitive {
                 m.reason.as_ref().map(|_| "<redacted>".to_string())
             } else {
@@ -430,6 +519,10 @@ fn render_text(
         }
     }
 
+    // The closing summary of the command has these counts and the result.
+    if level < 2 {
+        return Ok(());
+    }
     writeln!(out)?;
     let changed = report
         .resources
@@ -467,10 +560,51 @@ fn render_text(
     Ok(())
 }
 
+/// Whether the normal output leaves the reason of this result out: nothing
+/// happens to the resource and nothing is open about it.
+fn is_quiet(r: &ResourceResult) -> bool {
+    matches!(human_status(r).trim_end(), "ok" | "skip" | "guard")
+        && !matches!(r.verification, Verification::Failed | Verification::Unknown)
+}
+
+/// Whether the normal output left something out that `-d` or `-dd` shows and
+/// a reader may want: a diff, where a backup went, package effects, or the
+/// notes of a resource that failed.
+pub fn leaves_out_details(report: &RunReport) -> bool {
+    report.resources.iter().any(|r| {
+        let diff = r.diff.as_ref().is_some_and(|d| match d.body {
+            DiffBody::Redacted => false,
+            DiffBody::Summary { .. } => !r.sensitive,
+            DiffBody::Text { .. } => true,
+        });
+        let notes = !r.sensitive
+            && (r.is_failure() || r.is_indeterminate())
+            && r.notes.iter().any(|n| note_line(n, false, false).is_none());
+        diff || notes
+    }) || !report.package_effects.is_empty()
+        || report.backup.as_ref().is_some_and(|b| shows_backups(b, 1))
+}
+
+/// Which backup entries a level lists: none in the normal output (the closing
+/// summary counts them), the ones something happens to at level 1.
+fn lists_backup(e: &crate::backup::BackupEntry, level: u8) -> bool {
+    use crate::backup::BackupStatus as B;
+    match level {
+        0 => false,
+        1 => !matches!(e.status, B::Unchanged | B::Absent | B::Skipped),
+        _ => true,
+    }
+}
+
+fn shows_backups(b: &crate::backup::BackupReport, level: u8) -> bool {
+    level > 1 || b.entries.iter().any(|e| lists_backup(e, level))
+}
+
 /// Backup lines: paths, kinds and store locations only — never content.
 fn render_backup_text(
     b: &crate::backup::BackupReport,
     opts: &RenderOptions,
+    level: u8,
     out: &mut dyn Write,
 ) -> std::io::Result<()> {
     match (&b.run_id, &b.directory) {
@@ -495,7 +629,7 @@ fn render_backup_text(
         }
         _ => writeln!(out, "backup: planned (nothing is copied during plan)")?,
     }
-    for e in &b.entries {
+    for e in b.entries.iter().filter(|e| lists_backup(e, level)) {
         let detail = match (e.status, e.kind, &e.destination) {
             (crate::backup::BackupStatus::BackedUp, Some(k), Some(d)) => {
                 format!("[{}] -> {}", k, sanitize_line(d))
@@ -538,7 +672,11 @@ fn render_backup_text(
             "{}  {} {}",
             style::status("BACKUP", opts.color),
             sanitize_line(&e.path),
-            detail
+            if e.encrypted {
+                format!("{detail} (encrypted)")
+            } else {
+                detail
+            }
         )?;
     }
     Ok(())
@@ -564,7 +702,9 @@ pub fn backup_json(b: &crate::backup::BackupReport) -> serde_json::Value {
             if e.status == crate::backup::BackupStatus::Skipped {
                 v["reason"] = serde_json::Value::from(crate::skips::REASON);
             }
-            // Only the per-host layouts (v1.23.0) set these.
+            if e.encrypted {
+                v["encrypted"] = serde_json::Value::Bool(true);
+            }
             for (k, x) in [("previous", &e.previous), ("note", &e.note)] {
                 if let Some(x) = x {
                     v[k] = serde_json::Value::from(x.as_str());

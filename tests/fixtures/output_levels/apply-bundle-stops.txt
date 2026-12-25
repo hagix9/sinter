@@ -1,0 +1,92 @@
+== bundle stops (<DIR>/stops.yaml) ==
+== target resolution ==
+recipe tree (<DIR>/tree.yaml)
+  db01   SKIP   no matching target
+  web01  MATCH  group:web
+  web02  MATCH  group:web
+  selected 2, excluded 1
+recipe bad (<DIR>/bad.yaml)
+  db01   SKIP   no matching target
+  web01  MATCH  group:web
+  web02  MATCH  group:web
+  selected 2, excluded 1
+recipe second (<DIR>/second.yaml)
+  db01   SKIP   no matching target
+  web01  MATCH  group:web
+  web02  MATCH  group:web
+  selected 2, excluded 1
+executions: 6 (3 recipe(s), 3 host(s))
+
+== tree @ web01 (admin@192.0.2.1:22) ==
+== Sinter APPLY ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+backup: run <RUN> -> /var/backups/s/web01/<RUN>
+BACKUP  /etc/app/conf [file] -> /var/backups/s/web01/<RUN>/etc/app/conf
+
+CHANGED  conf [file] known/normal 
+
+summary: 1 changed, 0 possible, 0 failed, 0 indeterminate, 1 total
+status: success
+
+== tree @ web02 (admin@192.0.2.2:22) ==
+== Sinter APPLY ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+backup: run <RUN> -> /var/backups/s/web02/<RUN>
+BACKUP  /etc/app/conf [file] -> /var/backups/s/web02/<RUN>/etc/app/conf
+
+CHANGED  conf [file] known/normal 
+
+summary: 1 changed, 0 possible, 0 failed, 0 indeterminate, 1 total
+status: success
+
+== bad @ web01 (admin@192.0.2.1:22) ==
+== Sinter APPLY ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+CHANGED  a [file] known/normal 
+FAILED  gone [file] known/normal cannot inspect the parent paths of /etc/app/none/b: stat exited with status 1 (a parent directory may be missing or inaccessible)
+blocked  after [file] known/blocked_by_fail_fast cannot inspect the parent paths of /etc/app/none/b: stat exited with status 1 (a parent directory may be missing or inaccessible)
+
+summary: 1 changed, 0 possible, 1 failed, 0 indeterminate, 3 total
+status: apply_failed
+
+== executions ==
+tree    web01  success  exit=0  admin@192.0.2.1:22
+tree    web02  success  exit=0  admin@192.0.2.2:22
+bad     web01  apply_failed  exit=5  admin@192.0.2.1:22
+bad     web02  not_run  exit=-  admin@192.0.2.2:22
+second  web01  not_run  exit=-  admin@192.0.2.1:22
+second  web02  not_run  exit=-  admin@192.0.2.2:22
+executions: 6 total, 2 exit 0, 1 non-zero, 3 not run
+
+== BACKUP SUMMARY ==
+web01
+  BACKED UP /etc/app/conf
+  Store:
+    /var/backups/s/web01/<RUN>
+web02
+  BACKED UP /etc/app/conf
+  Store:
+    /var/backups/s/web02/<RUN>
+Backup result: New: 2 / Updated: 0 / Unchanged: 0 / Absent: 0 / Failed: 0 / Skipped: 0
+
+== Sinter APPLY SUMMARY ==
+HOST     OK  CHANGED  FAILED  NOT RUN  RESULT
+web01     0        2       1        1  FAILED
+web02     0        1       0        0  NOT RUN
+
+CHANGED RESOURCES (3)
+web01
+  file: /etc/app/conf
+  file: /etc/app/a
+web02
+  file: /etc/app/conf
+
+FAILED RESOURCES (1)
+web01
+  file: /etc/app/none/b
+
+RESULT: FAILED (0 of 2 hosts completed)
+Hosts: 2 / OK: 0 / Changed: 3 / Failed: 1 / Not run: 1

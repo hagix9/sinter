@@ -1,3 +1,4 @@
+mod backup_cli;
 mod limited;
 
 use clap::{Args, Parser, Subcommand};
@@ -17,8 +18,8 @@ use sinter::inventory_detect::{detect_inventory, detect_inventory_here};
 use sinter::junit;
 use sinter::model::Model;
 use sinter::output::{
-    audit_report_json, render_apply, render_audit_detail, render_plan, run_report_json,
-    OutputFormat, RenderOptions,
+    audit_report_json, leaves_out_details, render_apply_detail, render_audit_detail,
+    render_plan_detail, run_report_json, Head, OutputFormat, RenderOptions,
 };
 use sinter::progress::{ProgressSink, RunKind, RunOutcome};
 use sinter::progress_plain::stderr_plain_consumer_factory;
@@ -198,6 +199,8 @@ enum Command {
     /// as plan would select them for a recipe without `targets`. Nothing is
     /// contacted, `ssh -G` is not run and no variables file is read.
     Inventory(InventoryArgs),
+    /// List the backups on a host, or put a backed-up file back.
+    Backup(backup_cli::BackupArgs),
     /// Convert another tool's configuration into a candidate recipe
     /// (offline). `ansible` converts an Ansible playbook; nothing is
     /// contacted, run or evaluated, and what cannot be converted with the
@@ -326,7 +329,7 @@ struct DiscoverArgs {
 struct ApproveArgs {
     /// The request file written by `sinter plan --approval-request` (local
     /// approval, DESIGN §43.4). Not used with the tunnel options below.
-    #[arg(required_unless_present_any = ["show", "sign", "cosign", "list"])]
+    #[arg(required_unless_present_any = ["show", "sign", "cosign", "list", "show_mode"])]
     request: Option<PathBuf>,
     /// Validity in minutes (local: default 30, at most 1440; tunnel: default
     /// and maximum from the operate policy).
@@ -346,14 +349,27 @@ struct ApproveArgs {
     /// Tunnel apply: list requests and cancel wishes.
     #[arg(long, conflicts_with = "request")]
     list: bool,
-    /// Local approval: how this approval is asked for. strict: type the first
-    /// 16 hex digits of the content digest. short: type a 4-character code
-    /// shown on its own line. confirm: answer y. auto: no question. Without
-    /// it, `[approval] mode` of ~/.config/sinter/config.toml, else strict. A
-    /// request that can cut the management connection, or that accepts a risk,
-    /// asks for at least the short code. Never used for tunnel approvals.
+    /// Local approval: how this approval is given. confirm: answer y, or type a
+    /// 4-character code when the request can cut the management connection or
+    /// accepts a risk. short: always the code. strict: type the first 16 hex
+    /// digits of the content digest. auto: no question at all, for any request;
+    /// the only mode that works without a terminal. Without it: approval.mode of
+    /// the project file, else `[approval] mode` of ~/.config/sinter/config.toml,
+    /// else confirm. Never used for tunnel approvals.
     #[arg(long, value_name = "MODE", value_parser = sinter::approval_mode::Mode::NAMES, conflicts_with_all = ["show", "sign", "cosign", "list"])]
     mode: Option<String>,
+    /// Local approval: show the approval mode in effect here and what names it.
+    /// Reads no request, approves nothing, needs no terminal.
+    #[arg(long, conflicts_with_all = ["request", "show", "sign", "cosign", "list", "expires", "key", "store"])]
+    show_mode: bool,
+    /// Local approval: the project file whose `approval.mode` is used
+    /// [default: sinter.yaml, .yml or .toml in the current directory; parents
+    /// are never searched].
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["no_config", "show", "sign", "cosign", "list"])]
+    config: Option<PathBuf>,
+    /// Local approval: ignore any project file.
+    #[arg(long, conflicts_with_all = ["show", "sign", "cosign", "list"])]
+    no_config: bool,
     /// The approver's SSH key (an sk-* FIDO2 key by default policy).
     #[arg(long, value_name = "FILE")]
     key: Option<PathBuf>,
@@ -1500,6 +1516,8 @@ struct Resolved {
     default_target: bool,
     backup_dir: Option<String>,
     backup_timestamp: Option<bool>,
+    /// The project file's `backup.recipients`.
+    backup_recipients: Vec<String>,
     strict_vars: bool,
     /// `defaults.user` / `defaults.port` of the project file (v1.19.0): used
     /// for a target when neither the command line nor its inventory entry
@@ -1526,6 +1544,18 @@ struct Resolved {
     vars_summary: OnceLock<VarsSummary>,
     /// The checked exclusions, set once before anything is resolved.
     skips: OnceLock<SkipPlan>,
+    /// The detail level of a text plan or apply (v1.24.0 B2). `None` for the
+    /// other commands and for JSON, which have no levels here.
+    text_level: Option<u8>,
+}
+
+impl Resolved {
+    /// Whether the output shows how the run was put together (which files,
+    /// defaults and hosts): a detail in plan and apply, except for what
+    /// Sinter picked by itself, which a reader must be able to notice.
+    fn shows_setup(&self) -> bool {
+        self.text_level != Some(0)
+    }
 }
 
 impl ExecOpts {
@@ -1834,6 +1864,7 @@ fn apply_project(
     exec.resolved.strict_vars = project.strict_vars;
     exec.resolved.backup_dir = project.backup_directory.clone();
     exec.resolved.backup_timestamp = project.backup_timestamp;
+    exec.resolved.backup_recipients = project.backup_recipients.clone();
     apply_connection_defaults(&mut exec, &project.defaults);
     let cli_inventory = exec.inventory.is_some();
     // v1.18.0 V1 (DESIGN §19.6): with `environments`, `--env` is required and
@@ -2135,7 +2166,23 @@ fn recipe_how(r: &Resolved) -> String {
 /// JSON, where stdout is one document, to stderr (the document has `resolved`).
 fn print_resolved(recipe: &Path, selector: Option<&str>, exec: &ExecOpts, format: OutputFormat) {
     let mut lines = Vec::new();
-    if let Some(p) = &exec.resolved.project {
+    if !exec.resolved.shows_setup() {
+        // Only what Sinter picked: a recipe found by its name, the hosts of
+        // the project file's default_target.
+        if exec.resolved.recipe_match != RecipeMatch::Exact {
+            lines.push(format!(
+                "recipe: {} ({})",
+                sanitize_line(&recipe.display().to_string()),
+                sanitize_line(&recipe_how(&exec.resolved))
+            ));
+        }
+        if let (Some(s), true) = (selector, exec.resolved.default_target) {
+            lines.push(format!(
+                "target: {} (default_target of the project file)",
+                sanitize_line(s)
+            ));
+        }
+    } else if let Some(p) = &exec.resolved.project {
         lines.push(format!(
             "config: {} ({})",
             sanitize_line(&p.path.display().to_string()),
@@ -2213,7 +2260,7 @@ fn print_resolved(recipe: &Path, selector: Option<&str>, exec: &ExecOpts, format
             sanitize_line(&recipe_how(&exec.resolved))
         ));
     }
-    if let Some(dir) = exec.backup_store() {
+    if let Some(dir) = exec.backup_store().filter(|_| exec.resolved.shows_setup()) {
         lines.push(format!(
             "backup store: {} (on each target)",
             sanitize_line(&dir)
@@ -2504,8 +2551,10 @@ struct ValidateArgs {
 struct TargetArgs {
     #[arg(skip)]
     audit_strict: bool,
+    /// The detail level the text output runs with (see [`TargetArgs::level`]
+    /// and [`run_phase`]).
     #[arg(skip)]
-    audit_detail: u8,
+    text_level: u8,
     /// audit `--format junit`: a JSON run whose document is written as JUnit
     /// XML (`sinter::junit`), so nothing else about the run differs.
     #[arg(skip)]
@@ -2534,9 +2583,21 @@ struct TargetArgs {
     selector: Vec<String>,
     #[command(flatten)]
     exec: ExecOpts,
-    /// Verbose output.
+    /// Verbose output: for plan and apply the same as -dd.
     #[arg(long)]
     verbose: bool,
+    /// show more in the text output. audit: every result with what was
+    /// observed, one line each. plan and apply: the reason of each result,
+    /// diffs, where backups go, package effects, facts and how the hosts were
+    /// selected. What is checked, decided and changed, the exit code, JSON
+    /// and JUnit are the same
+    #[arg(short = 'd', long, action = clap::ArgAction::Count)]
+    detail: u8,
+    /// show everything (same as -dd): audit also what was expected and the
+    /// evidence, plan and apply also every note and the unchanged backups. It
+    /// wins over --detail when both are given
+    #[arg(long)]
+    full_detail: bool,
     /// Output format: text or json; audit also takes junit (JUnit XML for CI
     /// systems). A project file's defaults.format, if set, replaces the
     /// default.
@@ -2554,6 +2615,13 @@ struct TargetArgs {
     /// then re-plans read-only and stops if anything differs.
     #[arg(long = "approval", value_name = "ID")]
     approvals: Vec<String>,
+    /// apply only: how an approval this run needs is given. auto: apply makes,
+    /// approves and uses it itself, without a question (CI, timers, unattended
+    /// runs). With any other mode the run needs --approval. Without it:
+    /// approval.mode of the project file, else `[approval] mode` of
+    /// ~/.config/sinter/config.toml, else confirm.
+    #[arg(long, value_name = "MODE", value_parser = sinter::approval_mode::Mode::NAMES)]
+    mode: Option<String>,
     /// With --host: declare the connection a direct local connection over
     /// the loopback interface (DESIGN §43.3). Only `loopback` exists.
     #[arg(long, value_parser = ["loopback"])]
@@ -2575,6 +2643,16 @@ struct TargetArgs {
     /// The approvals of this run, per host, once checked and spent.
     #[arg(skip)]
     risk_run: std::cell::OnceCell<std::collections::BTreeMap<String, serde_json::Value>>,
+    /// The approval mode of this apply, once it was asked for ([`risk_gate`]).
+    #[arg(skip)]
+    approval_setting: std::cell::OnceCell<sinter::approval_mode::Effective>,
+    /// The approvals used, for JSON output: host and approval id.
+    #[arg(skip)]
+    approvals_used: std::cell::RefCell<Vec<serde_json::Value>>,
+    /// The plan an apply makes for its own approval request (mode auto): it
+    /// prints nothing of its own.
+    #[arg(skip)]
+    own_request: bool,
 }
 
 #[derive(Args, Debug)]
@@ -2584,33 +2662,27 @@ struct AuditArgs {
     /// strict: exit 8 when the audit contains resources that cannot be audited
     #[arg(long, value_parser = ["default", "strict"], default_value = "default")]
     audit_policy: String,
-    /// show every result with what was observed, one line each. The checks,
-    /// the verdict and the exit code are the same; text output only
-    #[arg(short = 'd', long, action = clap::ArgAction::Count)]
-    detail: u8,
-    /// also show what was expected and the evidence (same as -dd). It wins
-    /// over --detail when both are given
-    #[arg(long)]
-    full_detail: bool,
 }
 
-impl AuditArgs {
-    /// Hand what only audit has to the run.
-    fn settle(&mut self) {
-        self.target.audit_strict = self.audit_policy == "strict";
-        self.target.audit_detail = self.level();
-        if self.target.format == "junit" {
-            self.target.junit = true;
-            self.target.format = "json".into();
-        }
-    }
-
+impl TargetArgs {
     /// 0, 1 (`-d`) or 2 (`-dd`, `--full-detail`); more is the same as 2.
     fn level(&self) -> u8 {
         if self.full_detail {
             2
         } else {
             self.detail.min(2)
+        }
+    }
+}
+
+impl AuditArgs {
+    /// Hand what only audit has to the run.
+    fn settle(&mut self) {
+        self.target.audit_strict = self.audit_policy == "strict";
+        self.target.text_level = self.target.level();
+        if self.target.format == "junit" {
+            self.target.junit = true;
+            self.target.format = "json".into();
         }
     }
 }
@@ -2742,6 +2814,7 @@ fn run(cli: Cli) -> Result<u8, SinterError> {
             &mut std::io::stdout().lock(),
             &mut std::io::stderr().lock(),
         ),
+        Command::Backup(a) => backup_cli::run(a),
         Command::Inventory(InventoryArgs {
             command: InventoryCommand::List(a),
         }) => inventory_list(&a, &mut std::io::stdout().lock()),
@@ -4822,6 +4895,7 @@ impl Outcome {
         ro: &RenderOptions,
         strict: bool,
         detail: u8,
+        head: Head<'_>,
     ) -> Result<(), SinterError> {
         let stdout = std::io::stdout();
         let mut lock = stdout.lock();
@@ -4834,8 +4908,8 @@ impl Outcome {
         }
         match (self, phase) {
             (Outcome::Audit(r), _) => render_audit_detail(r, ro, detail, &mut lock),
-            (Outcome::Run(r), Phase::Apply) => render_apply(r, ro, &mut lock),
-            (Outcome::Run(r), _) => render_plan(r, ro, &mut lock),
+            (Outcome::Run(r), Phase::Apply) => render_apply_detail(r, ro, detail, head, &mut lock),
+            (Outcome::Run(r), _) => render_plan_detail(r, ro, detail, head, &mut lock),
         }
         .map_err(io_error)?;
         if strict {
@@ -4851,6 +4925,12 @@ impl Outcome {
             }
         }
         Ok(())
+    }
+
+    /// Whether the normal output of this result left something out that a
+    /// reader may look for with `-d` or `-dd`.
+    fn leaves_out_details(&self) -> bool {
+        matches!(self, Outcome::Run(r) if leaves_out_details(r))
     }
 
     fn json(&self, phase: Phase, strict: bool) -> serde_json::Value {
@@ -4893,14 +4973,34 @@ fn run_phase(phase: Phase, a: &TargetArgs) -> Result<u8, SinterError> {
     // rule ids only; checked before anything is read or contacted.
     accept_risk_flags(phase, a)?;
     require_target_tools_flag(phase, a)?;
+    if a.mode.is_some() && phase != Phase::Apply {
+        return Err(SinterError::schema(
+            "--mode is for apply and approve; plan and audit never need an approval",
+        ));
+    }
     let (recipe, selector, mut exec) = apply_project(
         Some(phase),
         &a.recipe,
         selector_of(&a.selector).as_deref(),
         &a.exec,
     )?;
-    let (format_name, verbose) = display_defaults(&a.format, a.format_given, a.verbose, &mut exec);
+    let (format_name, mut verbose) =
+        display_defaults(&a.format, a.format_given, a.verbose, &mut exec);
     let format = parse_format(&format_name)?;
+    let mut text_level = a.level();
+    if phase != Phase::Audit && format == OutputFormat::Text {
+        // v1.24.0 B2: --verbose is -dd here. A level on the command line wins
+        // over the project file's `verbose`; JSON has no levels, so there the
+        // default is reported as ever.
+        if text_level > 0 && verbose && !a.verbose {
+            verbose = false;
+            exec.resolved.defaults_used.retain(|(k, _)| k != "verbose");
+        }
+        if verbose {
+            text_level = 2;
+        }
+        exec.resolved.text_level = Some(text_level);
+    }
     // Phase 1 of the progress decision (see `sinter::progress_session`): JSON
     // means no progress at all; otherwise `SINTER_PROGRESS=plain` asks for the
     // plain renderer (S5) and without it an eligible terminal gets the
@@ -4909,7 +5009,9 @@ fn run_phase(phase: Phase, a: &TargetArgs) -> Result<u8, SinterError> {
     let progress = ProgressOptions::new(mode).with_consumer_factory(consumer_factory_for(mode));
     let a = TargetArgs {
         audit_strict: a.audit_strict,
-        audit_detail: a.audit_detail,
+        text_level,
+        detail: a.detail,
+        full_detail: a.full_detail,
         junit: a.junit,
         recipe,
         selector: selector.into_iter().collect(),
@@ -4922,7 +5024,11 @@ fn run_phase(phase: Phase, a: &TargetArgs) -> Result<u8, SinterError> {
         management_path: a.management_path.clone(),
         accept_risk: a.accept_risk.clone(),
         require_target_tools: a.require_target_tools,
+        mode: a.mode.clone(),
         risk_run: Default::default(),
+        approval_setting: Default::default(),
+        approvals_used: Default::default(),
+        own_request: false,
     };
     print_resolved(
         &a.recipe,
@@ -5063,7 +5169,8 @@ fn run_one_target(
                     // other error leaves stdout empty, as it always did.
                     if text && !host.is_empty() && e.backup.is_some() {
                         let entry = summary::Entry::of_error(&host, &e);
-                        print!("\n{}", summary::render(phase.summary(), &[entry], ro.color));
+                        println!();
+                        print_summary(phase, &[entry], a, ro, false);
                     }
                     return Err(e);
                 }
@@ -5071,6 +5178,8 @@ fn run_one_target(
             let extras = resolved_json(&a.recipe, &a.exec).is_some()
                 || a.exec.uses_v1_vars()
                 || a.exec.skips().is_some()
+                || a.approval_setting.get().is_some()
+                || !a.approvals_used.borrow().is_empty()
                 || a.exec
                     .resolved
                     .vars_warnings
@@ -5089,15 +5198,18 @@ fn run_one_target(
             } else if extras && ro.format == OutputFormat::Json {
                 let mut doc = outcome.json(phase, a.audit_strict);
                 add_run_extras(&mut doc, &a.recipe, &a.exec);
+                add_approval(&mut doc, a);
                 println!("{}", serde_json::to_string_pretty(&doc).unwrap());
             } else {
-                outcome.render(phase, ro, a.audit_strict, a.audit_detail)?;
+                let head = Head::Host(&host);
+                outcome.render(phase, ro, a.audit_strict, a.text_level, head)?;
                 if let (Some(s), OutputFormat::Text) = (a.exec.skips(), ro.format) {
                     println!("{}", s.summary_line(phase.name(), ro.color));
                 }
                 if text {
                     let entry = outcome.entry(phase, &host, &names);
-                    print!("\n{}", summary::render(phase.summary(), &[entry], ro.color));
+                    println!();
+                    print_summary(phase, &[entry], a, ro, outcome.leaves_out_details());
                 }
             }
             Ok(outcome.policy_exit_code(a.audit_strict))
@@ -5222,6 +5334,7 @@ fn selector_inventory(
         sanitize_line(&inventory.path.display().to_string())
     );
     match format {
+        OutputFormat::Text if how != "auto-detected" && !exec.resolved.shows_setup() => {}
         OutputFormat::Text => println!("{line}"),
         OutputFormat::Json => eprintln!("{line}"),
     }
@@ -5440,6 +5553,7 @@ fn recipe_vars_files(
             )
         };
         match format {
+            OutputFormat::Text if !exec.resolved.shows_setup() => {}
             OutputFormat::Text => println!("{}", sanitize_line(&line)),
             OutputFormat::Json => eprintln!("{}", sanitize_line(&line)),
         }
@@ -6248,6 +6362,53 @@ fn narrowing_key(selector: bool) -> &'static str {
     }
 }
 
+/// The closing summary, at the detail level of the run, and in the normal
+/// output of plan and apply one hint when details were left out.
+fn print_summary(
+    phase: Phase,
+    entries: &[summary::Entry],
+    a: &TargetArgs,
+    ro: &RenderOptions,
+    left_out: bool,
+) {
+    // Audit has levels of its own; its summary has none.
+    let level = if phase == Phase::Audit {
+        2
+    } else {
+        a.text_level
+    };
+    print!(
+        "{}",
+        summary::render_detail(phase.summary(), entries, ro.color, level)
+    );
+    if level == 0 && left_out {
+        println!("details: -d, -dd");
+    }
+}
+
+/// The normal output of plan and apply in place of [`print_resolution`]: the
+/// recipes that run on no host, which nothing after it mentions.
+fn print_unrun_recipes(source: &Source, plan: &ExecutionPlan, selector: bool, exec: &ExecOpts) {
+    let narrowed_by = if selector { "the selector" } else { "--limit" };
+    let mut any = false;
+    for (i, (u, r)) in source.units().iter().zip(&plan.resolutions).enumerate() {
+        // One the user left out is in the block of the partial run.
+        if r.selected().count() > 0 || !exec.unit_runs(i) {
+            continue;
+        }
+        let why = if u.unfrozen {
+            format!("{narrowed_by} leaves no host for it")
+        } else {
+            "no inventory host matches its targets".to_string()
+        };
+        println!("recipe {} is not run: {why}", sanitize_line(&u.label));
+        any = true;
+    }
+    if any {
+        println!();
+    }
+}
+
 fn print_resolution(
     source: &Source,
     plan: &ExecutionPlan,
@@ -6489,8 +6650,13 @@ fn run_executions(
         ));
     }
     if text {
-        print_resolution(source, &plan, !a.selector.is_empty(), ro, &a.exec);
+        if a.exec.resolved.shows_setup() {
+            print_resolution(source, &plan, selector, ro, &a.exec);
+        } else {
+            print_unrun_recipes(source, &plan, selector, &a.exec);
+        }
     }
+    let mut left_out = false;
     // Connection-risk control (DESIGN §43.2, §43.4): every execution is
     // checked, and approvals are spent, before any host is contacted.
     let gate_models: Vec<(String, Model)> = plan
@@ -6501,10 +6667,11 @@ fn run_executions(
                 .model
                 .clone()
                 .unwrap_or_else(|| units[ex.unit].model.clone());
-            let m = match a.exec.skips() {
+            let mut m = match a.exec.skips() {
                 Some(s) => s.filter(ex.unit, m),
                 None => m,
             };
+            m.use_backup_recipients(&a.exec.resolved.backup_recipients);
             (ex.target.name.clone(), m)
         })
         .collect();
@@ -6641,7 +6808,8 @@ fn run_executions(
         let (code, label, json) = match executed {
             Ok(outcome) => {
                 if text {
-                    outcome.render(phase, ro, a.audit_strict, a.audit_detail)?;
+                    outcome.render(phase, ro, a.audit_strict, a.text_level, Head::Printed)?;
+                    left_out |= outcome.leaves_out_details();
                 }
                 (
                     outcome.policy_exit_code(a.audit_strict),
@@ -6687,7 +6855,15 @@ fn run_executions(
         .filter_map(|r| r.exit_code)
         .max_by_key(|c| severity(*c))
         .unwrap_or(0);
-    if text {
+    // The normal output of plan and apply names only the executions that did
+    // not end well or were not run; the closing summary counts the hosts.
+    let listed: Vec<&ExecResult> = results
+        .iter()
+        .filter(|r| a.exec.resolved.shows_setup() || r.exit_code != Some(0))
+        .collect();
+    let table = text && (!listed.is_empty() || a.exec.resolved.shows_setup());
+    let tail = table || a.exec.skips().is_some();
+    if table {
         println!("== executions ==");
         let rw = results
             .iter()
@@ -6699,7 +6875,7 @@ fn run_executions(
             .map(|r| r.target.name.len())
             .max()
             .unwrap_or(0);
-        for r in &results {
+        for r in listed {
             println!(
                 "{:rw$}  {:tw$}  {}  exit={}  {}",
                 sanitize_line(&units[r.unit].label),
@@ -6720,11 +6896,17 @@ fn run_executions(
             results.len() - zero - not_run,
             not_run
         );
+    }
+    if text {
         if let Some(s) = a.exec.skips() {
             println!("{}", s.summary_line(phase.name(), ro.color));
         }
         if !entries.is_empty() {
-            print!("\n{}", summary::render(phase.summary(), &entries, ro.color));
+            // Each execution already ended with an empty line.
+            if tail {
+                println!();
+            }
+            print_summary(phase, &entries, a, ro, left_out);
         }
     } else if a.junit {
         let executions: Vec<junit::Execution> = results
@@ -6810,6 +6992,7 @@ fn run_executions(
             doc["inventory_source"] = serde_json::json!(inventory_source(&a.exec));
         }
         add_run_extras(&mut doc, &a.recipe, &a.exec);
+        add_approval(&mut doc, a);
         println!("{}", serde_json::to_string_pretty(&doc).unwrap());
     }
     Ok(overall)
@@ -6817,18 +7000,29 @@ fn run_executions(
 
 fn execute(
     phase: Phase,
-    model: Model,
+    mut model: Model,
     target: &Target,
     a: &TargetArgs,
     backup_run_id: Option<&str>,
     progress: Arc<dyn ProgressSink>,
     plan_carry: Option<(sinter::engine::PlanCarry, String)>,
 ) -> Result<Outcome, SinterError> {
+    model.use_backup_recipients(&a.exec.resolved.backup_recipients);
     let host = target.name.as_str();
     let loopback = target.loopback;
-    let target = target.spec.clone();
-    let approval = a.risk_run.get().and_then(|m| m.get(host)).cloned();
+    let mut approval = a.risk_run.get().and_then(|m| m.get(host)).cloned();
+    if approval.is_none() && phase == Phase::Apply {
+        approval = own_approval(&model, target, a)?;
+    }
+    if let Some(rec) = &approval {
+        a.approvals_used.borrow_mut().push(serde_json::json!({
+            "host": host,
+            "approval_id": rec["approval_id"],
+            "setting": rec["approval_setting"],
+        }));
+    }
     let wants_store = phase != Phase::Audit && (a.approval_request.is_some() || approval.is_some());
+    let target = target.spec.clone();
     let store = if wants_store {
         Some(sinter::risk::approval::Store::default_location()?)
     } else {
@@ -6935,11 +7129,13 @@ fn execute(
         None
     };
     #[cfg(test)]
-    tests::BETWEEN_REPLAN_AND_APPLY.with(|h| {
-        if let Some(f) = h.borrow_mut().take() {
-            f()
-        }
-    });
+    if phase == Phase::Apply {
+        tests::BETWEEN_REPLAN_AND_APPLY.with(|h| {
+            if let Some(f) = h.borrow_mut().take() {
+                f()
+            }
+        });
+    }
     // SR1 (design §11.8): the apply of an approval runs only with the
     // re-plan's snapshot (same facts, same controller files, same host and
     // boot); nothing is collected or read again.
@@ -7024,8 +7220,10 @@ fn execute(
         Phase::Audit => engine.audit_target_notices(),
         _ => engine.target_notices().to_vec(),
     };
-    for n in notices {
-        eprintln!("sinter: note: {}", sanitize_line(&n.text()));
+    if !a.own_request {
+        for n in notices {
+            eprintln!("sinter: note: {}", sanitize_line(&n.text()));
+        }
     }
     let log = engine.risk_log();
     let outcome = match phase {
@@ -7073,11 +7271,20 @@ fn execute(
             Outcome::Run(Box::new(run?))
         }
     };
+    #[cfg(test)]
+    if let Outcome::Run(r) = &outcome {
+        output_levels_tests::note_commands(&r.commands);
+    }
     if let (Phase::Plan, Some(dir), Some(st), Outcome::Run(report), Some(model)) =
         (phase, &a.approval_request, &store, &outcome, &request_model)
     {
         let key = st.key()?;
         let log = log.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // An apply asks for an approval of its own only when the run needs one:
+        // an R resource, or a change that affects the management connection.
+        if a.own_request && !log.records.iter().any(needs_approval) {
+            return Ok(outcome);
+        }
         let mut content = sinter::risk::engine::content_object(st, &key, host, model, report, &log);
         content["vars"] = approval_vars(a, &key, host, model)?;
         let summary: Vec<serde_json::Value> = log
@@ -7101,9 +7308,146 @@ fn execute(
                 .collect();
         }
         let p = st.write_request(dir, host, content, request_summary)?;
-        eprintln!("approval request written: {}", p.display());
+        if !a.own_request {
+            eprintln!("approval request written: {}", p.display());
+        }
     }
     Ok(outcome)
+}
+
+/// Whether [`sinter::risk::rules::decide`] refuses this planned resource only
+/// for want of an approval.
+fn needs_approval(r: &sinter::risk::engine::RiskRecord) -> bool {
+    r.enforced && (r.class == sinter::risk::RiskClass::R || r.dynamic == "affects")
+}
+
+/// Ids of the enforced R resources of a model, which no apply runs without an
+/// approval, and whether there is any enforced resource that may need one. A
+/// handler is left out: no approval covers one.
+fn approval_needs(
+    model: &Model,
+) -> Result<(std::collections::BTreeSet<String>, bool), SinterError> {
+    use sinter::risk::{Enforcement, RiskClass};
+    let items: Vec<_> = sinter::risk::static_gate(model, None)?
+        .into_iter()
+        .filter(|i| i.enforcement == Enforcement::Enforced && i.class != RiskClass::N)
+        .filter(|i| !i.id.starts_with("handler:"))
+        .collect();
+    let any = !items.is_empty();
+    let always = items
+        .into_iter()
+        .filter(|i| i.class == RiskClass::R)
+        .map(|i| i.id)
+        .collect();
+    Ok((always, any))
+}
+
+/// Approval mode `auto` (DESIGN §43.4): the approval this execution needs, made
+/// the way a person makes one. The plan of `plan --approval-request` writes the
+/// request, `Store::approve_by` checks and approves it and `Store::use_for_run`
+/// spends it; the caller then re-plans, compares and applies as with
+/// `--approval`. `None`: another mode, or nothing here needs an approval; the
+/// apply goes on without one and its own checks decide.
+fn own_approval(
+    model: &Model,
+    target: &Target,
+    a: &TargetArgs,
+) -> Result<Option<serde_json::Value>, SinterError> {
+    let Some(eff) = a
+        .approval_setting
+        .get()
+        .filter(|e| e.mode == sinter::approval_mode::Mode::Auto)
+    else {
+        return Ok(None);
+    };
+    let host = target.name.as_str();
+    let (always, any) = approval_needs(model)?;
+    // A recipe that no approval path accepts may still run when its changes do
+    // not affect the connection, as in every other mode.
+    if !any
+        || (always.is_empty() && approval_path_check(host, model, "no approval was used").is_err())
+    {
+        return Ok(None);
+    }
+    let store = sinter::risk::approval::Store::default_location()?;
+    let dir = store
+        .root()
+        .join(format!("request-{}", sinter::backup::new_run_id()));
+    let plan = TargetArgs {
+        recipe: a.recipe.clone(),
+        selector: a.selector.clone(),
+        exec: a.exec.clone(),
+        verbose: false,
+        format: a.format.clone(),
+        format_given: a.format_given,
+        audit_strict: false,
+        detail: 0,
+        full_detail: false,
+        text_level: Default::default(),
+        junit: false,
+        approval_request: Some(dir.clone()),
+        approvals: Vec::new(),
+        management_path: a.management_path.clone(),
+        accept_risk: a.accept_risk.clone(),
+        require_target_tools: false,
+        mode: None,
+        risk_run: Default::default(),
+        approval_setting: Default::default(),
+        approvals_used: Default::default(),
+        own_request: true,
+    };
+    let planned = execute(
+        Phase::Plan,
+        model.clone(),
+        target,
+        &plan,
+        None,
+        Arc::new(sinter::progress::NoopSink),
+        None,
+    );
+    match planned {
+        Ok(_) => {}
+        // Without an R resource the apply decides itself, as in every mode.
+        Err(e) if always.is_empty() => {
+            eprintln!(
+                "sinter: note: host {}: no approval was made: {}",
+                sanitize_line(host),
+                sanitize_line(&e.message)
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+            return Ok(None);
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+    }
+    let request = dir.join(format!("{host}.request.json"));
+    if !request.exists() {
+        return Ok(None);
+    }
+    let approver = std::env::var("USER").unwrap_or_else(|_| "unknown".into());
+    let rec = store.approve_by(&request, 30 * 60, &approver, |_| Ok(Some(eff.clone())));
+    // The record holds what was approved; the request itself has no reader left.
+    let _ = std::fs::remove_dir_all(&dir);
+    let rec = rec?;
+    let id = rec["approval_id"].as_str().unwrap_or("").to_string();
+    let used = store.use_for_run(&[id], &std::iter::once(host.to_string()).collect())?;
+    Ok(used.into_values().next())
+}
+
+/// The `approval` object of an apply's JSON document: the mode, what named it
+/// and the approvals used. Only when a mode was named for this run or an
+/// approval could be needed, so other documents are unchanged.
+fn add_approval(doc: &mut serde_json::Value, a: &TargetArgs) {
+    let used = a.approvals_used.borrow();
+    let mut v = match a.approval_setting.get() {
+        Some(e) => e.json(),
+        None if used.is_empty() => return,
+        None => serde_json::json!({}),
+    };
+    v["approvals"] = serde_json::json!(*used);
+    doc["approval"] = v;
 }
 
 /// The stderr line of an AB1 refusal (ids and counts only).
@@ -7376,6 +7720,15 @@ fn runs_command(a: RunsArgs) -> Result<u8, SinterError> {
 }
 
 fn approve_command(a: ApproveArgs) -> Result<u8, SinterError> {
+    if a.show_mode {
+        let eff =
+            sinter::approval_mode::effective(a.mode.as_deref(), a.config.as_deref(), a.no_config)?;
+        if a.config.is_none() && !a.no_config {
+            note_unused_parent_project();
+        }
+        println!("{}", sanitize_line(&eff.line()));
+        return Ok(0);
+    }
     if a.request.is_none() {
         return approve_tunnel(&a);
     }
@@ -7386,24 +7739,22 @@ fn approve_command(a: ApproveArgs) -> Result<u8, SinterError> {
     }
     let request = a.request.clone().expect("checked");
     let expires = a.expires.unwrap_or(30);
-    // SAFETY: isatty has no preconditions.
-    let tty = unsafe { libc::isatty(0) == 1 && libc::isatty(1) == 1 };
-    if !tty {
-        return Err(SinterError::schema(
-            "sinter approve needs a terminal on stdin and stdout; approvals are never given by a pipe or a script",
-        ));
-    }
     if expires == 0 || expires > 1440 {
         return Err(SinterError::schema("--expires is 1 to 1440 minutes"));
     }
-    // Before the request is shown: a settings file that cannot be trusted
-    // stops here, it never means another mode.
+    // Before the request is shown.
     use sinter::approval_mode as am;
-    let settings = am::settings_path(
-        std::env::var_os("XDG_CONFIG_HOME"),
-        std::env::var_os("HOME"),
-    );
-    let (wanted, from) = am::resolve(a.mode.as_deref(), settings.as_deref())?;
+    let eff = am::effective(a.mode.as_deref(), a.config.as_deref(), a.no_config)?;
+    if !tty_both() && eff.mode != am::Mode::Auto {
+        return Err(SinterError::schema(format!(
+            "sinter approve needs a terminal on stdin and stdout ({}); only the approval mode auto works without one, and no answer is read from a pipe or a script",
+            eff.line()
+        )));
+    }
+    if a.config.is_none() && !a.no_config {
+        note_unused_parent_project();
+    }
+    println!("{}", sanitize_line(&eff.line()));
     let store = sinter::risk::approval::Store::default_location()?;
     let approver = std::env::var("USER").unwrap_or_else(|_| "unknown".into());
     let rec = store.approve_by(&request, expires * 60, &approver, |req| {
@@ -7485,20 +7836,12 @@ fn approve_command(a: ApproveArgs) -> Result<u8, SinterError> {
                 );
             }
         }
-        let mode = wanted.for_request(am::needs_code(req));
-        println!(
-            "approval mode: {} ({}){}",
-            mode.label(),
-            sanitize_line(&from),
-            if mode == wanted {
-                String::new()
-            } else {
-                format!(
-                    "; {} is not used for a request that can cut the management connection or accepts a risk",
-                    wanted.label()
-                )
-            }
-        );
+        let mode = eff.mode.for_request(am::needs_code(req));
+        if mode != eff.mode {
+            println!(
+                "this request can cut the management connection or accepts a risk: a code is needed"
+            );
+        }
         let mut code = String::new();
         match mode {
             am::Mode::Strict => {
@@ -7512,7 +7855,7 @@ fn approve_command(a: ApproveArgs) -> Result<u8, SinterError> {
             am::Mode::Confirm => print!("approve this plan? [y/N]: "),
             am::Mode::Auto => {
                 println!("approved without a question (approval mode auto)");
-                return Ok(Some(mode));
+                return Ok(Some(eff.clone()));
             }
         }
         std::io::Write::flush(&mut std::io::stdout()).ok();
@@ -7525,7 +7868,11 @@ fn approve_command(a: ApproveArgs) -> Result<u8, SinterError> {
             am::Mode::Confirm => am::is_yes(&line),
             _ => confirms(&line, digest),
         };
-        Ok(yes.then_some(mode))
+        // The mode that was really asked in, with what named the setting.
+        Ok(yes.then_some(am::Effective {
+            mode,
+            source: eff.source.clone(),
+        }))
     })?;
     println!("approved: {}", rec["approval_id"].as_str().unwrap_or("?"));
     Ok(0)
@@ -8015,7 +8362,8 @@ fn backup_secret_gate(
             )
             .collect();
         for (unit, m) in &models {
-            if let Some(msg) = sinter::backup::secret_backup_conflict(&m.backups, &secrets) {
+            let enc = m.backup_encryption();
+            if let Some(msg) = sinter::backup::backup_conflict(&m.backups, &secrets, &enc) {
                 let label = units.get(*unit).map_or("?", |u| u.label.as_str());
                 return Err(SinterError::schema(format!(
                     "{} @ {}: {}; no host was contacted",
@@ -8160,8 +8508,25 @@ fn risk_gate(phase: Phase, a: &TargetArgs, execs: &[(String, Model)]) -> Result<
     } else {
         None
     };
+    let open: Vec<_> = execs
+        .iter()
+        .filter(|(h, _)| !records.contains_key(h))
+        .collect();
+    let auto = phase == Phase::Apply && approval_setting(a, &open)?;
     for (host, model) in execs {
-        let approved: Option<std::collections::BTreeSet<String>> = if phase == Phase::Apply {
+        // In the mode auto the apply gets its approval itself, later and per
+        // execution ([`own_approval`]); everything else is refused here as ever.
+        let own = auto && !records.contains_key(host);
+        let approved: Option<std::collections::BTreeSet<String>> = if own {
+            let (always, _) = approval_needs(model).map_err(|e| SinterError {
+                message: format!("host {}: {}", host, e.message),
+                ..e
+            })?;
+            if !always.is_empty() {
+                approval_path_check(host, model, "no approval was used")?;
+            }
+            Some(always)
+        } else if phase == Phase::Apply {
             Some(
                 records
                     .get(host)
@@ -8227,6 +8592,42 @@ fn risk_gate(phase: Phase, a: &TargetArgs, execs: &[(String, Model)]) -> Result<
     };
     let _ = a.risk_run.set(used);
     Ok(())
+}
+
+/// Settle the approval mode of an apply before any host is contacted, and say
+/// it in one line of text output (JSON has it as a field). Asked for only when it
+/// matters: `--mode` or the project file names one, or a resource may need an
+/// approval that was not given; `open` are the executions without one.
+/// Returns whether it is `auto`.
+fn approval_setting(a: &TargetArgs, open: &[&(String, Model)]) -> Result<bool, SinterError> {
+    use sinter::approval_mode::{effective, Mode, Source};
+    let in_project = a
+        .exec
+        .resolved
+        .project
+        .as_ref()
+        .is_some_and(|p| p.approval_mode.is_some());
+    let needed = open
+        .iter()
+        // What the gate refuses anyway is refused by the gate, not here.
+        .any(|(_, m)| approval_needs(m).is_ok_and(|(_, any)| any));
+    if a.mode.is_none() && !in_project && !needed {
+        return Ok(false);
+    }
+    let eff = effective(
+        a.mode.as_deref(),
+        a.exec.config.as_deref(),
+        a.exec.no_config,
+    )?;
+    let auto = eff.mode == Mode::Auto;
+    // Quiet only for what nobody chose for this run: the default, and a setting
+    // of the user's own that lets nothing pass.
+    let shown = auto || matches!(eff.source, Source::CommandLine | Source::Project(_));
+    if shown && a.format == "text" {
+        println!("{}", sanitize_line(&eff.line()));
+    }
+    let _ = a.approval_setting.set(eff);
+    Ok(auto)
 }
 
 /// The CLI never runs against a scripted target; unit tests of this file do.
@@ -8323,6 +8724,9 @@ fn report_status_code(status: &sinter::engine::AggregateStatus) -> u8 {
         Indeterminate => ErrorKind::Indeterminate.exit_code() as u8,
     }
 }
+
+#[cfg(test)]
+mod output_levels_tests;
 
 #[cfg(test)]
 mod tests {
@@ -8437,7 +8841,7 @@ mod tests {
     }
 
     #[test]
-    fn detail_is_audit_only_and_has_two_levels() {
+    fn detail_has_two_levels_in_audit_plan_and_apply() {
         for (given, want) in [
             (&[][..], 0),
             (&["--detail"], 1),
@@ -8451,17 +8855,19 @@ mod tests {
             (&["--detail", "--full-detail"], 2),
             (&["--full-detail", "-d"], 2),
         ] {
-            let mut line = vec!["sinter", "audit", "r.yaml"];
-            line.extend(given);
-            match Cli::try_parse_from(&line).unwrap().command {
-                Command::Audit(a) => assert_eq!(a.level(), want, "{line:?}"),
-                _ => panic!("not audit"),
+            for command in ["audit", "plan", "apply"] {
+                let mut line = vec!["sinter", command, "r.yaml"];
+                line.extend(given);
+                let a = match Cli::try_parse_from(&line).unwrap().command {
+                    Command::Audit(a) => a.target,
+                    Command::Plan(a) | Command::Apply(a) => a,
+                    _ => panic!("{line:?}"),
+                };
+                assert_eq!(a.level(), want, "{line:?}");
             }
         }
-        for command in ["plan", "apply", "validate"] {
-            for o in ["--detail", "-d", "-dd", "--full-detail"] {
-                assert!(Cli::try_parse_from(["sinter", command, "r.yaml", o]).is_err());
-            }
+        for o in ["--detail", "-d", "-dd", "--full-detail"] {
+            assert!(Cli::try_parse_from(["sinter", "validate", "r.yaml", o]).is_err());
         }
     }
 
@@ -10650,7 +11056,10 @@ resources:
     #[test]
     fn approve_needs_a_terminal() {
         let e = approve_command(ApproveArgs {
-            mode: None,
+            mode: Some("confirm".into()),
+            show_mode: false,
+            config: None,
+            no_config: true,
             request: Some(std::path::PathBuf::from("/nonexistent")),
             expires: Some(30),
             show: None,
@@ -10668,7 +11077,10 @@ resources:
     fn tunnel_approval_options_are_separate_from_local_approval() {
         // --key and --store belong to tunnel approvals only.
         let e = approve_command(ApproveArgs {
-            mode: None,
+            mode: Some("confirm".into()),
+            show_mode: false,
+            config: None,
+            no_config: true,
             request: Some(std::path::PathBuf::from("/nonexistent")),
             expires: None,
             show: None,
@@ -15091,5 +15503,425 @@ resources:
         );
         assert!(e.message.contains("symbolic link"), "{}", e.message);
         assert_eq!(run.untouched_targets, 1, "contacted");
+    }
+
+    // -----------------------------------------------------------------------
+    // v1.24.0 B1: apply in the approval mode auto (DESIGN §43.4)
+    // -----------------------------------------------------------------------
+
+    type Nm = std::sync::Arc<std::sync::Mutex<sinter::fakesys::FakeNm>>;
+
+    /// mgmt (eth0, the management connection) and lan (eth1).
+    fn b1_nm() -> Nm {
+        use sinter::fakesys::FakeNm;
+        let mut n = FakeNm::default();
+        let mut m = FakeNm::profile("mgmt", "eth0");
+        for (k, v) in [
+            ("ipv4.method", "manual"),
+            ("ipv4.addresses", "192.0.2.10/24"),
+            ("ipv4.gateway", "192.0.2.1"),
+            ("ipv6.method", "ignore"),
+        ] {
+            m.insert(k.into(), v.into());
+        }
+        let id = n.add(m);
+        n.activate(&id, "eth0");
+        let mut l = FakeNm::profile("lan", "eth1");
+        l.insert("ipv4.method".into(), "manual".into());
+        l.insert("ipv4.addresses".into(), "198.51.100.10/24".into());
+        l.insert("ipv6.method".into(), "ignore".into());
+        n.add(l);
+        std::sync::Arc::new(std::sync::Mutex::new(n))
+    }
+
+    fn b1_target(n: &Nm) -> FakeTarget {
+        let mut t = base().as_root().with_nm(n.clone());
+        t.manager.net = sinter::fakesys::FakeNet {
+            ssh_connection: Some("203.0.113.9 50000 192.0.2.10 22".into()),
+            host_key_sha256: Some("bb".repeat(32)),
+            ssh_user: Some("admin".into()),
+            ss: Some("0 0 192.0.2.10:22 203.0.113.9:50000\n".into()),
+            ip_addr: Some(
+                "2: eth0    inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0\n".into(),
+            ),
+            default_route: Some("203.0.113.9 from 192.0.2.10 via 192.0.2.1 dev eth0\n".into()),
+            reconnect: Some(true),
+            ..Default::default()
+        };
+        t
+    }
+
+    /// Changes the gateway of the management connection: needs an approval.
+    const B1_MGMT: &str = "version: 1\nresources:\n  - id: m\n    type: nm_connection\n    with: { name: mgmt, active: true, ipv4: { method: manual, addresses: [192.0.2.10/24], gateway: 192.0.2.254 } }\n";
+    /// Another profile: no approval in any mode.
+    const B1_LAN: &str = "version: 1\nresources:\n  - id: l\n    type: nm_connection\n    with: { name: lan, ipv4: { dns: [192.0.2.53] } }\n";
+    /// A value from a fact: refused before contact without an approval.
+    const B1_FACT: &str = "version: 1\nresources:\n  - id: l\n    type: nm_connection\n    with: { name: lan, zone: \"{{ facts.os.id }}\" }\n";
+
+    fn b1_muts(n: &Nm) -> usize {
+        n.lock().unwrap().mutations.len()
+    }
+
+    fn b1_code(r: &Result<u8, SinterError>) -> i32 {
+        match r {
+            Ok(c) => i32::from(*c),
+            Err(e) => e.kind.exit_code(),
+        }
+    }
+
+    fn b1_ledger(fx: &ApprovalFx) -> Vec<serde_json::Value> {
+        fx.store().ledger_lines().unwrap_or_default()
+    }
+
+    /// `apply` in the mode auto with as many scripted targets as it may take.
+    fn b1_auto(fx: &ApprovalFx, n: &Nm, argv: &[&str]) -> VarsRun {
+        let mut a = argv.to_vec();
+        a.extend_from_slice(&["--host", "web01", "--mode", "auto"]);
+        fx.run_on(Phase::Apply, &a, (0..3).map(|_| b1_target(n)).collect())
+    }
+
+    #[test]
+    fn b1_auto_apply_makes_approves_and_uses_its_own_approval() {
+        let fx = ApprovalFx::new();
+        let r = fx.write("r.yaml", B1_MGMT);
+        let n = b1_nm();
+        let run = b1_auto(&fx, &n, &[&r]);
+        assert_eq!(run.result.as_ref().map_err(|e| e.message.clone()), Ok(&0));
+        // The plan of the request, the re-plan and the apply.
+        assert_eq!(run.untouched_targets, 0);
+        assert_eq!(
+            n.lock().unwrap().find("mgmt").unwrap()["ipv4.gateway"],
+            "192.0.2.254"
+        );
+        assert_eq!(
+            n.lock().unwrap().checkpoint_calls,
+            ["create", "destroy"],
+            "the same guarded procedure as with --approval"
+        );
+        let all = fx.store().list().unwrap();
+        assert_eq!(all.len(), 1);
+        let (rec, state) = &all[0];
+        assert_eq!(state.to_string(), "used");
+        assert_eq!(rec["host"], "web01");
+        assert_eq!(rec["approval_mode"], "auto");
+        assert_eq!(
+            rec["approval_setting"],
+            serde_json::json!({"mode": "auto", "source": "command_line"})
+        );
+        assert_eq!(
+            rec["expires_at"].as_u64().unwrap() - rec["approved_at"].as_u64().unwrap(),
+            30 * 60
+        );
+        let id = rec["approval_id"].as_str().unwrap().to_string();
+        let ev = ledger_events(&fx, &id);
+        let at = |e: &str| {
+            ev.iter()
+                .position(|x| x == e)
+                .unwrap_or_else(|| panic!("{e}: {ev:?}"))
+        };
+        assert!(
+            at("approved") < at("used") && at("used") < at("applied"),
+            "{ev:?}"
+        );
+        let line = b1_ledger(&fx)
+            .into_iter()
+            .find(|l| l["event"] == "approved")
+            .unwrap();
+        assert_eq!(line["approval_setting"]["source"], "command_line");
+        // The spent approval is no use to anybody.
+        let again = fx.run_on(
+            Phase::Apply,
+            &[&r, "--host", "web01", "--approval", &id],
+            vec![b1_target(&n)],
+        );
+        assert!(again.result.is_err());
+        assert_eq!(again.untouched_targets, 1, "contacted");
+        // Nothing left to change: no approval is made.
+        let muts = b1_muts(&n);
+        let run = b1_auto(&fx, &n, &[&r]);
+        assert_eq!(run.result.as_ref().map_err(|e| e.message.clone()), Ok(&0));
+        assert_eq!(b1_muts(&n), muts);
+        assert_eq!(fx.store().list().unwrap().len(), 1);
+        // No request file stays in the store.
+        assert!(!std::fs::read_dir(fx.store().root()).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("request-")));
+    }
+
+    #[test]
+    fn b1_without_auto_the_same_apply_stops_and_never_asks() {
+        for mode in ["confirm", "short", "strict"] {
+            let fx = ApprovalFx::new();
+            let n = b1_nm();
+            let r = fx.write("r.yaml", B1_MGMT);
+            let argv = [r.as_str(), "--host", "web01", "--mode", mode];
+            let run = fx.run_on(Phase::Apply, &argv, vec![b1_target(&n)]);
+            assert_ne!(b1_code(&run.result), 0, "{mode}");
+            assert_eq!(b1_muts(&n), 0, "{mode}");
+            let r = fx.write("f.yaml", B1_FACT);
+            let argv = [r.as_str(), "--host", "web01", "--mode", mode];
+            let run = fx.run_on(Phase::Apply, &argv, vec![b1_target(&n)]);
+            let e = run.result.unwrap_err();
+            assert_eq!(e.kind.exit_code(), 2);
+            assert!(e.message.contains("need an approval"), "{}", e.message);
+            assert_eq!(run.untouched_targets, 1, "contacted");
+            assert!(fx.store().list().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn b1_auto_runs_a_resource_that_is_refused_before_contact_without_an_approval() {
+        let fx = ApprovalFx::new();
+        let n = b1_nm();
+        let r = fx.write("f.yaml", B1_FACT);
+        let run = b1_auto(&fx, &n, &[&r]);
+        assert_eq!(run.result.as_ref().map_err(|e| e.message.clone()), Ok(&0));
+        assert_eq!(b1_muts(&n), 1);
+        assert_eq!(fx.store().list().unwrap()[0].1.to_string(), "used");
+    }
+
+    #[test]
+    fn b1_a_change_that_needs_no_approval_gets_none_in_any_mode() {
+        for mode in ["confirm", "auto"] {
+            let fx = ApprovalFx::new();
+            let n = b1_nm();
+            let r = fx.write("l.yaml", B1_LAN);
+            let argv = [r.as_str(), "--host", "web01", "--mode", mode];
+            let run = fx.run_on(Phase::Apply, &argv, (0..2).map(|_| b1_target(&n)).collect());
+            assert_eq!(run.result.as_ref().map_err(|e| e.message.clone()), Ok(&0));
+            assert_eq!(b1_muts(&n), 1, "{mode}");
+            assert!(!fx.store_text().contains("approval_id"), "{mode}");
+        }
+    }
+
+    /// The outcome of a person's approval (plan, approve, apply --approval).
+    fn b1_by_hand(
+        fx: &ApprovalFx,
+        argv: &[&str],
+        target: &dyn Fn() -> FakeTarget,
+        between: &dyn Fn(),
+    ) -> Result<u8, SinterError> {
+        let dir = fx.state.path().join("by-hand").display().to_string();
+        let mut a = argv.to_vec();
+        a.extend_from_slice(&["--host", "web01", "--approval-request", &dir]);
+        let code = fx.run_on(Phase::Plan, &a, vec![target()]).result?;
+        let req = std::path::Path::new(&dir).join("web01.request.json");
+        if code != 0 || !req.exists() {
+            return Ok(code);
+        }
+        let rec = fx.store().approve(&req, 600, "test", |_| Ok(true))?;
+        between();
+        let id = rec["approval_id"].as_str().unwrap().to_string();
+        let mut a = argv.to_vec();
+        a.extend_from_slice(&["--host", "web01", "--approval", &id]);
+        fx.run_on(Phase::Apply, &a, vec![target(), target()]).result
+    }
+
+    #[test]
+    fn b1_every_other_refusal_is_the_same_in_auto() {
+        type Change = fn(&mut FakeTarget);
+        let none: Change = |_| {};
+        let r = |s: &str| s.to_string();
+        let first = |body: &str| B1_FACT.replace("resources:\n", &format!("resources:\n{body}"));
+        let cases: Vec<(&str, String, Vec<&str>, Change, &str)> = vec![
+            ("a wrong value", B1_MGMT.replace("[192.0.2.10/24]", "[nonsense]"), vec![], none, "ipv4.addresses"),
+            ("an unknown key", B1_MGMT.replace("active: true", "active: true, mode: auto"), vec![], none, "mode"),
+            ("a recipe with a mode", format!("{B1_MGMT}approval: {{mode: auto}}\n"), vec![], none, "approval"),
+            ("a volatile fact", B1_FACT.replace("facts.os.id", "facts.uptime_seconds"), vec![], none, "facts.uptime_seconds"),
+            ("an unknown rule", r(B1_FACT), vec!["--accept-risk", "no-such-rule"], none, "unknown rule"),
+            ("not root, no sudo", first("  - id: h\n    type: hostname\n    with: { name: other.test }\n"), vec![], |t| { t.uid = 1000; t.gid = 1000; }, ""),
+            ("a failed backup", B1_FACT.replace("resources:", "backup:\n  paths: [/etc/perf/kept]\nresources:"), vec![], |t| *t = t.clone().with_fs_file("/etc/perf/kept", "x"), "backup"),
+            ("unknown management path", r(B1_FACT), vec![], |t| t.manager.net.ssh_connection = None, ""),
+            ("an unknown target", r(B1_FACT), vec!["--config", "/nonexistent/sinter.yaml"], none, "/nonexistent"),
+            (
+                "a later activation",
+                B1_MGMT.replace("active: true, ", ""),
+                vec![],
+                none,
+                "",
+            ),
+            (
+                "a missing allowance",
+                first("  - id: open\n    type: file\n    accept_risk: [writable-parent]\n    with: { path: /etc/open/a, content: \"a\\n\" }\n"),
+                vec![],
+                |t| {
+ t.fs.as_mut().unwrap().mkdir_node("/etc/open", 0o777, 0, 0) },
+                "--accept-risk",
+            ),
+        ];
+        let mut bad = Vec::new();
+        for (name, recipe, extra, change, want) in cases {
+            let n = b1_nm();
+            let target = || {
+                let mut t = b1_target(&n);
+                change(&mut t);
+                t
+            };
+            let hand = {
+                let fx = ApprovalFx::new();
+                let p = fx.write("r.yaml", &recipe);
+                let mut a = vec![p.as_str()];
+                a.extend(&extra);
+                b1_by_hand(&fx, &a, &target, &|| {})
+            };
+            let hand_muts = b1_muts(&n);
+            let fx = ApprovalFx::new();
+            let p = fx.write("r.yaml", &recipe);
+            let mut a = vec![p.as_str()];
+            a.extend(&extra);
+            a.extend_from_slice(&["--host", "web01", "--mode", "auto"]);
+            let auto = fx
+                .run_on(Phase::Apply, &a, vec![target(), target(), target()])
+                .result;
+            let text = |r: &Result<u8, SinterError>| match r {
+                Ok(c) => format!("exit {c}"),
+                Err(e) => e.message.clone(),
+            };
+            let same = b1_code(&hand) != 0 && b1_code(&auto) == b1_code(&hand);
+            if !same || !text(&auto).contains(want) || hand_muts + b1_muts(&n) != 0 {
+                bad.push(format!(
+                    "{name}: by hand: {} ({}); auto: {} ({}); {hand_muts} and {} changes",
+                    b1_code(&hand),
+                    text(&hand),
+                    b1_code(&auto),
+                    text(&auto),
+                    b1_muts(&n)
+                ));
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    #[test]
+    fn b1_auto_stops_when_the_recovery_or_the_approved_state_is_gone() {
+        // No checkpoint: the change is refused, approved or not.
+        let fx = ApprovalFx::new();
+        let r = fx.write("r.yaml", B1_MGMT);
+        let n = b1_nm();
+        n.lock().unwrap().checkpoint_api = false;
+        let run = b1_auto(&fx, &n, &[&r]);
+        assert_ne!(b1_code(&run.result), 0);
+        assert_eq!(b1_muts(&n), 0);
+        drop(fx);
+        // The profile changes between the re-plan and the apply.
+        let fx = ApprovalFx::new();
+        let r = fx.write("r.yaml", B1_MGMT);
+        let n = b1_nm();
+        let other = n.clone();
+        BETWEEN_REPLAN_AND_APPLY.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                let mut g = other.lock().unwrap();
+                let i = g
+                    .profiles
+                    .iter()
+                    .position(|p| p["connection.id"] == "mgmt")
+                    .unwrap();
+                g.profiles[i].insert("ipv4.dns".into(), "192.0.2.99".into());
+            }))
+        });
+        let run = b1_auto(&fx, &n, &[&r]);
+        let left = BETWEEN_REPLAN_AND_APPLY.with(|h| h.borrow_mut().take());
+        assert!(left.is_none(), "the hook ran");
+        assert_ne!(b1_code(&run.result), 0);
+        assert_eq!(b1_muts(&n), 0);
+        drop(fx);
+        // The host changes between the request's plan and the re-plan.
+        let fx = ApprovalFx::new();
+        let r = fx.write("r.yaml", B1_MGMT);
+        let n = b1_nm();
+        let mut other = b1_target(&n);
+        other.hostname = "elsewhere.test".into();
+        let run = fx.run_on(
+            Phase::Apply,
+            &[&r, "--host", "web01", "--mode", "auto"],
+            vec![b1_target(&n), other, b1_target(&n)],
+        );
+        assert_ne!(b1_code(&run.result), 0);
+        assert_eq!(b1_muts(&n), 0);
+    }
+
+    #[test]
+    fn b1_the_project_file_makes_apply_automatic_and_a_bad_one_stops_it() {
+        let fx = ApprovalFx::new();
+        let r = fx.write("r.yaml", B1_MGMT);
+        let p = fx.write("sinter.yaml", "version: 1\napproval: {mode: auto}\n");
+        let set = |m| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(m)).unwrap()
+        };
+        let argv = [r.as_str(), "--host", "web01", "--config", p.as_str()];
+        let go = |n: &Nm, extra: &[&str]| {
+            let mut a = argv.to_vec();
+            a.extend(extra);
+            fx.run_on(Phase::Apply, &a, (0..3).map(|_| b1_target(n)).collect())
+        };
+        // A file others can write stops the run, also when --mode decides.
+        set(0o666);
+        let n = b1_nm();
+        for extra in [[].as_slice(), &["--mode", "confirm"], &["--mode", "auto"]] {
+            let run = go(&n, extra);
+            let e = run.result.unwrap_err();
+            assert_eq!(e.kind.exit_code(), 2);
+            assert!(e.message.contains("writable by group"), "{}", e.message);
+            assert_eq!(run.untouched_targets, 3, "contacted");
+        }
+        set(0o600);
+        // The command line goes first.
+        assert_ne!(b1_code(&go(&n, &["--mode", "confirm"]).result), 0);
+        assert_eq!(b1_muts(&n), 0);
+        let run = go(&n, &[]);
+        assert_eq!(run.result.as_ref().map_err(|e| e.message.clone()), Ok(&0));
+        assert!(b1_muts(&n) > 0);
+        let (rec, _) = fx.store().list().unwrap().remove(0);
+        assert_eq!(rec["approval_setting"]["source"], "project_file");
+        assert!(rec["approval_setting"]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("sinter.yaml"));
+    }
+
+    #[test]
+    fn b1_mode_is_for_apply_only_and_the_remote_paths_never_read_it() {
+        let a = target_args(Phase::Plan, &["r.yaml", "--mode", "auto"]);
+        let e = run_phase(Phase::Plan, &a).unwrap_err();
+        assert!(e.message.contains("--mode is for apply"), "{}", e.message);
+        // No source file of the MCP server, the tunnel, the runner or the engine
+        // names the setting or its reader.
+        fn walk(p: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(p).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        walk(&src, &mut files);
+        let mut seen = 0;
+        for f in files {
+            let rel = f.strip_prefix(&src).unwrap().display().to_string();
+            let remote = ["operate", "mcp", "serve", "plugin", "engine"]
+                .iter()
+                .any(|p| rel.starts_with(p))
+                || rel == "risk/engine.rs";
+            if !remote {
+                continue;
+            }
+            seen += 1;
+            let text = std::fs::read_to_string(&f).unwrap();
+            for word in [
+                "approval_mode::",
+                "load_project_for_approval",
+                ".approve_by(",
+            ] {
+                assert!(!text.contains(word), "{rel}: {word}");
+            }
+        }
+        assert!(seen > 10, "{seen}");
     }
 }

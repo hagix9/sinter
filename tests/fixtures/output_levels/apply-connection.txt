@@ -1,0 +1,19 @@
+== Sinter APPLY ==
+target facts: hostname=ubuntu2404.test os=Ubuntu family=debian version=24.04 arch=x86_64
+
+CHANGED  sshd [file] known/normal 
+    note: WARNING: privileged path: this resource creates, replaces or removes a path below /etc/ssh; review it before apply
+
+summary: 1 changed, 0 possible, 0 failed, 0 indeterminate, 1 total
+status: success
+
+== Sinter APPLY SUMMARY ==
+HOST         OK  CHANGED  FAILED  RESULT
+localhost     0        1       0  SUCCESS
+
+CHANGED RESOURCES (1)
+localhost
+  file: /etc/ssh/sshd_config
+
+RESULT: SUCCESS
+Hosts: 1 / OK: 0 / Changed: 1 / Failed: 0

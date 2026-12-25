@@ -147,26 +147,26 @@ fn a_service_directory_as_a_store_gets_one_directory_and_keeps_its_files() {
         let r = apply(&format!("  directory: {store}\n  paths: [/srv/app/a]\n"), t).unwrap();
         assert_eq!(r.status, AggregateStatus::Success, "{store}");
         let after = snapshot(&r.fake_fs.as_ref().unwrap().nodes);
-        let run = format!("{store}/run");
+        let run = format!("{store}/localhost");
         // Every entry that existed is what it was: nothing replaced, nothing chmodded.
         for (p, v) in &before {
             assert_eq!(after.get(p), Some(v), "{store}: {p} changed");
         }
-        // What is new is the run directory and what lies inside it, and the resource.
+        // What is new is the host's directory and what lies inside it, and the resource.
         for p in after.keys().filter(|p| !before.contains_key(*p)) {
             assert!(
                 p == &run || p.starts_with(&format!("{run}/")) || p == "/srv/new",
                 "{store}: {p} is new"
             );
         }
-        // Directly in the store the only new name is the run id, and it is a directory
+        // Directly in the store the only new name is the host, and it is a directory
         // of mode 0700: no file a service could load appears at that level.
         let n = &r.fake_fs.as_ref().unwrap().nodes[&run];
         assert!(matches!(n.kind, FakeKind::Dir), "{store}");
         assert_eq!(n.mode & 0o777, 0o700, "{store}");
         assert_eq!(
             r.backup.as_ref().unwrap().entries[0].destination.as_deref(),
-            Some(format!("{run}/srv/app/a").as_str())
+            Some(format!("{run}/latest/srv/app/a").as_str())
         );
     }
 }
@@ -197,10 +197,16 @@ fn nothing_is_written_through_a_link_planted_at_the_run_directory() {
     let mut t = base();
     let fs = t.fs.as_mut().unwrap();
     fs.mkdir_node("/var/backups/s", 0o700, 0, 0);
-    fs.put_symlink("/var/backups/s/run", "/etc", 0, 0);
-    let e = apply("  directory: /var/backups/s\n  paths: [/srv/app/a]\n", t)
-        .err()
-        .unwrap();
+    let host = "/var/backups/s/localhost";
+    fs.mkdir_node(host, 0o700, 0, 0);
+    fs.put_file(&format!("{host}/.sinter-host"), b"localhost", 0o600, 0, 0);
+    fs.put_symlink(&format!("{host}/run"), "/etc", 0, 0);
+    let e = apply(
+        "  timestamp: true\n  directory: /var/backups/s\n  paths: [/srv/app/a]\n",
+        t,
+    )
+    .err()
+    .unwrap();
     assert!(e.message.contains("collision"), "{}", e.message);
     assert!(
         e.message.contains("no resource was executed"),
@@ -208,6 +214,25 @@ fn nothing_is_written_through_a_link_planted_at_the_run_directory() {
         e.message
     );
     assert!(e.backup.as_ref().unwrap().directories.is_empty());
+    // Nor at the host's directory or in its mirror of the paths, by default.
+    for (link, says) in [
+        (host, "symlink"),
+        ("/var/backups/s/localhost/latest", "lies below"),
+    ] {
+        let mut t = base();
+        let fs = t.fs.as_mut().unwrap();
+        fs.mkdir_node("/var/backups/s", 0o700, 0, 0);
+        if link != host {
+            fs.mkdir_node(host, 0o700, 0, 0);
+            fs.put_file(&format!("{host}/.sinter-host"), b"localhost", 0o600, 0, 0);
+        }
+        fs.put_symlink(link, "/etc", 0, 0);
+        let e = apply("  directory: /var/backups/s\n  paths: [/srv/app/a]\n", t)
+            .err()
+            .unwrap();
+        assert!(e.message.contains(says), "{link}: {}", e.message);
+        assert!(e.message.contains("no resource was executed"));
+    }
 }
 
 #[test]
@@ -237,7 +262,15 @@ fn a_second_store_that_fails_leaves_the_first_empty_named_and_harmless() {
             |t| {
                 let fs = t.fs.as_mut().unwrap();
                 fs.mkdir_node("/var/backups/taken", 0o700, 0, 0);
-                fs.mkdir_node("/var/backups/taken/run", 0o700, 0, 0);
+                fs.mkdir_node("/var/backups/taken/localhost", 0o700, 0, 0);
+                fs.put_file(
+                    "/var/backups/taken/localhost/.sinter-host",
+                    b"localhost",
+                    0o600,
+                    0,
+                    0,
+                );
+                fs.mkdir_node("/var/backups/taken/localhost/run", 0o700, 0, 0);
             },
             "collision",
         ),
@@ -247,7 +280,7 @@ fn a_second_store_that_fails_leaves_the_first_empty_named_and_harmless() {
         prepare(&mut t);
         let e = apply(
             &format!(
-                "  paths:\n    - {{ path: /srv/app/a, directory: /var/backups/good }}\n    - {{ path: /srv/app/b, directory: {second} }}\n"
+                "  timestamp: true\n  paths:\n    - {{ path: /srv/app/a, directory: /var/backups/good }}\n    - {{ path: /srv/app/b, directory: {second} }}\n"
             ),
             t,
         )
@@ -259,10 +292,21 @@ fn a_second_store_that_fails_leaves_the_first_empty_named_and_harmless() {
             "{}",
             e.message
         );
-        assert!(e.message.contains("/var/backups/good/run"), "{}", e.message);
+        assert!(
+            e.message.contains("/var/backups/good/localhost/run"),
+            "{}",
+            e.message
+        );
         let b = e.backup.as_ref().unwrap();
-        assert_eq!(b.directories, ["/var/backups/good/run"], "{second}");
-        assert_eq!(b.directory.as_deref(), Some("/var/backups/good/run"));
+        assert_eq!(
+            b.directories,
+            ["/var/backups/good/localhost/run"],
+            "{second}"
+        );
+        assert_eq!(
+            b.directory.as_deref(),
+            Some("/var/backups/good/localhost/run")
+        );
         // Nothing was copied before the stores were all ready.
         for entry in &b.entries {
             assert_eq!(entry.status.label(), "not_run", "{second}");
@@ -278,7 +322,7 @@ fn a_copy_that_fails_midway_is_reported_and_a_new_run_is_safe() {
     fs.put_file("/var/lib/pgsql/linked", b"x", 0o600, 26, 26);
     fs.put_hardlink("/var/lib/pgsql/linked", "/var/lib/pgsql/second");
     let e = apply(
-        "  paths:\n    - { path: /srv/app/a, directory: /var/backups/one }\n    - { path: /var/lib/pgsql/linked, directory: /var/backups/two }\n    - { path: /srv/app/b, directory: /var/backups/three }\n",
+        "  timestamp: true\n  paths:\n    - { path: /srv/app/a, directory: /var/backups/one }\n    - { path: /var/lib/pgsql/linked, directory: /var/backups/two }\n    - { path: /srv/app/b, directory: /var/backups/three }\n",
         t.clone(),
     )
     .err()
@@ -295,14 +339,14 @@ fn a_copy_that_fails_midway_is_reported_and_a_new_run_is_safe() {
     assert_eq!(b.entries[0].status.label(), "backed_up");
     assert_eq!(
         b.entries[0].destination.as_deref(),
-        Some("/var/backups/one/run/srv/app/a")
+        Some("/var/backups/one/localhost/run/srv/app/a")
     );
     assert_eq!(b.entries[1].status.label(), "failed");
     assert_eq!(b.entries[2].status.label(), "not_run");
     // A repeat with the same run id cannot reuse what was left; a new one is apart.
     let r = run_id(
         Mode::Apply,
-        "  paths:\n    - { path: /srv/app/a, directory: /var/backups/one }\n",
+        "  timestamp: true\n  paths:\n    - { path: /srv/app/a, directory: /var/backups/one }\n",
         "again",
         t,
     )
@@ -312,7 +356,7 @@ fn a_copy_that_fails_midway_is_reported_and_a_new_run_is_safe() {
 
 #[test]
 fn the_same_run_id_again_is_a_collision_and_the_first_backup_stands() {
-    let backup = "  directory: /var/backups/s\n  paths: [/srv/app/a]\n";
+    let backup = "  timestamp: true\n  directory: /var/backups/s\n  paths: [/srv/app/a]\n";
     let first = apply(backup, base()).unwrap();
     let nodes = first.fake_fs.as_ref().unwrap().nodes.clone();
     let mut t = base();
@@ -320,7 +364,7 @@ fn the_same_run_id_again_is_a_collision_and_the_first_backup_stands() {
     let e = apply(backup, t).err().unwrap();
     assert!(e.message.contains("collision"), "{}", e.message);
     assert!(e.backup.as_ref().unwrap().directories.is_empty());
-    assert!(nodes.contains_key("/var/backups/s/run/srv/app/a"));
+    assert!(nodes.contains_key("/var/backups/s/localhost/run/srv/app/a"));
 }
 
 #[test]
@@ -334,7 +378,7 @@ fn hosts_keep_their_own_copies_under_one_store_name() {
             .as_ref()
             .unwrap()
             .nodes
-            .contains_key("/var/backups/s/run/srv/app/a"));
+            .contains_key("/var/backups/s/localhost/latest/srv/app/a"));
     }
 }
 
@@ -356,9 +400,9 @@ fn the_account_reads_and_root_writes_in_every_store_and_order() {
         // Every store and run directory is root's and private.
         for d in [
             "/var/backups/one",
-            "/var/backups/one/run",
+            "/var/backups/one/localhost",
             "/var/backups/two",
-            "/var/backups/two/run",
+            "/var/backups/two/localhost",
         ] {
             assert_eq!(
                 (fs.nodes[d].uid, fs.nodes[d].mode & 0o777),
@@ -372,8 +416,11 @@ fn the_account_reads_and_root_writes_in_every_store_and_order() {
             if program(c) == "setpriv" {
                 assert!(!text.contains("/var/backups"), "{text}");
             }
-            // Root never names the account's file, except through the fixed script.
-            if text.contains("/var/lib/pgsql/.pgpass") {
+            // Root never names the account's file, except through the fixed script
+            // (`latest/...` is the name of the copy inside the store).
+            let names =
+                |a: &String| a.contains("/var/lib/pgsql/.pgpass") && !a.starts_with("latest/");
+            if c.args.iter().any(names) {
                 assert!(
                     program(c) == "setpriv" || text.contains("[fsbackup.sh"),
                     "{} {text}",

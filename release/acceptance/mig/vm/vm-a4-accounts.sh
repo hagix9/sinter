@@ -95,7 +95,7 @@ install -m 0440 -o root -g root $A4/dropin $DROPIN
 if [ $IS_EL = 1 ]; then restorecon $DROPIN; else selinux_na "restorecon $DROPIN"; fi
 # pl NAME RECIPE CONN...: plan only, bounded
 pl() { local name=$1 r=$2; shift 2
-  (cd $A4 && timeout -k 10 $T $S plan "$r" "$@") > $W/out-$name.txt 2>&1; local rc=$?
+  (cd $A4 && timeout -k 10 $T $S plan "$r" "$@" -dd) > $W/out-$name.txt 2>&1; local rc=$?
   echo "-- case $name: rc=$rc (124 = timed out)"
   show_out $W/out-$name.txt
   echo "   OBS $name fixed-message lines: $(grep -c 'the expiry fence cannot be applied to the account used to connect or to uid 0' $W/out-$name.txt)"; }

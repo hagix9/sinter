@@ -94,7 +94,9 @@ drop-in（`sshd_config.d/*.conf`、`rsyslog.d/*.conf`）では、drop-in が解�
 - `program` は絶対パスでなければなりません。`program`/`args` は `vars`/`facts`
   を補間できます。`sensitive` な変数から導かれる値を使うとリソースが
   sensitive になり、検証コマンドの出力は表示されません。
-- `validate` を書かなければ、従来どおり公開されます。
+- `validate` を書かなければ、従来どおり公開されます。ただし v1.24.0 から、`/etc/sudoers` と
+  `/etc/sudoers.d` のファイルは、その場合も `/usr/sbin/visudo -cf` で検査します。先に sudo を
+  インストールしてください。
 
 ### staging ファイルを引数の中に置く（`{{ staged }}`）
 

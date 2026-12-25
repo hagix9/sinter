@@ -143,7 +143,7 @@ mod target {
 
     fn store_run_dir(id: &str) -> PathBuf {
         PathBuf::from(std::env::var("HOME").unwrap())
-            .join(".sinter/backups")
+            .join(".sinter/backups/localhost")
             .join(id)
     }
 
@@ -161,7 +161,8 @@ mod target {
         String::from_utf8(buf).unwrap()
     }
 
-    /// A file resource that overwrites `path`, plus the declared backups.
+    /// A file resource that overwrites `path`, plus the declared backups, kept
+    /// in a directory per run (the layout these tests are about).
     fn change_recipe(dir: &Path, backups: &[String], path: &Path) -> PathBuf {
         let list = backups
             .iter()
@@ -171,7 +172,7 @@ mod target {
             dir,
             "r.yaml",
             &format!(
-                "version: 1\nbackup:\n  paths:\n{}resources:\n  - id: f\n    type: file\n    with:\n      path: {}\n      content: new\n",
+                "version: 1\nbackup:\n  timestamp: true\n  paths:\n{}resources:\n  - id: f\n    type: file\n    with:\n      path: {}\n      content: new\n",
                 list,
                 path.display()
             ),

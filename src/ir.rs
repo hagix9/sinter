@@ -165,8 +165,8 @@ pub const TOP_LEVEL_FIELDS: &[&str] = &[
 /// Fields of one `plugins` entry.
 pub const PLUGIN_REF_FIELDS: &[&str] = &["id", "version"];
 /// Fields of the top-level `backup` map.
-pub const BACKUP_FIELDS: &[&str] = &["paths", "directory", "timestamp"];
-pub const BACKUP_PATH_FIELDS: &[&str] = &["path", "directory", "resources"];
+pub const BACKUP_FIELDS: &[&str] = &["paths", "directory", "timestamp", "recipients"];
+pub const BACKUP_PATH_FIELDS: &[&str] = &["path", "directory", "resources", "encrypt"];
 /// Fields of the top-level `targets` map.
 pub const TARGET_FIELDS: &[&str] = &["hosts", "groups"];
 pub const COMMON_RESOURCE_FIELDS: &[&str] = &[
