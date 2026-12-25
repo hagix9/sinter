@@ -3,8 +3,13 @@ title: AlmaLinux
 description: AlmaLinux 9 / 10 x86_64 管理対象ガイド — dnf バックエンド。
 ---
 
-AlmaLinux 9 と AlmaLinux 10 の x86_64 はサポートされ、受入検証済みの
+AlmaLinux 9 と AlmaLinux 10 の x86_64 は、サポートされる
 管理対象です。どちらも **dnf** パッケージバックエンドを使います。
+
+**v1.23.0:** AlmaLinux 9 と AlmaLinux 10 の対応は続いていますが、v1.23.0 のリリース受入では実行していません（NOT-RUN）。
+v1.23.0 から、標準のリリース受入は Rocky Linux 9/10 と Ubuntu 24.04/26.04 で行います。変更、不具合、互換性の
+懸念で必要になった場合に AlmaLinux を加えます。Rocky Linux の結果は AlmaLinux の結果ではありません。AlmaLinux での直近の
+リリース受入は v1.22.0 です。
 
 **受入基準環境:** AlmaLinux 9.9 x86_64 と AlmaLinux 10.3 x86_64 は v1.22.0 の
 full リリース受入（各 154 チェック。AlmaLinux 9.9 は通過 146・対象外 8、AlmaLinux 10.3 は通過 145・対象外 9。

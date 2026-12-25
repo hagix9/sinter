@@ -37,7 +37,7 @@ Commands:
 `approve` と `approvals`（v1.15.0 から）、`discover`（v1.15.0 から）、`snapshot` と `inventory`（v1.19.0 から）、`convert`（v1.22.0 から）、`skills`（v1.17.0 から）は
 このページの下の各節で説明します。`vars`、`runner`、`runs` は [環境とコマンドラインの変数](#環境とコマンドラインの変数) と [Tunnel apply](/ja/guides/tunnel-apply/) で説明します。`help` は上の一覧またはサブコマンドのヘルプを表示します。
 
-`sinter --version` はバージョンを表示します（例: `sinter 1.22.0`）。
+`sinter --version` はバージョンを表示します（例: `sinter 1.23.0`）。
 
 ## validate
 

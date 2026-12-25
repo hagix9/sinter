@@ -9,20 +9,21 @@ support policy covers both version lines; both are acceptance-tested.
 
 ## Unified Linux x86_64 distribution
 
-Sinter v1.22.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
+Sinter v1.23.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
 supported x86_64 version lines. The executable is unified; runtime platform
 detection still selects APT on Ubuntu and DNF on RHEL-family targets. This
 is not a claim of support for arbitrary Linux systems or architectures.
 
-The Sinter v1.22.0 release artifact passed the **full-scope** acceptance
-(154 checks per target) on all eight supported targets, all x86_64, each on
+The Sinter v1.23.0 release artifact passed the **full-scope** acceptance
+(158 checks per target) on Rocky Linux 9/10 and Ubuntu 24.04/26.04, all x86_64, each on
 a fresh local x86_64 virtual machine (Hyper-V; native
 hardware virtualization, not emulation).
-Ubuntu 24.04.5 LTS had 132 passed + 22 not applicable and Ubuntu 26.04.1 LTS
-had 132 passed + 22 not applicable; most of these need a DNF host,
+Ubuntu 24.04.5 LTS had 136 passed + 22 not applicable and Ubuntu 26.04.1 LTS
+had 136 passed + 22 not applicable; most of these need a DNF host,
 NetworkManager, TuneD or SELinux. They are listed with their reasons and proof
-lines in the acceptance manifest and never counted as passed. Total across all
-eight targets: 1,232 checks, 1,136 passed, 96 not applicable, 0 failed, 0 skipped
+lines in the acceptance manifest and never counted as passed. Total across these
+four targets: 632 checks, 571 passed,
+61 not applicable, 0 failed, 0 skipped
 and 0 not run. See [Supported Platforms](/en/compatibility/platforms/).
 Other and future point releases have not each been independently validated.
 Historical v0.2.1 retains its distro-specific assets; see

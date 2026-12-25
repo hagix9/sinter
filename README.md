@@ -499,10 +499,10 @@ Managed targets:
 | Ubuntu 26.04 LTS | amd64 | apt | Supported, acceptance-tested |
 | Rocky Linux 9 | x86_64 | dnf | Supported, acceptance-tested |
 | Rocky Linux 10 | x86_64 | dnf | Supported, acceptance-tested |
-| RHEL 9 | x86_64 | dnf | Supported, acceptance-tested |
-| RHEL 10 | x86_64 | dnf | Supported, acceptance-tested |
-| AlmaLinux 9 | x86_64 | dnf | Supported, acceptance-tested |
-| AlmaLinux 10 | x86_64 | dnf | Supported, acceptance-tested |
+| RHEL 9 | x86_64 | dnf | Supported; in the release acceptance when a change needs it |
+| RHEL 10 | x86_64 | dnf | Supported; in the release acceptance when a change needs it |
+| AlmaLinux 9 | x86_64 | dnf | Supported; in the release acceptance when a change needs it |
+| AlmaLinux 10 | x86_64 | dnf | Supported; in the release acceptance when a change needs it |
 | Oracle Linux | x86_64 | dnf | Expected compatible — not acceptance-tested |
 
 Package recipes are platform-neutral: the same `type: package` / `state:

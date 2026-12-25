@@ -11,12 +11,12 @@ description: プラットフォーム、アーキテクチャ、パッケージ�
 | Ubuntu 26.04 LTS | amd64 | apt | サポート、受入検証済み |
 | Rocky Linux 9 | x86_64 | dnf | サポート、受入検証済み |
 | Rocky Linux 10 | x86_64 | dnf | サポート、受入検証済み |
-| RHEL 9 | x86_64 | dnf | サポート、受入検証済み（v1.22.0 で RHEL 9.9 x86_64） |
-| RHEL 10 | x86_64 | dnf | サポート、受入検証済み（v1.22.0 で RHEL 10.3 x86_64） |
-| AlmaLinux 9 | x86_64 | dnf | サポート、受入検証済み |
-| AlmaLinux 10 | x86_64 | dnf | サポート、受入検証済み |
+| RHEL 9 | x86_64 | dnf | サポート。直近のリリース受入は v1.22.0（RHEL 9.9 x86_64） |
+| RHEL 10 | x86_64 | dnf | サポート。直近のリリース受入は v1.22.0（RHEL 10.3 x86_64） |
+| AlmaLinux 9 | x86_64 | dnf | サポート。直近のリリース受入は v1.22.0（AlmaLinux 9.9 x86_64） |
+| AlmaLinux 10 | x86_64 | dnf | サポート。直近のリリース受入は v1.22.0（AlmaLinux 10.3 x86_64） |
 | Oracle Linux | x86_64 | dnf | 互換性見込み — 受入検証は未実施 |
-| Rocky Linux / RHEL / AlmaLinux 8 | x86_64 | dnf | SSH の接続先としてのみ（v1.5.1 から）。v1.5.1 の検証で Rocky Linux 8.10 を確認（8台の受入マトリクス外）。v1.21.1 から、暗号化収集と期限フェンスを Rocky Linux 8.10 と AlmaLinux 8.10 で実測（RHEL 8 は未測定）。v1.22.0 では、リリース成果物が Rocky Linux 8.10 と AlmaLinux 8.10 で SSH 経由の別枠の 16 チェックに合格。**RHEL 8 は未検証** |
+| Rocky Linux / RHEL / AlmaLinux 8 | x86_64 | dnf | SSH の接続先としてのみ（v1.5.1 から）。v1.5.1 の検証で Rocky Linux 8.10 を確認（8台の受入マトリクス外）。v1.21.1 から、暗号化収集と期限フェンスを Rocky Linux 8.10 と AlmaLinux 8.10 で実測（RHEL 8 は未測定）。v1.23.0 では、リリース成果物が Rocky Linux 8.10 と AlmaLinux 8.10 で SSH 経由の別枠の 16 チェックに合格。**RHEL 8 は未検証** |
 
 RHEL 9.9 と RHEL 10.3 の x86_64 は v1.22.0 の full 受入に合格しました。
 他の RHEL 9/10 のマイナーリリースを個別に検証したものではありません。
@@ -28,7 +28,7 @@ Sinterの実ホスト受入マトリクスには含まれていません。
 **パッケージ削除（`state: absent`、v1.8.0 から）**の検証には 2 つの段階があります。v1.22.0 の
 リリース受入では、8 ターゲットすべて — Ubuntu 24.04/26.04、Rocky Linux 9/10、RHEL 9/10、
 AlmaLinux 9/10 — で 1 つのパッケージ（Ubuntu は `sl`、RHEL 系は `tree`）を削除し、
-ネイティブのパッケージツールで確認しました。より広いケース（依存による拒否、ロック競合、
+ネイティブのパッケージツールで確認しました（v1.23.0 では Ubuntu と Rocky Linux で再度確認）。より広いケース（依存による拒否、ロック競合、
 スクリプト失敗、中断）を実機で試したのは Ubuntu 24.04、Rocky Linux 9.8、Rocky Linux 10.2
 だけです。Ubuntu 26.04、RHEL、AlmaLinux は同じツールを使いますが、これらのケースは
 未検証です。Oracle Linux と Rocky Linux 8 は削除が未検証です。
@@ -41,7 +41,7 @@ RHEL系ターゲットでは、標準的に構成されたDNFリポジトリが�
 
 ## 統一 Linux x86_64 配布
 
-Sinter v1.22.0 では、対応するすべてのx86_64向けバージョンラインに
+Sinter v1.23.0 では、対応するすべてのx86_64向けバージョンラインに
 `sinter-v<VERSION>-linux-x86_64.tar.gz` を1つ配布します。
 実行ファイルは共通ですが、実行時の検出により Ubuntu は APT、RHEL系は
 DNF を使います。任意の Linux や他のアーキテクチャへの対応を意味しません。
@@ -50,29 +50,34 @@ v1.0.0 以降の各リリースは、公開前にリリース成果物そのも�
 raw log、チェックサムをリリースアセットとして公開します（[受入証跡](https://github.com/hagix9/sinter/blob/main/release/ACCEPTANCE_EVIDENCE.md)参照）。
 v1.17.0 からは、変更の影響に応じて範囲を決めます。full の受入（すべての対応ターゲットで
 すべてのチェック）か、full が必要な条件に当たらない場合は、AlmaLinux と RHEL を互換
-プロファイルで行う代表受入です。
+プロファイルで行う代表受入です。v1.23.0 からの full の受入は、Rocky Linux 9/10 と
+Ubuntu 24.04/26.04 ですべてのチェックを行います。AlmaLinux 9/10 と RHEL 9/10 の対応は続け、変更、不具合、
+互換性の懸念で必要になった場合に加えます。加えないリリースでは NOT-RUN と記録します。チェックの削除や
+緩和はありません。
 
-Sinter v1.22.0 は Linux x86_64 検証ゲートを通過した後、リリース成果物そのもの
-（`sinter-v1.22.0-linux-x86_64.tar.gz`）を **full の受入**で受入検証しました。
-8 ターゲットすべてで 154 チェックずつを実行しました（各ターゲットは新しいローカルの x86_64 仮想マシン。Hyper-V。ハードウェアによる native の仮想化であり、エミュレーションではありません）。成果物と
+Sinter v1.23.0 は Linux x86_64 検証ゲートを通過した後、リリース成果物そのもの
+（`sinter-v1.23.0-linux-x86_64.tar.gz`）を **full の受入**で受入検証しました。
+Rocky Linux 9/10 と Ubuntu 24.04/26.04 で 158 チェックずつを実行しました（各ターゲットは新しいローカルの x86_64 仮想マシン。Hyper-V。ハードウェアによる native の仮想化であり、エミュレーションではありません）。成果物と
 実行ファイルの SHA-256 は全ターゲットで再確認しました。
-合計は **1,232 チェック、通過 1,136、対象外 96、失敗 0、スキップ 0、未実行 0** です。
+合計は **632 チェック、通過 571、対象外 61、失敗 0、スキップ 0** です。
+AlmaLinux 9/10 と RHEL 9/10 は未実行（NOT-RUN）です。
 **対象外（not applicable）は合格として数えません。** 各対象外チェックは、固定された
-適用可否表の理由と証明行とともに受入 manifest に記録されています。154 のチェックはどれも、
+適用可否表の理由と証明行とともに受入 manifest に記録されています。158 のチェックはどれも、
 少なくとも 1 つのターゲットで合格しています。
 
-| ターゲット | v1.22.0 のリリース受入 | 対象外（記録された理由） |
+| ターゲット | v1.23.0 のリリース受入 | 対象外（記録された理由） |
 |------------|------------------------|--------------------------|
-| Ubuntu 24.04.5 LTS x86_64 | 154 中 132 通過 | 22（DNF のホストだけ: 16、NetworkManager 未導入: 3、EL 10 の crypto-policy の場合だけ: 1、Red Hat 系だけ: 1、SELinux 未導入: 1） |
-| Ubuntu 26.04.1 LTS x86_64 | 154 中 132 通過 | 22（DNF のホストだけ: 16、NetworkManager 未導入: 3、EL 10 の crypto-policy の場合だけ: 1、Red Hat 系だけ: 1、SELinux 未導入: 1） |
-| Rocky Linux 9.9 x86_64 | 154 中 146 通過 | 8（APT のホストだけ: 5、`kernel-core` が単一版: 1、EL 10 の crypto-policy の場合だけ: 1、SELinux のないホストだけ: 1） |
-| Rocky Linux 10.3 x86_64 | 154 中 145 通過 | 9（APT のホストだけ: 5、ほかを変えずに導入できる i686 パッケージなし: 2、DNF module stream なし: 1、SELinux のないホストだけ: 1） |
-| RHEL 9.9 x86_64 | 154 中 146 通過 | 8（APT のホストだけ: 5、`kernel-core` が単一版: 1、EL 10 の crypto-policy の場合だけ: 1、SELinux のないホストだけ: 1） |
-| RHEL 10.3 x86_64 | 154 中 144 通過 | 10（APT のホストだけ: 5、ほかを変えずに導入できる i686 パッケージなし: 2、`kernel-core` が単一版: 1、DNF module stream なし: 1、SELinux のないホストだけ: 1） |
-| AlmaLinux 9.9 x86_64 | 154 中 146 通過 | 8（APT のホストだけ: 5、`kernel-core` が単一版: 1、EL 10 の crypto-policy の場合だけ: 1、SELinux のないホストだけ: 1） |
-| AlmaLinux 10.3 x86_64 | 154 中 145 通過 | 9（APT のホストだけ: 5、ほかを変えずに導入できる i686 パッケージなし: 2、DNF module stream なし: 1、SELinux のないホストだけ: 1） |
+| Ubuntu 24.04.5 LTS x86_64 | 158 中 136 通過 | 22（DNF のホストだけ: 16、NetworkManager 未導入: 3、EL 10 の crypto-policy の場合だけ: 1、Red Hat 系だけ: 1、SELinux 未導入: 1） |
+| Ubuntu 26.04.1 LTS x86_64 | 158 中 136 通過 | 22（DNF のホストだけ: 16、NetworkManager 未導入: 3、EL 10 の crypto-policy の場合だけ: 1、Red Hat 系だけ: 1、SELinux 未導入: 1） |
+| Rocky Linux 9.9 x86_64 | 158 中 150 通過 | 8（APT のホストだけ: 5、`kernel-core` が単一版: 1、EL 10 の crypto-policy の場合だけ: 1、SELinux のないホストだけ: 1） |
+| Rocky Linux 10.3 x86_64 | 158 中 149 通過 | 9（APT のホストだけ: 5、ほかを変えずに導入できる i686 パッケージなし: 2、DNF module stream なし: 1、SELinux のないホストだけ: 1） |
+| RHEL 9.9 x86_64 | 未実行（NOT-RUN、対応は維持） | — |
+| RHEL 10.3 x86_64 | 未実行（NOT-RUN、対応は維持） | — |
+| AlmaLinux 9.9 x86_64 | 未実行（NOT-RUN、対応は維持） | — |
+| AlmaLinux 10.3 x86_64 | 未実行（NOT-RUN、対応は維持） | — |
 
-RHEL 9 と RHEL 10 は v1.22.0 でも（v1.19.0 以降の各リリースと同じく）RHEL 9.9 と RHEL 10.3 の x86_64 で実行しました。
+NOT-RUN の 4 行は合格ではなく、Rocky Linux の結果は RHEL や AlmaLinux の結果ではありません。RHEL 9 と RHEL 10 の直近の
+実行は v1.22.0 で（v1.19.0 以降の各リリースと同じく）、RHEL 9.9 と RHEL 10.3 の x86_64 で行いました。
 これは full 受入におけるこの 2 ターゲットの結果を確認するものであり、他の RHEL 9/10 の
 マイナーリリースを個別に検証したものではありません。以前の v1.17.0、v1.17.1、v1.18.0、
 v1.18.1 はローカルの仮想マシンで 6 ターゲットに実行し、RHEL 9 と RHEL 10 は書面の
@@ -80,7 +85,7 @@ Owner の例外（v1.17.0 から v1.18.0 は期限 2027-01-31、v1.18.1 はそ�
 限定）のもとで未実行でした。v1.16.0 は RHEL を含む 8 台のクラウドの x86_64 ホストで
 実行しました。
 
-各ターゲットでは 154 チェックのシナリオを実行しました。これは v1.16.0 のシナリオ
+各ターゲットでは 158 チェックのシナリオを実行しました。これは v1.16.0 のシナリオ
 （成果物同一性、プラットフォーム検出、SSH コマンド実行、`package` の install/remove と
 ネイティブ検証・冪等性、パッケージの進捗出力、`file`・`service`・`command` の guard、
 変更前失敗、機密の秘匿、strict と default の audit policy を含む `audit`、plugin コマンド、
@@ -93,9 +98,11 @@ firewalld 0.3.0、非活性の `nm_connection` プロファイル、`sinter disc
 パッケージの副作用、不足する `attr` を同じ実行で入れる場合、`install_weak_deps` と
 `install_recommends`、`package-trust`・`writable-parent`・`crypto-policy-weaker` の規則と限定した許可、
 `selinux_boolean`、`service` の mask、`user` と `nm_connection` の新しいフィールド、
-`sinter convert ansible` が作ったレシピ）を加えたものです。ターゲットごとの結果、対象外のチェックとその理由、リリース
-manifest は [v1.22.0 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.22.0)と
-[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.22.0/acceptance-manifest.json)
+`sinter convert ansible` が作ったレシピ）と、v1.23.0 のチェック（使い捨ての unit での `checks:` の稼働確認
+（宣言どおり、宣言と違う、確認できない）、audit の 2 段階の詳細と JUnit XML、サービスが新しいファイルを
+読み込んでいないことの検出、同じ状態を 1 つだけ残すバックアップ）を加えたものです。ターゲットごとの結果、対象外のチェックとその理由、リリース
+manifest は [v1.23.0 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.23.0)と
+[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.23.0/acceptance-manifest.json)
 にあります。
 
 ### v1.21.0 の SSH の性能
@@ -123,13 +130,13 @@ KVM 仮想マシンを使い、v1.21.0 と v1.20.0 を比べました。レシ�
 それより前に開発中に、Enterprise Linux 9 と Ubuntu 24.04 の aarch64 の仮想マシンで測ったもので、
 リリース成果物の値ではありません。
 
-**v1.22.0 の既知の制限:**
+**v1.23.0 の既知の制限:**
 
 - **プラットフォーム:** リリース成果物は Linux x86_64 だけです。aarch64 はリリースしておらず、
   リリース成果物では試験していません。
-- **試験環境:** 8 ターゲットの受入は、すべてネイティブ x86_64 の Hyper-V 仮想マシンで
+- **試験環境:** 4 ターゲットの受入は、すべてネイティブ x86_64 の Hyper-V 仮想マシンで
   実施しました。
-  どちらも、Windows のコントローラでの Sinter の build や動作を確かめたものではありません。
+  Windows のコントローラでの Sinter の build や動作を確かめたものではありません。
 - **EL 8** は SSH の接続先としてだけ対応します。RHEL 8 は未検証です。
 - **プラグインの形式 2**（外部 HTTPS API）は、検査・署名・導入・削除ができますが、この版では
   **実行できません**。実行できる最初の版までに、形式が変わることがあります。
@@ -143,6 +150,12 @@ KVM 仮想マシンを使い、v1.21.0 と v1.20.0 を比べました。レシ�
   取りません。どこから始める場合も、順番に 1 つずつ実行してください。
   [1 台のホストへの apply は 1 つずつ](/ja/reference/cli/#1-台のホストへの-apply-は-1-つずつ)を
   参照してください。
+- **実行されなかった handler:** サービスの handler の前に apply が止まったときや、ほかの手段でファイルが
+  変わったときは、`audit` が、ファイルがサービスより新しいことを「確認不能」として示します。次の `apply` が
+  サービスを自動で再起動することはありません。
+- **`checks:`** は、コマンドラインの `sinter audit` だけで使えます。示すのはその時点で観測した状態で、
+  監視ではありません。確認を書いていない部分については、何も示しません。
+- **JUnit XML** は形式と内容を検査しました。実際の Jenkins での読み込みは未検証です。
 - **公式レシピ `journald-storage.yaml`** は、通常の CLI 専用です。MCP とトンネルは拒否し、
   `sinter approve` では承認できません。完了後に `/var/log/journal` を手で削除すると、次の起動まで
   `audit` では検出しません。v1.19.0 または v1.20.0 のレシピを適用したホストには、v1.21.0 のレシピを
@@ -200,8 +213,10 @@ source のネットワーク）にだけです。firewalld 0.2.0 plugin は inst
 （ディレクトリ名による bundle、`recipe_paths` 以下の recipe 検索、`inventory.*` の名前）、
 v1.10.0 で追加された機能（selector、inventory の自動検出、project file、複数の variables
 file、backup store、partial run）は実行していません
-（[v1.22.0 のリリースノート](https://github.com/hagix9/sinter/releases/tag/v1.22.0)参照）。
+（[v1.23.0 のリリースノート](https://github.com/hagix9/sinter/releases/tag/v1.23.0)参照）。
 
+Sinter v1.22.0 は 8 ターゲットでの full の受入検証（各 154 チェック）を通過しています（1,232 チェックの
+うち 1,136 が通過、失敗 0、対象外 96。[v1.22.0 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.22.0)と[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.22.0/acceptance-manifest.json)）。
 Sinter v1.21.1 は 8 ターゲットでの full の受入検証（各 112 チェック）を通過しています（896 チェックの
 うち 877 が通過、失敗 0、対象外 19。[v1.21.1 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.21.1)と[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.21.1/acceptance-manifest.json)）。
 Sinter v1.21.0 は同じ 8 ターゲットでの full の受入検証を同じ件数で通過しています（896 チェックの

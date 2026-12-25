@@ -3,8 +3,13 @@ title: Red Hat Enterprise Linux
 description: RHEL 9 and 10 x86_64 managed-target guide — dnf backend.
 ---
 
-RHEL 9 and RHEL 10 x86_64 are supported, acceptance-tested managed targets.
+RHEL 9 and RHEL 10 x86_64 are supported managed targets.
 Both use the **dnf** package backend.
+
+**v1.23.0:** RHEL 9 and RHEL 10 stay supported, but the v1.23.0 release acceptance did
+not run on them (NOT-RUN). From v1.23.0 the standard release acceptance runs on Rocky Linux 9/10
+and Ubuntu 24.04/26.04; RHEL is added when a change, a defect or a compatibility concern needs it.
+A Rocky Linux result is not a result of RHEL. The last release acceptance on RHEL is v1.22.0:
 
 **Acceptance references:** RHEL 9.9 x86_64 and RHEL 10.3 x86_64 passed the
 v1.22.0 full-scope release acceptance (154 checks each) on the frozen release
