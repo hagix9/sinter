@@ -457,28 +457,14 @@ def _is_finding(kind, value, labels):
 # as before. This is not sanitization.allowed_literals, which applies to every
 # file of a bundle.
 #
-# Two different ends, kept apart:
-#   * `expires` is the only thing this code checks: after that UTC date the
-#     scan reports the literals again by itself (fail closed);
-#   * "removed at the completion of the v1.23.0 publication" is a release
-#     task, not a check: the record is deleted in the first commit on main
-#     after release step 17 (release/ACCEPTANCE_EVIDENCE.md, step 17d), even
-#     if `expires` has not been reached.
-# The v1.16.0 exception (same literals, "at the latest 2026-12-31") lapsed
-# with the v1.16.0 publication, the v1.18.0 one with the v1.18.0 publication
-# (its record was left here by mistake until v1.22.0): neither is revived. This
-# is a new record for v1.23.0 only, with its own approval.
-SCREENING_EXCEPTIONS = (
-    {
-        "path": "harness/acceptance-target.sh",   # release/acceptance-harness/acceptance-target.sh
-        "literals": (("hostname", "download.postgresql.org"), ("username", "postgres")),
-        "reason": "v1.23.0 acceptance: PostgreSQL bundle (PGDG) on RHEL-family targets",
-        "approval": "Owner instruction v1.23.0 Phase 4 section 1.2, 2026-12-25",
-        "expiry": "expires 2027-01-31 (UTC, checked here); removed at the completion of the v1.23.0 "
-                  "publication (release task, ACCEPTANCE_EVIDENCE.md step 17d)",
-        "expires": "2027-01-31",
-    },
-)
+# None is recorded. The v1.23.0 exception (PGDG host name and `postgres`
+# account in harness/acceptance-target.sh, for the v1.23.0 publication only)
+# was removed when v1.23.0 had been published (release/ACCEPTANCE_EVIDENCE.md,
+# step 17d); the v1.16.0 and v1.18.0 ones had lapsed before. None is revived or
+# carried over: a new one needs its own Owner approval, and until then the
+# scan reports those literals. The published v1.23.0 evidence is checked with
+# the checker of its own tag.
+SCREENING_EXCEPTIONS = ()
 
 
 def _screening_exempt(where, cat, value, today):

@@ -195,17 +195,15 @@ run report, so the run notes of `v122-writable-half-refused`,
 whether the plan printed them is only recorded (`== observe v122-*-plan-notes`).
 Screening exceptions for the embedded bundle (`SCREENING_EXCEPTIONS` in
 `release/check_acceptance_manifest.py`, applied by the release checker's scan
-and so by the publishable-harness test): one record, the exact literals
-`download.postgresql.org` (hostname) and `postgres` (account name) in the
-bundle path `harness/acceptance-target.sh` only; reason "v1.23.0 acceptance:
-PostgreSQL bundle (PGDG) on RHEL-family targets"; approval "Owner instruction v1.23.0 Phase 4 section 1.2, 2026-12-25". Two ends, kept apart: the code checks only the
-date, so after 2027-01-31 (UTC) the scan reports the findings again by
-itself; and the record is removed at the completion of the v1.23.0
-publication as a release task (`release/ACCEPTANCE_EVIDENCE.md` step 17d),
-even before that date. It is not `sanitization.allowed_literals` (which
-applies to every file of a bundle) and covers no other file, category or
-value (tested). The v1.16.0 exception (same literals, "at the latest
-2026-12-31") lapsed with the v1.16.0 publication and is not revived. The
+and so by the publishable-harness test): none is recorded. The v1.23.0
+exception (the literals `download.postgresql.org` and `postgres` in
+`harness/acceptance-target.sh`) was for the v1.23.0 publication only and was
+removed after it (`release/ACCEPTANCE_EVIDENCE.md` step 17d); the v1.16.0 and
+v1.18.0 ones had lapsed before. Until the Owner approves a new one, the scan
+reports those literals in that file (tested), so this harness cannot be
+bundled as release evidence. The mechanism (exact file, category and value;
+fails closed after its expiry) is tested with a synthetic record. It is not
+`sanitization.allowed_literals` (which applies to every file of a bundle). The
 published logs must pass the scan without any exception (tested: every
 label's stand-in log after `sanitize.py`).
 
