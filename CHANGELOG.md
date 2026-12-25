@@ -4,6 +4,8 @@ All notable changes to Sinter are documented in this file.
 
 ## [Unreleased]
 
+## [1.24.0] - 2026-12-26
+
 ### Added
 
 - Encrypted backups: `backup.recipients` (age public keys, in the recipe or the project file). A single file that Sinter knows as a secret, and any path with `encrypt: true`, is then backed up as `<name>.age`. The controller encrypts in memory; no plaintext and no private key is written on or sent to the host. Without recipients such a path is refused as before, never copied in plaintext. Each of `/etc/shadow`, `/etc/gshadow` and the SSH host keys can be declared like this. Directories with secrets, links and files in another account's directory stay refused. Rewriting the same content keeps another copy, because no digest of a secret is stored.
@@ -31,6 +33,27 @@ All notable changes to Sinter are documented in this file.
 - `auto` no longer asks for a code for such a request, also when your own `config.toml` sets it.
 - `sinter approve` reads the project file of the current directory: a broken or untrusted one stops it (`--no-config` ignores it).
 - The text output of `plan` and `apply` is shorter. Without an option it shows the host, one line per resource, failures with their full reason, warnings, used risk allowances, what a package install removes, handlers that ran or were left out, and the closing summary; the header names the host. Differences, target facts, reasons of unchanged resources, backup paths, the settings in effect and the target resolution table are shown with `-d`; notes, `known/…` and the `summary:` and `status:` lines with `-dd`, which holds everything v1.23.0 showed. **Scripts that read the text of a plan or apply must pass `-dd` or, better, use `--format json`.** What Sinter observes and does, exit codes, JSON, and the output of `audit` are unchanged.
+
+### Known limitations
+
+- The released artifact is x86_64 only. EL 8 is an SSH target only: the released controller needs glibc 2.34. Rocky Linux 8 and AlmaLinux 8 are verified as SSH targets; RHEL 8 is not verified.
+- Plugin format 2 (external HTTPS APIs) cannot run in this release; it can be checked, signed, installed and removed, and may change until the first release that can run it.
+- Third-party plugins are installed from a local file (no URL, GitHub or registry). A signature shows who published a package, not that it is safe, and plugin operations run without an OS sandbox.
+- `package-trust` judges the content that Sinter writes. It is not a guarantee about the packages of the whole system: removing a configuration file, commands and changes made outside Sinter are not judged.
+- DNF 5, version pins in package names (`NAME-VERSION`) and APT foreign architectures are not supported.
+- Tunnel Apply host lock: one machine written under two names with a different pinned host key for each is not seen as one host. Use one name per machine or pin the same key (see the Tunnel apply guide).
+- Backups: a secret in a file with an ordinary name is not recognised (say `encrypt: true`); a directory is never encrypted as a whole; an encrypted copy is compared by the state of its source, so rewriting the same content keeps one more copy; runs that use one store wait for each other for up to 120 seconds, then the backup fails and nothing is changed.
+- `sinter backup restore` puts back one file at a time. Account files must be restored as a set that fits together, which is not checked. The `visudo` and `sshd -t` checks cover the files in the usual places of these programs, not files included from elsewhere. When the host stops in the moment between the replacement of a sudoers file and the last check, the new file stays without the check of your own access (see the CLI reference for the way back).
+- A repository's own `approval.mode: auto` applies to whoever runs Sinter in it. The mode and its source are shown before anything starts; read the project file of a foreign repository first, or use `--mode confirm`.
+- `sinter apply` takes no lock on the target host: applies to one host must run one after the other, wherever they start.
+- A changed configuration file whose service handler did not run (an apply that stopped, or a change made elsewhere) is found by `sinter audit` when the file is newer than the service, but the next `apply` does not restart the service by itself.
+- `checks:` work with `sinter audit` in the CLI only. A check says what was observed at that moment; it is not monitoring, and nothing is reported about parts without a check.
+- JUnit XML was checked for form and content; reading it with a real Jenkins server is not verified.
+- Hosts of one run are applied one after the other. There is no built-in parallel, batch or canary mode; the guide on applying in stages shows the way with separate runs.
+- Encrypted collection is refused on RHEL 8 / 9 / 10, the expiry fence on RHEL 8, and both on every other system that is not measured.
+- `journald-storage.yaml` is for the plain CLI only. If `/var/log/journal` is deleted by hand after a finished run, `audit` does not report it before the next boot.
+- A new file or directory gets the SELinux type the kernel gives it from its parent directory, as with manual work; `selinux_relabel` reports a difference from the policy default.
+- The connection of ChatGPT through Secure MCP Tunnel has not completed its formal acceptance test (HOLD / NOT-RUN).
 
 ## [1.23.0] - 2026-12-25
 
