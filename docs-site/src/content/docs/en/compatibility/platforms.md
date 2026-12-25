@@ -16,7 +16,7 @@ description: Platform, architecture, and package-backend support matrix.
 | AlmaLinux 9 | x86_64 | dnf | Supported; last release acceptance: AlmaLinux 9.9 x86_64 in v1.22.0 |
 | AlmaLinux 10 | x86_64 | dnf | Supported; last release acceptance: AlmaLinux 10.3 x86_64 in v1.22.0 |
 | Oracle Linux | x86_64 | dnf | Expected compatible — not acceptance-tested |
-| Rocky Linux / RHEL / AlmaLinux 8 | x86_64 | dnf | SSH target only (from v1.5.1); verified on Rocky Linux 8.10 for v1.5.1, not in the eight-target acceptance matrix. From v1.21.1, encrypted collection and the expiry fence were measured on Rocky Linux 8.10 and AlmaLinux 8.10 (not on RHEL 8). In v1.23.0 the release artifact passed a separate group of 16 checks on Rocky Linux 8.10 and on AlmaLinux 8.10 over SSH; **RHEL 8 is not verified** |
+| Rocky Linux / RHEL / AlmaLinux 8 | x86_64 | dnf | SSH target only (from v1.5.1); verified on Rocky Linux 8.10 for v1.5.1, not in the eight-target acceptance matrix. From v1.21.1, encrypted collection and the expiry fence were measured on Rocky Linux 8.10 and AlmaLinux 8.10 (not on RHEL 8). In v1.24.0 the release artifact passed a separate group of 16 checks on Rocky Linux 8.10 and on AlmaLinux 8.10 over SSH; **RHEL 8 is not verified** |
 
 RHEL 9.9 and RHEL 10.3 x86_64 passed the v1.22.0 full-scope release
 acceptance; other RHEL 9/10 minor releases were not individually tested.
@@ -30,7 +30,7 @@ real-host acceptance matrix.
 depths. The v1.22.0 release acceptance removed one package (`sl` on Ubuntu,
 `tree` on the Red Hat family) on all eight targets — Ubuntu 24.04/26.04,
 Rocky Linux 9/10, RHEL 9/10 and AlmaLinux 9/10 — and confirmed it with the
-native package tool; v1.23.0 repeated this on Ubuntu and Rocky Linux. The wider cases (dependency refusal, lock contention,
+native package tool; v1.23.0 and v1.24.0 repeated this on Ubuntu and Rocky Linux. The wider cases (dependency refusal, lock contention,
 script failure, cancellation) were exercised on real hosts only on Ubuntu
 24.04, Rocky Linux 9.8 and Rocky Linux 10.2. Ubuntu 26.04, RHEL and AlmaLinux
 use the same tools but those cases are not verified on them. Oracle Linux and
@@ -45,7 +45,7 @@ is required.
 
 ## Unified Linux x86_64 distribution
 
-Sinter v1.23.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
+Sinter v1.24.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
 supported x86_64 version lines. The executable is unified; runtime platform
 detection still selects APT on Ubuntu and DNF on RHEL-family targets. This
 is not a claim of support for arbitrary Linux systems or architectures.
@@ -62,9 +62,9 @@ From v1.23.0 the full scope runs every check on Rocky Linux 9/10 and Ubuntu
 a change, a defect or a compatibility concern needs them, and are otherwise
 reported as NOT-RUN. No check was removed or relaxed.
 
-The v1.23.0 release passed the Linux x86_64 validation gate and was then
+The v1.24.0 release passed the Linux x86_64 validation gate and was then
 acceptance-tested as its exact release artifact
-(`sinter-v1.23.0-linux-x86_64.tar.gz`) with the **full scope**: 158 checks on
+(`sinter-v1.24.0-linux-x86_64.tar.gz`) with the **full scope**: 158 checks on
 each of Rocky Linux 9/10 and Ubuntu 24.04/26.04, each on a fresh local x86_64 virtual machine (Hyper-V; native
 hardware virtualization, not emulation).
 The artifact and executable SHA-256 were re-verified on every target. Totals:
@@ -74,7 +74,7 @@ Not applicable is never counted as passed**; each not-applicable check is listed
 in the acceptance manifest with its pinned applicability reason and proof
 line. Every one of the 158 checks passed on at least one target.
 
-| Target | v1.23.0 release acceptance | Not applicable (recorded reasons) |
+| Target | v1.24.0 release acceptance | Not applicable (recorded reasons) |
 |--------|----------------------------|-----------------------------------|
 | Ubuntu 24.04.5 LTS x86_64 | 136 of 158 passed | 22 (DNF hosts only: 16; NetworkManager not installed: 3; EL 10 crypto-policy case only: 1; Red Hat family only: 1; SELinux not installed: 1) |
 | Ubuntu 26.04.1 LTS x86_64 | 136 of 158 passed | 22 (DNF hosts only: 16; NetworkManager not installed: 3; EL 10 crypto-policy case only: 1; Red Hat family only: 1; SELinux not installed: 1) |
@@ -117,8 +117,11 @@ running system on a disposable unit (as declared, not as declared, not observabl
 the two levels of audit detail and the JUnit XML report, the finding that a service
 has not loaded a newer file, and a backup store that keeps each state once. The per-target results, the
 checks that were not applicable and why, and the release manifest are in the
-[v1.23.0 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.23.0)
-and its [manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.23.0/acceptance-manifest.json).
+[v1.24.0 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.24.0)
+and its [manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.24.0/acceptance-manifest.json).
+
+The backups, the restore and the approval modes of v1.24.0 were checked separately with
+the same artifact on the same four targets; those checks are not part of the 632.
 
 ### SSH performance in v1.21.0
 
@@ -149,7 +152,7 @@ of remote commands. The figures in the
 48–57 % shorter) were measured earlier, during development, on aarch64 virtual
 machines against Enterprise Linux 9 and Ubuntu 24.04, not with the release artifact.
 
-**Known limitations of v1.23.0:**
+**Known limitations of v1.24.0:**
 
 - **Platform:** the released artifact is Linux x86_64 only. aarch64 is not
   released and was not tested with the release artifact.
@@ -173,6 +176,17 @@ machines against Enterprise Linux 9 and Ubuntu 24.04, not with the release artif
 - **A handler that did not run:** when an apply stopped before a service handler, or the file was
   changed elsewhere, `audit` reports that the file is newer than the service (*not confirmed*),
   but the next `apply` does not restart the service by itself.
+- **Backups:** a secret in a file with an ordinary name is not recognised; write `encrypt: true`
+  for it. A directory is never encrypted as a whole. An encrypted copy is compared by the state
+  of its source, so rewriting the same content keeps one more copy. Runs that use one store wait
+  for each other for up to 120 seconds; after that the backup fails and nothing is changed.
+- **Restore** puts back one file at a time. Restore account files as a set that fits together;
+  Sinter does not check that they do. See [Limits of backups](/en/reference/cli/#limits-of-backups).
+- **sudoers:** when the host stops in the moment between the replacement and the last check, the
+  new file stays without the check of your own access. See
+  [If sudo does not work after a restore](/en/reference/cli/#if-sudo-does-not-work-after-a-restore).
+- **`approval.mode: auto` in a repository** applies to whoever runs Sinter in it. The mode and its
+  source are shown first; read the project file of a foreign repository before you run it.
 - **`checks:`** work with `sinter audit` on the command line only. They show what was observed at
   that moment; they are not monitoring, and nothing is said about parts without a check.
 - **JUnit XML** was checked for its form and content; reading it with a real Jenkins server is
@@ -245,8 +259,12 @@ firewalld 0.2.0 plugin without applying its rules, and it does not exercise
 directory name, the recipe search below `recipe_paths`, the `inventory.*`
 names) or in v1.10.0 (selectors, inventory detection, the project file,
 several variables files, the backup store, partial runs); see the
-[v1.23.0 release notes](https://github.com/hagix9/sinter/releases/tag/v1.23.0).
+[v1.24.0 release notes](https://github.com/hagix9/sinter/releases/tag/v1.24.0).
 
+Sinter v1.23.0 passed the full-scope acceptance of 158 checks on Rocky Linux 9/10 and
+Ubuntu 24.04/26.04 (571 of 632 checks passed, 0 failed, 61 not applicable;
+[v1.23.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.23.0) and its
+[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.23.0/acceptance-manifest.json)).
 Sinter v1.22.0 passed the eight-target full-scope
 acceptance of 154 checks (1,136 of 1,232 checks passed, 0 failed, 96 not applicable;
 [v1.22.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.22.0) and its

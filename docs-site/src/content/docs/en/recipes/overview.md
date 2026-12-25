@@ -1,9 +1,9 @@
 ---
 title: Recipe Overview
-description: Recipe examples built from functionality supported by Sinter v1.23.0.
+description: Recipe examples built from functionality supported by Sinter v1.24.0.
 ---
 
-All examples below use only resource types and fields implemented in v1.23.0.
+All examples below use only resource types and fields implemented in v1.24.0.
 The resource types are platform-neutral: Sinter picks `apt` or `dnf` from the
 target. Package and service names are not always the same on Ubuntu and
 RHEL-family targets (for example `apache2` / `httpd`); select such resources
@@ -350,5 +350,5 @@ of the 2026-10-17 real-host acceptance. Its repository files use `gpgcheck=0` (t
 :::note[Official recipe collections]
 Curated recipe collections (for example a `linux-baseline` set) are a future
 product improvement and do not exist yet — this page documents only what
-v1.23.0 implements.
+v1.24.0 implements.
 :::

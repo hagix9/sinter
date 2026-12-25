@@ -6,7 +6,7 @@ description: AlmaLinux 9 and 10 x86_64 managed-target guide — dnf backend.
 AlmaLinux 9 and AlmaLinux 10 x86_64 are supported managed
 targets. Both use the **dnf** package backend.
 
-**v1.23.0:** AlmaLinux 9 and AlmaLinux 10 stay supported, but the v1.23.0 release acceptance did
+**v1.24.0:** AlmaLinux 9 and AlmaLinux 10 stay supported, but the v1.24.0 release acceptance did
 not run on them (NOT-RUN). From v1.23.0 the standard release acceptance runs on Rocky Linux 9/10
 and Ubuntu 24.04/26.04; AlmaLinux is added when a change, a defect or a compatibility concern needs it.
 A Rocky Linux result is not a result of AlmaLinux. The last release acceptance on AlmaLinux is v1.22.0:

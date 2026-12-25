@@ -9,12 +9,12 @@ support policy covers both version lines; both are acceptance-tested.
 
 ## Unified Linux x86_64 distribution
 
-Sinter v1.23.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
+Sinter v1.24.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
 supported x86_64 version lines. The executable is unified; runtime platform
 detection still selects APT on Ubuntu and DNF on RHEL-family targets. This
 is not a claim of support for arbitrary Linux systems or architectures.
 
-The Sinter v1.23.0 release artifact passed the **full-scope** acceptance
+The Sinter v1.24.0 release artifact passed the **full-scope** acceptance
 (158 checks per target) on Rocky Linux 9/10 and Ubuntu 24.04/26.04, all x86_64, each on
 a fresh local x86_64 virtual machine (Hyper-V; native
 hardware virtualization, not emulation).

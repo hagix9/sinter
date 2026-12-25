@@ -4,13 +4,13 @@ description: Rocky Linux 9 and 10 x86_64 managed-target guide — dnf backend.
 ---
 
 Rocky Linux 9 x86_64 has been supported since v0.2.0; Rocky Linux 10 x86_64
-since v0.4.0. Both lines are acceptance-tested in v1.23.0 (158 checks each:
+since v0.4.0. Both lines are acceptance-tested in v1.24.0 (158 checks each:
 150 passed + 8 not applicable on 9.9, 149 passed + 9 not applicable on 10.3;
 not applicable is never counted as passed) and use the **dnf**
 package backend.
 
 **Acceptance references:** Rocky Linux 9.9 x86_64 and Rocky Linux 10.3 x86_64
-passed the v1.23.0 full-scope release acceptance (0 failed, 0 skipped, 0 not run). Earlier real-host
+passed the v1.24.0 full-scope release acceptance (0 failed, 0 skipped, 0 not run). Earlier real-host
 checks covered Rocky Linux 9.8 (DNF 4.14.0) and Rocky Linux 10.2 (DNF 4.20.0,
 rpm 4.19) for package install/remove/idempotency, file, service and command
 resources, including converge-back purge idempotency. Rocky 9/10 are the
@@ -18,12 +18,12 @@ supported version lines; other minor releases are not individually verified.
 
 ## Unified Linux x86_64 distribution
 
-Sinter v1.23.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
+Sinter v1.24.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
 supported x86_64 version lines. The executable is unified; runtime platform
 detection still selects APT on Ubuntu and DNF on RHEL-family targets. This
 is not a claim of support for arbitrary Linux systems or architectures.
 
-The Sinter v1.23.0 release artifact passed the **full-scope** acceptance
+The Sinter v1.24.0 release artifact passed the **full-scope** acceptance
 (158 checks per target) on Rocky Linux 9/10 and Ubuntu 24.04/26.04, all x86_64, each on
 a fresh local x86_64 virtual machine (Hyper-V; native
 hardware virtualization, not emulation).
@@ -174,6 +174,6 @@ unsupported platforms are capability errors — Sinter does not guess a backend.
 ## Limitations
 
 - Only x86_64 is validated; do not assume aarch64 support.
-- Rocky Linux 9.9 and 10.3 are the v1.23.0 acceptance references — other 9.x and 10.x minors share the same
+- Rocky Linux 9.9 and 10.3 are the v1.24.0 acceptance references — other 9.x and 10.x minors share the same
   interfaces but are not individually verified.
 - Hashed `known_hosts` entries are not supported (same as all targets).

@@ -45,7 +45,7 @@ sections below. `vars`, `runner` and
 and in [Tunnel apply](/en/guides/tunnel-apply/). `help` prints the list above or the help of a
 subcommand.
 
-`sinter --version` prints the version (e.g. `sinter 1.23.0`).
+`sinter --version` prints the version (e.g. `sinter 1.24.0`).
 
 ## validate
 

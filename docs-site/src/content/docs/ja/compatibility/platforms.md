@@ -16,7 +16,7 @@ description: プラットフォーム、アーキテクチャ、パッケージ�
 | AlmaLinux 9 | x86_64 | dnf | サポート。直近のリリース受入は v1.22.0（AlmaLinux 9.9 x86_64） |
 | AlmaLinux 10 | x86_64 | dnf | サポート。直近のリリース受入は v1.22.0（AlmaLinux 10.3 x86_64） |
 | Oracle Linux | x86_64 | dnf | 互換性見込み — 受入検証は未実施 |
-| Rocky Linux / RHEL / AlmaLinux 8 | x86_64 | dnf | SSH の接続先としてのみ（v1.5.1 から）。v1.5.1 の検証で Rocky Linux 8.10 を確認（8台の受入マトリクス外）。v1.21.1 から、暗号化収集と期限フェンスを Rocky Linux 8.10 と AlmaLinux 8.10 で実測（RHEL 8 は未測定）。v1.23.0 では、リリース成果物が Rocky Linux 8.10 と AlmaLinux 8.10 で SSH 経由の別枠の 16 チェックに合格。**RHEL 8 は未検証** |
+| Rocky Linux / RHEL / AlmaLinux 8 | x86_64 | dnf | SSH の接続先としてのみ（v1.5.1 から）。v1.5.1 の検証で Rocky Linux 8.10 を確認（8台の受入マトリクス外）。v1.21.1 から、暗号化収集と期限フェンスを Rocky Linux 8.10 と AlmaLinux 8.10 で実測（RHEL 8 は未測定）。v1.24.0 では、リリース成果物が Rocky Linux 8.10 と AlmaLinux 8.10 で SSH 経由の別枠の 16 チェックに合格。**RHEL 8 は未検証** |
 
 RHEL 9.9 と RHEL 10.3 の x86_64 は v1.22.0 の full 受入に合格しました。
 他の RHEL 9/10 のマイナーリリースを個別に検証したものではありません。
@@ -28,7 +28,7 @@ Sinterの実ホスト受入マトリクスには含まれていません。
 **パッケージ削除（`state: absent`、v1.8.0 から）**の検証には 2 つの段階があります。v1.22.0 の
 リリース受入では、8 ターゲットすべて — Ubuntu 24.04/26.04、Rocky Linux 9/10、RHEL 9/10、
 AlmaLinux 9/10 — で 1 つのパッケージ（Ubuntu は `sl`、RHEL 系は `tree`）を削除し、
-ネイティブのパッケージツールで確認しました（v1.23.0 では Ubuntu と Rocky Linux で再度確認）。より広いケース（依存による拒否、ロック競合、
+ネイティブのパッケージツールで確認しました（v1.23.0 と v1.24.0 では Ubuntu と Rocky Linux で再度確認）。より広いケース（依存による拒否、ロック競合、
 スクリプト失敗、中断）を実機で試したのは Ubuntu 24.04、Rocky Linux 9.8、Rocky Linux 10.2
 だけです。Ubuntu 26.04、RHEL、AlmaLinux は同じツールを使いますが、これらのケースは
 未検証です。Oracle Linux と Rocky Linux 8 は削除が未検証です。
@@ -41,7 +41,7 @@ RHEL系ターゲットでは、標準的に構成されたDNFリポジトリが�
 
 ## 統一 Linux x86_64 配布
 
-Sinter v1.23.0 では、対応するすべてのx86_64向けバージョンラインに
+Sinter v1.24.0 では、対応するすべてのx86_64向けバージョンラインに
 `sinter-v<VERSION>-linux-x86_64.tar.gz` を1つ配布します。
 実行ファイルは共通ですが、実行時の検出により Ubuntu は APT、RHEL系は
 DNF を使います。任意の Linux や他のアーキテクチャへの対応を意味しません。
@@ -55,8 +55,8 @@ Ubuntu 24.04/26.04 ですべてのチェックを行います。AlmaLinux 9/10 �
 互換性の懸念で必要になった場合に加えます。加えないリリースでは NOT-RUN と記録します。チェックの削除や
 緩和はありません。
 
-Sinter v1.23.0 は Linux x86_64 検証ゲートを通過した後、リリース成果物そのもの
-（`sinter-v1.23.0-linux-x86_64.tar.gz`）を **full の受入**で受入検証しました。
+Sinter v1.24.0 は Linux x86_64 検証ゲートを通過した後、リリース成果物そのもの
+（`sinter-v1.24.0-linux-x86_64.tar.gz`）を **full の受入**で受入検証しました。
 Rocky Linux 9/10 と Ubuntu 24.04/26.04 で 158 チェックずつを実行しました（各ターゲットは新しいローカルの x86_64 仮想マシン。Hyper-V。ハードウェアによる native の仮想化であり、エミュレーションではありません）。成果物と
 実行ファイルの SHA-256 は全ターゲットで再確認しました。
 合計は **632 チェック、通過 571、対象外 61、失敗 0、スキップ 0** です。
@@ -65,7 +65,7 @@ AlmaLinux 9/10 と RHEL 9/10 は未実行（NOT-RUN）です。
 適用可否表の理由と証明行とともに受入 manifest に記録されています。158 のチェックはどれも、
 少なくとも 1 つのターゲットで合格しています。
 
-| ターゲット | v1.23.0 のリリース受入 | 対象外（記録された理由） |
+| ターゲット | v1.24.0 のリリース受入 | 対象外（記録された理由） |
 |------------|------------------------|--------------------------|
 | Ubuntu 24.04.5 LTS x86_64 | 158 中 136 通過 | 22（DNF のホストだけ: 16、NetworkManager 未導入: 3、EL 10 の crypto-policy の場合だけ: 1、Red Hat 系だけ: 1、SELinux 未導入: 1） |
 | Ubuntu 26.04.1 LTS x86_64 | 158 中 136 通過 | 22（DNF のホストだけ: 16、NetworkManager 未導入: 3、EL 10 の crypto-policy の場合だけ: 1、Red Hat 系だけ: 1、SELinux 未導入: 1） |
@@ -101,9 +101,12 @@ firewalld 0.3.0、非活性の `nm_connection` プロファイル、`sinter disc
 `sinter convert ansible` が作ったレシピ）と、v1.23.0 のチェック（使い捨ての unit での `checks:` の稼働確認
 （宣言どおり、宣言と違う、確認できない）、audit の 2 段階の詳細と JUnit XML、サービスが新しいファイルを
 読み込んでいないことの検出、同じ状態を 1 つだけ残すバックアップ）を加えたものです。ターゲットごとの結果、対象外のチェックとその理由、リリース
-manifest は [v1.23.0 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.23.0)と
-[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.23.0/acceptance-manifest.json)
+manifest は [v1.24.0 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.24.0)と
+[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.24.0/acceptance-manifest.json)
 にあります。
+
+v1.24.0 のバックアップ、復元、承認モードは、同じ成果物を使い、同じ 4 ターゲットで別に確認しました。
+この確認は、上の 632 チェックには含みません。
 
 ### v1.21.0 の SSH の性能
 
@@ -130,7 +133,7 @@ KVM 仮想マシンを使い、v1.21.0 と v1.20.0 を比べました。レシ�
 それより前に開発中に、Enterprise Linux 9 と Ubuntu 24.04 の aarch64 の仮想マシンで測ったもので、
 リリース成果物の値ではありません。
 
-**v1.23.0 の既知の制限:**
+**v1.24.0 の既知の制限:**
 
 - **プラットフォーム:** リリース成果物は Linux x86_64 だけです。aarch64 はリリースしておらず、
   リリース成果物では試験していません。
@@ -153,6 +156,17 @@ KVM 仮想マシンを使い、v1.21.0 と v1.20.0 を比べました。レシ�
 - **実行されなかった handler:** サービスの handler の前に apply が止まったときや、ほかの手段でファイルが
   変わったときは、`audit` が、ファイルがサービスより新しいことを「確認不能」として示します。次の `apply` が
   サービスを自動で再起動することはありません。
+- **バックアップ:** 普通の名前のファイルに入れた機密情報は、自動では見分けられません。`encrypt: true` を
+  書いてください。ディレクトリ全体の暗号化はできません。暗号化したコピーは元ファイルの状態で比べるため、
+  同じ内容を書き直すとコピーが 1 つ増えます。同じ保存先を使う実行は、最大 120 秒、互いに待ちます。
+  時間を過ぎるとバックアップは失敗し、何も変更しません。
+- **復元**は 1 ファイルずつです。アカウントのファイルは、内容の合う組で戻してください。組の整合は検査しません。
+  [バックアップの制限](/ja/reference/cli/#バックアップの制限)を参照してください。
+- **sudoers:** 置き換えてから最後の確認までの間にホストが停止すると、自分のアクセスを確認しないまま新しい
+  ファイルが残ります。[復元の後で sudo が使えないとき](/ja/reference/cli/#復元の後で-sudo-が使えないとき)を
+  参照してください。
+- **リポジトリの `approval.mode: auto`** は、そこで Sinter を実行するすべての人に適用されます。モードと設定元は
+  開始前に表示します。他の人のリポジトリでは、実行する前にプロジェクトファイルを読んでください。
 - **`checks:`** は、コマンドラインの `sinter audit` だけで使えます。示すのはその時点で観測した状態で、
   監視ではありません。確認を書いていない部分については、何も示しません。
 - **JUnit XML** は形式と内容を検査しました。実際の Jenkins での読み込みは未検証です。
@@ -213,8 +227,10 @@ source のネットワーク）にだけです。firewalld 0.2.0 plugin は inst
 （ディレクトリ名による bundle、`recipe_paths` 以下の recipe 検索、`inventory.*` の名前）、
 v1.10.0 で追加された機能（selector、inventory の自動検出、project file、複数の variables
 file、backup store、partial run）は実行していません
-（[v1.23.0 のリリースノート](https://github.com/hagix9/sinter/releases/tag/v1.23.0)参照）。
+（[v1.24.0 のリリースノート](https://github.com/hagix9/sinter/releases/tag/v1.24.0)参照）。
 
+Sinter v1.23.0 は Rocky Linux 9/10 と Ubuntu 24.04/26.04 での full の受入検証（各 158 チェック）を通過しています
+（632 チェックのうち 571 が通過、失敗 0、対象外 61。[v1.23.0 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.23.0)と[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.23.0/acceptance-manifest.json)）。
 Sinter v1.22.0 は 8 ターゲットでの full の受入検証（各 154 チェック）を通過しています（1,232 チェックの
 うち 1,136 が通過、失敗 0、対象外 96。[v1.22.0 の受入証跡](https://github.com/hagix9/sinter/releases/tag/v1.22.0)と[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.22.0/acceptance-manifest.json)）。
 Sinter v1.21.1 は 8 ターゲットでの full の受入検証（各 112 チェック）を通過しています（896 チェックの
