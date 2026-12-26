@@ -1065,6 +1065,17 @@ allow-list): `docs-site/**`, `README.md`, `README.ja.md`,
 `.devcontainer/install-sinter.sh`, `.github/workflows/start.yml`,
 `examples/start/README*.md` and the manifest copy.
 
+**WebMCP information (Owner decision 2026-12-26, a completion condition of
+every release).** `D` brings the WebMCP information of the site in line with
+the product: resource types and parameters, tools, search keywords, platforms
+with `lastAcceptance` (a target that was not run says
+`(NOT-RUN in v${VERSION})`), installation data and the English and Japanese
+`reference/webmcp` pages. For each new or changed feature, add its search
+terms to the page index and to `SEARCH_TERMS` in
+`docs-site/scripts/check-webmcp.mjs`. `webmcp:check` must pass on `D`; what it
+cannot compare (the meaning of descriptions and defaults) is read against the
+CHANGELOG and recorded.
+
 Check `D` locally only: the documentation `check`, `webmcp:check`,
 `tutorial:check` and `build`, and the CI checks that need no Release
 (examples, public tree). From v1.18.0 also, before step 13a:
@@ -1535,6 +1546,9 @@ Record the verification evidence for the tag and for `D` (local script logs
 with SHAs, or dispatched CI runs), the Dependency advisories results (dispatch
 or local osv-scanner), Start environment, the documentation deploy on
 `main`, and the version the site and `/webmcp.json` show.
+
+- [ ] After the deploy, `npm run webmcp:smoke` in `docs-site/` at `D` passes
+      against the live site. The release is not complete before that.
 
 ## Failure and recovery after publication
 

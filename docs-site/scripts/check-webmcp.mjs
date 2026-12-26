@@ -288,6 +288,68 @@ if (resources?.resourceTypes && resourcesJa?.resourceTypes) {
   ok('resources.ja.json: overlay keys all backed by English definitions');
 }
 
+// 6.8 tool list, type count and badge on the pages people read --------------
+
+{
+  const js = readFileSync(join(root, 'public/webmcp.js'), 'utf8');
+  const tools = [...js.matchAll(/^\s+name: '(sinter_[a-z_]+)'/gm)].map((m) => m[1]).sort();
+  const readOnly = [...js.matchAll(/annotations: \{ readOnlyHint: true \}/g)].length;
+  if (!tools.length || readOnly !== tools.length) fail(`webmcp.js: ${tools.length} tools but ${readOnly} readOnlyHint annotations`);
+  const count = { en: /any of the (\d+) types/, ja: /が一覧表示する (\d+) タイプ/ };
+  for (const loc of LOCALES) {
+    const page = readFileSync(join(docsDir, loc, 'reference/webmcp.md'), 'utf8');
+    const listed = [...page.matchAll(/^\| `(sinter_[a-z_]+)` \|/gm)].map((m) => m[1]).sort();
+    if (listed.join() !== tools.join()) fail(`${loc}/reference/webmcp.md: tools ${listed} != webmcp.js ${tools}`);
+    const n = Number(page.match(count[loc])?.[1]);
+    if (n !== resources?.resourceTypes?.length) fail(`${loc}/reference/webmcp.md: names ${n} resource types, resources.json has ${resources?.resourceTypes?.length}`);
+  }
+  const landing = readFileSync(join(root, 'src/components/landing/Landing.astro'), 'utf8');
+  if (!/<a class="landing-badge" href=\{doc\('reference\/webmcp'\)\}>WebMCP Ready<\/a>/.test(landing)) fail('Landing.astro: the WebMCP badge does not link to reference/webmcp');
+  ok(`reference/webmcp pages: ${tools.length} read-only tools and the type count match`);
+}
+
+// 6.9 acceptance wording of the platform data matches the release manifest --
+// The manifest is committed with the docs commit of a release. Before that
+// (development, release candidate) there is nothing to compare with.
+
+{
+  const manifest = join(repo, `release/evidence/v${cargoVersion}/acceptance-manifest.json`);
+  if (!existsSync(manifest)) ok(`platforms: no v${cargoVersion} acceptance manifest yet, not compared`);
+  else {
+    const m = JSON.parse(readFileSync(manifest, 'utf8'));
+    const passed = new Set(m.targets.filter((t) => t.checks.failed === 0 && t.checks.passed > 0).map((t) => t.label));
+    const builder = readFileSync(join(dataDir, 'build-webmcp.ts'), 'utf8');
+    const rows = [...builder.matchAll(/name: '([^']+)',[^}]*?lastAcceptance: '([^']+)'/g)];
+    const label = (n) => n.toLowerCase().replace(' linux', '').replace(' lts', '').replace('almalinux', 'alma').replace(/[ .]/g, '');
+    if (m.verdict !== 'GO' || rows.length !== 8) fail(`platforms: verdict ${m.verdict}, ${rows.length} rows with lastAcceptance (expected GO, 8)`);
+    for (const [, name, last] of rows) {
+      const good = passed.has(label(name))
+        ? last === `v${cargoVersion}`
+        : new RegExp(`^v\\d+\\.\\d+\\.\\d+ \\(NOT-RUN in v${cargoVersion.replaceAll('.', '\\.')}\\)$`).test(last);
+      if (!good) fail(`build-webmcp.ts: ${name}: lastAcceptance "${last}" does not match the v${cargoVersion} acceptance manifest`);
+      passed.delete(label(name));
+    }
+    if (passed.size) fail(`build-webmcp.ts: no platform row for accepted target(s) ${[...passed]}`);
+    ok(`platforms: lastAcceptance matches the v${cargoVersion} acceptance manifest`);
+  }
+}
+
+// 6.10 every Japanese parameter description exists; main features are found --
+
+for (const r of resources?.resourceTypes ?? []) {
+  const ov = resourcesJa?.resourceTypes?.[r.type];
+  if (!ov?.summary) fail(`resources.ja.json: "${r.type}" has no summary`);
+  for (const p of r.parameters) if (!ov?.parameters?.[p.name]) fail(`resources.ja.json: "${r.type}.${p.name}" is not translated`);
+}
+// Extend this list with the terms of each new or changed feature.
+const SEARCH_TERMS = ['install', 'backup', 'restore', 'encrypted', 'sudoers', 'timestamp', 'approval', 'auto', 'discover', 'ansible', 'audit', 'mcp'];
+for (const loc of LOCALES) {
+  for (const q of SEARCH_TERMS) {
+    if (!indexes[loc]?.pages?.some((p) => `${p.title} ${p.description} ${p.keywords}`.toLowerCase().includes(q))) fail(`doc-index.${loc}: a search for "${q}" finds nothing`);
+  }
+}
+ok(`search terms: ${SEARCH_TERMS.length} terms checked per locale`);
+
 // --- verdict -----------------------------------------------------------------
 
 if (failures) {
