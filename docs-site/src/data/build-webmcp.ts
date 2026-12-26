@@ -74,6 +74,7 @@ export function buildWebmcp(locale: Locale) {
           packageBackend: 'apt',
           status: 'supported, acceptance-tested',
           acceptanceReference: 'Ubuntu 24.04.5 LTS amd64',
+          lastAcceptance: 'v1.24.0',
         },
         {
           name: 'Ubuntu 26.04 LTS',
@@ -81,6 +82,7 @@ export function buildWebmcp(locale: Locale) {
           packageBackend: 'apt',
           status: 'supported, acceptance-tested',
           acceptanceReference: 'Ubuntu 26.04.1 LTS amd64',
+          lastAcceptance: 'v1.24.0',
         },
         {
           name: 'Rocky Linux 9',
@@ -88,6 +90,7 @@ export function buildWebmcp(locale: Locale) {
           packageBackend: 'dnf',
           status: 'supported, acceptance-tested',
           acceptanceReference: 'Rocky Linux 9.9 x86_64',
+          lastAcceptance: 'v1.24.0',
         },
         {
           name: 'Rocky Linux 10',
@@ -95,6 +98,7 @@ export function buildWebmcp(locale: Locale) {
           packageBackend: 'dnf',
           status: 'supported, acceptance-tested',
           acceptanceReference: 'Rocky Linux 10.3 x86_64',
+          lastAcceptance: 'v1.24.0',
         },
         {
           name: 'RHEL 9',
@@ -102,6 +106,7 @@ export function buildWebmcp(locale: Locale) {
           packageBackend: 'dnf',
           status: 'supported, acceptance-tested',
           acceptanceReference: 'RHEL 9.9 x86_64',
+          lastAcceptance: 'v1.22.0 (NOT-RUN in v1.24.0)',
         },
         {
           name: 'RHEL 10',
@@ -109,6 +114,7 @@ export function buildWebmcp(locale: Locale) {
           packageBackend: 'dnf',
           status: 'supported, acceptance-tested',
           acceptanceReference: 'RHEL 10.3 x86_64',
+          lastAcceptance: 'v1.22.0 (NOT-RUN in v1.24.0)',
         },
         {
           name: 'AlmaLinux 9',
@@ -116,6 +122,7 @@ export function buildWebmcp(locale: Locale) {
           packageBackend: 'dnf',
           status: 'supported, acceptance-tested',
           acceptanceReference: 'AlmaLinux 9.9 x86_64',
+          lastAcceptance: 'v1.22.0 (NOT-RUN in v1.24.0)',
         },
         {
           name: 'AlmaLinux 10',
@@ -123,6 +130,7 @@ export function buildWebmcp(locale: Locale) {
           packageBackend: 'dnf',
           status: 'supported, acceptance-tested',
           acceptanceReference: 'AlmaLinux 10.3 x86_64',
+          lastAcceptance: 'v1.22.0 (NOT-RUN in v1.24.0)',
         },
         {
           name: 'Oracle Linux',

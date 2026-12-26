@@ -4,6 +4,7 @@ export interface LandingStrings {
   heroPrimaryCta: string;
   heroSecondaryCta: string;
   heroFacts: string;
+  webmcpBadgeNote: string;
   demoTitle: string;
   demoNote: string;
   terminalTitle: string;
@@ -77,6 +78,8 @@ export const strings: Record<'en' | 'ja', LandingStrings> = {
     heroPrimaryCta: 'Get started',
     heroSecondaryCta: 'See it run',
     heroFacts: 'One binary · Zero agents · Plan / Apply / Audit · SSH',
+    webmcpBadgeNote:
+      'Read-only documentation lookup, for browsers and AI agents that support WebMCP',
     demoTitle: 'See it run',
     demoNote:
       'Real output from an Ubuntu 24.04 host — validate, plan, apply, audit.',
@@ -174,6 +177,8 @@ export const strings: Record<'en' | 'ja', LandingStrings> = {
     heroPrimaryCta: 'はじめる',
     heroSecondaryCta: '動作を見る',
     heroFacts: '1 バイナリ · エージェント不要 · Plan / Apply / Audit · SSH',
+    webmcpBadgeNote:
+      'WebMCP 対応のブラウザ・AI エージェント向けの、読み取り専用ドキュメント検索',
     demoTitle: '動作を見る',
     demoNote:
       'Ubuntu 24.04 ホストでの実際の出力 — validate、plan、apply、audit。',

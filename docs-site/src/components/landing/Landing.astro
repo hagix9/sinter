@@ -25,6 +25,10 @@ const doc = (p: string) => `${base}${locale}/${p}/`;
       <a class="landing-cta" href="#demo">{t.heroSecondaryCta}</a>
     </nav>
     <p class="landing-facts">{t.heroFacts}</p>
+    <p class="landing-badge-line">
+      <a class="landing-badge" href={doc('reference/webmcp')}>WebMCP Ready</a>
+      <span>{t.webmcpBadgeNote}</span>
+    </p>
   </header>
 
   <section id="demo" class="landing-section landing-demo">

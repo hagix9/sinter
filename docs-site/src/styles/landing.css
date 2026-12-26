@@ -125,6 +125,36 @@
   color: var(--l-muted);
 }
 
+/* Text-only badge (no image): links to the WebMCP reference page. */
+.landing-badge-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.6rem;
+  align-items: center;
+  justify-content: center;
+  margin-top: 0.9rem;
+  font-size: 0.8rem;
+  color: var(--l-muted);
+}
+.landing a.landing-badge {
+  display: inline-block;
+  padding: 0.15rem 0.65rem;
+  border: 1px solid var(--l-accent);
+  border-radius: 999px;
+  background: var(--l-accent-soft);
+  color: var(--l-accent);
+  font-weight: 600;
+  line-height: 1.5;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.landing a.landing-badge:hover {
+  text-decoration: underline;
+}
+:root[data-theme='light'] .landing a.landing-badge {
+  color: var(--l-accent-strong);
+}
+
 /* ---------- sections ---------- */
 
 .landing-section {

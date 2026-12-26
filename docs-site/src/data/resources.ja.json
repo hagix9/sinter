@@ -75,6 +75,7 @@
         "name": "パッケージ名。",
         "state": "present または absent。必須。",
         "creates_accounts": "このパッケージのインストールで作られるアカウント: { users: [...], groups: [...] }。パッケージがインストール予定の間、それらが所有するものを plan が apply まで保留できます。v1.16.0 から。",
+        "env": "このパッケージの操作に渡す環境変数。ホストの恒久的な設定にはなりません。",
         "timeout_seconds": "パッケージを変更するコマンドそのもの（apt-get/dnf のインストール、dpkg/rpm/dnf の削除）の実行時間の上限（秒、1〜3600）。plan、audit、準備の手順には効きません。上限に達すると結果は不確定（indeterminate）になり、実行は止まります（ターゲット上ではコマンドがまだ動いている可能性があります）。v1.17.0 から。",
         "install_weak_deps": "DNF ターゲット専用。弱い依存関係を入れる（true）か入れない（false）か。このパッケージのドライラン、ダウンロード、インストールに --setopt=install_weak_deps として渡します。指定しないときはホストの dnf.conf が決めます。APT ターゲット、state: absent、install_recommends との併用は拒否されます。何も削除せず、audit は比較しません。plan/apply の --install-weak-deps が優先されます。v1.22.0 から。",
         "install_recommends": "APT ターゲット専用。推奨パッケージを入れる（true）か入れない（false）か。このパッケージの apt-get install 1 回に -o APT::Install-Recommends として渡します。指定しないときはホストの APT 設定が決めます。DNF ターゲット、state: absent、install_weak_deps との併用は拒否されます。何も削除せず、audit は比較しません。--install-weak-deps では設定されません。v1.22.0 から。"

@@ -16,8 +16,25 @@ anything. Every tool is registered with the WebMCP annotation
 The tools are registered only when the browsing environment supports WebMCP
 (the `document.modelContext` / `navigator.modelContext` API). In browsers or
 clients without it, nothing is registered and the site works as plain
-documentation — no action is needed. Agent-enabled clients discover the tools
-automatically when viewing the site.
+documentation — no action is needed.
+
+The **WebMCP Ready** badge on the top page means only this: the site offers
+the tools below to a client that supports WebMCP. The browser or the AI agent
+must support WebMCP itself, and WebMCP is still a draft whose details can
+change. Whether a client finds the tools, and whether an AI uses them for an
+answer, is decided by that client and its settings; it is not guaranteed.
+
+## How to use
+
+1. Open any page of this site in a browser or AI agent that supports WebMCP,
+   with that feature turned on if the client has a setting for it.
+2. Ask your question as usual, for example "Does Sinter support Rocky Linux
+   10?" or "Which parameters does the `file` resource take?". To be explicit,
+   name a tool from the table below.
+3. Check the answer against the page whose URL the tool returns.
+
+Without such a client, use the site search and the pages as usual, or read
+the JSON named below directly.
 
 ## Tools
 
@@ -25,8 +42,8 @@ automatically when viewing the site.
 |------|---------|
 | `sinter_search_docs` | Free-text search over the documentation index; returns page titles, URLs, and summaries. |
 | `sinter_list_resources` | Lists all documented recipe resource types with one-line summaries and doc URLs. Types that are on `main` but not in the latest release are marked `UNRELEASED` in their summaries. |
-| `sinter_get_resource` | Full parameter reference for one built-in resource type: any of the 22 types `sinter_list_resources` lists (the [Resource Reference](/en/reference/resources/) types; Resource Plugin types are not included). |
-| `sinter_get_compatibility` | Supported-platform matrix, acceptance reference, and managed-target requirements. |
+| `sinter_get_resource` | Full parameter reference for one built-in resource type: any of the 24 types `sinter_list_resources` lists (the [Resource Reference](/en/reference/resources/) types; Resource Plugin types are not included). |
+| `sinter_get_compatibility` | Supported-platform matrix, acceptance reference (with the last release in which the platform was tested), and managed-target requirements. |
 | `sinter_get_installation` | Installation steps for a platform (`linux-x86_64` or `source`; old Ubuntu/Rocky identifiers remain aliases). |
 
 The same machine-readable data is also served directly as JSON at
