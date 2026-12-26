@@ -21,6 +21,13 @@ const overlay: Record<Locale, Record<string, ParamOverlay>> = {
   ja: resourcesJa.resourceTypes,
 };
 
+// Japanese parameter texts missing from the released resources.ja.json. That
+// file must stay byte-identical to the copy inside the released binary
+// (skills/builtin), so the site adds them here until the next release.
+const jaSiteOnly: Record<string, string> = {
+  'package.env': 'このパッケージの操作に渡す環境変数。ホストの恒久的な設定にはなりません。',
+};
+
 const indexes: Record<Locale, typeof docIndex.pages> = {
   en: docIndex.pages,
   ja: docIndexJa.pages,
@@ -53,7 +60,10 @@ export function buildWebmcp(locale: Locale) {
       docPath: `${locale}/${r.docPath}`,
       parameters: r.parameters.map((p) => ({
         ...p,
-        description: ov?.parameters?.[p.name] ?? p.description,
+        description:
+          ov?.parameters?.[p.name] ??
+          (locale === 'ja' ? jaSiteOnly[`${r.type}.${p.name}`] : undefined) ??
+          p.description,
       })),
     };
   });

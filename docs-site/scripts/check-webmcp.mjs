@@ -336,11 +336,19 @@ if (resources?.resourceTypes && resourcesJa?.resourceTypes) {
 
 // 6.10 every Japanese parameter description exists; main features are found --
 
+const siteOnly = new Set([...readFileSync(join(dataDir, 'build-webmcp.ts'), 'utf8').matchAll(/^  '([a-z_]+\.[a-z_]+)': '.+',$/gm)].map((m) => m[1]));
 for (const r of resources?.resourceTypes ?? []) {
   const ov = resourcesJa?.resourceTypes?.[r.type];
   if (!ov?.summary) fail(`resources.ja.json: "${r.type}" has no summary`);
-  for (const p of r.parameters) if (!ov?.parameters?.[p.name]) fail(`resources.ja.json: "${r.type}.${p.name}" is not translated`);
+  for (const p of r.parameters) {
+    const key = `${r.type}.${p.name}`;
+    const extra = siteOnly.delete(key);
+    if (!ov?.parameters?.[p.name] && !extra) fail(`resources.ja.json: "${key}" is not translated`);
+    if (ov?.parameters?.[p.name] && extra) fail(`build-webmcp.ts: jaSiteOnly "${key}" is now in resources.ja.json, remove it`);
+  }
 }
+for (const k of siteOnly) fail(`build-webmcp.ts: jaSiteOnly "${k}" is not a parameter`);
+if (!readFileSync(join(dataDir, 'resources.ja.json')).equals(readFileSync(join(repo, 'skills/builtin/sinter-resource-reference/references/resources.ja.json')))) fail('resources.ja.json differs from the copy in skills/builtin');
 // Extend this list with the terms of each new or changed feature.
 const SEARCH_TERMS = ['install', 'backup', 'restore', 'encrypted', 'sudoers', 'timestamp', 'approval', 'auto', 'discover', 'ansible', 'audit', 'mcp'];
 for (const loc of LOCALES) {
