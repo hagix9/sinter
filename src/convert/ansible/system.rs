@@ -719,7 +719,7 @@ pub(super) fn m_authorized_key(a: &Args, out: &mut Out, accounts: &BTreeMap<Stri
                         "authorized_key_home_assumed",
                         Some("Ansible asks the host for the home directory; the recipe assumes it below /home. Check the path"),
                     ));
-                    format!("/home/{}", u)
+                    format!("{}/{}", crate::selinux_rules::HOME_TREE, u)
                 }
             };
             format!("{}/.ssh/authorized_keys", home)

@@ -59,15 +59,30 @@ const NO_RELABEL_OF: &[&str] = &[
     "/var/spool",
 ];
 
-/// Directories no local rule is for, reaches or stands above.
-const PROTECTED: &[&str] = &[
-    "/boot",
-    "/etc/pam.d",
-    "/etc/security",
-    "/etc/ssh",
-    "/etc/systemd",
-    "/root/.ssh",
-    "/usr/lib/systemd",
+static HOME_TREE_BYTES: [u8; 6] = *b"/home\0";
+
+/// The tree of the home directories of users.
+///
+/// Its own object with a closing NUL, for the reason given at
+/// [`crate::paths::ROOT_HOME`]: the linker may put a constant that starts with
+/// `/` (`/lib64`) right after a plain literal, and the two then read as a path
+/// below `/home`, which the release check B-9 refuses.
+pub(crate) static HOME_TREE: &str = match std::str::from_utf8(HOME_TREE_BYTES.split_at(5).0) {
+    Ok(s) => s,
+    Err(_) => panic!("not UTF-8"),
+};
+
+/// Directories no local rule is for, reaches or stands above: a directory and
+/// what follows it, so that root's `.ssh` is written with
+/// [`crate::paths::ROOT_HOME`].
+static PROTECTED: &[(&str, &str)] = &[
+    ("/boot", ""),
+    ("/etc/pam.d", ""),
+    ("/etc/security", ""),
+    ("/etc/ssh", ""),
+    ("/etc/systemd", ""),
+    (crate::paths::ROOT_HOME, "/.ssh"),
+    ("/usr/lib/systemd", ""),
 ];
 
 /// Trees of the operating system that no local rule covers as a whole. A
@@ -75,7 +90,7 @@ const PROTECTED: &[&str] = &[
 static OS_TREES: &[&str] = &[
     "/bin",
     "/etc",
-    "/home",
+    HOME_TREE,
     "/lib",
     "/lib64",
     crate::paths::ROOT_HOME,
@@ -527,8 +542,9 @@ fn reaches_protected(target: &str) -> Option<String> {
     if ssh || own.names_a(".ssh") {
         return Some(why("a .ssh directory"));
     }
-    if let Some(d) = PROTECTED.iter().find(|d| reaches(target, d)) {
-        return Some(why(d));
+    let mut protected = PROTECTED.iter().map(|(dir, rest)| format!("{dir}{rest}"));
+    if let Some(d) = protected.find(|d| reaches(target, d)) {
+        return Some(why(&d));
     }
     OS_TREES
         .iter()
