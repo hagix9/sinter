@@ -406,10 +406,10 @@ p_guestcheck() { # the same for the new guest, with a unit started the way the s
 }
 
 gate_disk() { # the gate disk and swap, checked before any VM ("Gate disk" in release/local-gate/README.md)
-  GDISK=${SINTER_LG_GATE_DISK_GIB:-60}; SWAPG=${SINTER_LG_GATE_SWAP_GIB:-0}
-  printf '%s %s' "$GDISK" "$SWAPG" | grep -Eq '^[1-9][0-9] ([0-9]|1[0-6])$' && [ "$GDISK" -le 60 ] && [ $(( GDISK - SWAPG )) -ge 53 ]
+  GDISK=${SINTER_LG_GATE_DISK_GIB:-80}; SWAPG=${SINTER_LG_GATE_SWAP_GIB:-0}
+  printf '%s %s' "$GDISK" "$SWAPG" | grep -Eq '^[1-9][0-9] ([0-9]|1[0-6])$' && [ "$GDISK" -le 80 ] && [ $(( GDISK - SWAPG )) -ge 70 ]
 }
-GDISK_RULE="SINTER_LG_GATE_DISK_GIB must be at most 60 and at least 53 plus SINTER_LG_GATE_SWAP_GIB"
+GDISK_RULE="SINTER_LG_GATE_DISK_GIB must be at most 80 and at least 70 plus SINTER_LG_GATE_SWAP_GIB"
 
 # ============================================================================
 # main
@@ -502,8 +502,8 @@ if [ "$(state_get PREFLIGHT_ONLY)" = 1 ]; then finish PREFLIGHT-PASS 0; fi   # n
 if [ "$KIND" = gate ]; then
   gate_disk || fail INFRA_FAILURE 3 "$GDISK_RULE"
   UPARGS=(gate "$IMG" "$ISHA" "${SINTER_LG_GATE_CPUS:-4}" "${SINTER_LG_GATE_MEM_GIB:-6}" "$GDISK")
-  # >= 48 GiB free (and the swap file) on a 50-60 GiB root: a whole gate writes 36 GiB and its own tests want 10 GiB left
-  SPACE=($(( (48 + SWAPG) * 1073741824 )) 53687091200 64424509440)
+  # >= 64 GiB free (and the swap file) on a 66-80 GiB root: a whole gate writes up to 51 GiB and its own tests want 10 GiB left
+  SPACE=($(( (64 + SWAPG) * 1073741824 )) 70866960384 85899345920)
 else
   UPARGS=(build "$IMG" "$ISHA" "${SINTER_LG_BUILD_CPUS:-4}" "${SINTER_LG_BUILD_MEM_GIB:-4}" "${SINTER_LG_BUILD_DISK_GIB:-30}")
   SPACE=(10737418240 21474836480 42949672960)   # >= 10 GiB free on a 20-40 GiB root

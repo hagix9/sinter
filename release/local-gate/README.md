@@ -155,24 +155,26 @@ that fails the run is `DETACHED` and the VM is kept: `resume` tries again,
 development commit finds the rest. It needs the Owner's approval for the VM;
 its results are never release evidence.
 
-## Gate disk (v1.20.0)
+## Gate disk (v1.20.0, larger since v1.25.0)
 
-The gate VM has a 60 GiB disk. A whole gate on a 60 GiB VM wrote 35.8 GiB (37.4 GiB
-in use at the most, 19.7 GiB still free), and `checker-test` wants 10 GiB free
-for itself, so the 40 GiB of earlier versions is not enough.
+The gate VM has an 80 GiB disk. In v1.20.0 a whole gate wrote 35.8 GiB. The build
+output grew: at v1.25.0 a whole `verify-local.sh` (the tests of the gate and a
+release build) wrote 51 GiB on an 80 GiB VM (55.8 GiB in use at its end, `target`
+46.5 GiB of it). `checker-test` wants 10 GiB free for itself, and on the 60 GiB
+disk of v1.20.0 to v1.24.0 it did not have them any more.
 
 | Checked | Where | Accepted |
 |---|---|---|
-| `SINTER_LG_GATE_DISK_GIB` (60) | before any VM; the run is refused with 2 | at most 60, and at least 53 plus `SINTER_LG_GATE_SWAP_GIB` |
-| size of the root file system | on the new VM, before the payload | 50 to 60 GiB |
-| free space there | the same | at least 48 GiB plus the swap file |
+| `SINTER_LG_GATE_DISK_GIB` (80) | before any VM; the run is refused with 2 | at most 80, and at least 70 plus `SINTER_LG_GATE_SWAP_GIB` |
+| size of the root file system | on the new VM, before the payload | 66 to 80 GiB |
+| free space there | the same | at least 64 GiB plus the swap file |
 
 A VM that fails the last two is deleted and the run is `INFRA_FAILURE`. Do not
 raise the limits for one run: when a gate needs more, measure it, then change
 the numbers here, in the script and in its tests together.
 
-60 GiB is the virtual size. The disk is sparse and takes on the VM host what
-the guest writes, so count the whole 60 GiB against the host's free space (the
+80 GiB is the virtual size. The disk is sparse and takes on the VM host what
+the guest writes, so count the whole 80 GiB against the host's free space (the
 driver asks for the disk plus 20 GiB; on a shared host reserve at least the
 virtual size) and never free space by moving or deleting what is there.
 

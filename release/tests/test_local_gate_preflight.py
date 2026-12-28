@@ -47,8 +47,8 @@ if "@127.0.0.1" not in args[-2]: local(cmd)
 if cmd == "hostname -s": out("lima-inst\n")
 if cmd == "echo $HOME": out("/home/g\n")
 if "MARK-OK" in cmd: out("MARK-OK\n")
-if "SPACE-OK" in cmd:   # the controller's own comparison, on the sizes of the scenario (else of a real 60 GiB gate guest, or a 30 GiB builder)
-    size = sc.get("root", "ext4 61285326848 59553325056" if "64424509440" in cmd else "xfs 32212254720 30000000000")
+if "SPACE-OK" in cmd:   # the controller's own comparison, on the sizes of the scenario (else of a real 80 GiB gate guest, or a 30 GiB builder)
+    size = sc.get("root", "ext4 82086711296 80354709504" if "85899345920" in cmd else "xfs 32212254720 30000000000")
     cmd = cmd.replace("df -B1 --output=fstype,size,avail,target /", "printf 'h\\n%s %s %s /\\n' " + size)
     local(cmd.split("; for p in")[0] + "; echo SPACE-OK")
 if "UNPACK-OK" in cmd: out("UNPACK-OK\n")
@@ -442,8 +442,8 @@ class Controller(Base):
             self.assertNotIn("lg-step.sh' start", f.read())
 
     def test_a_gate_disk_outside_the_limits_is_refused_before_any_vm(self):
-        for disk, swap in (("61", "0"), ("100", "0"), ("52", "0"), ("40", "0"), ("9", "0"), ("060", "0"), ("60G", "0"), ("-60", "0"),
-                           ("60 0", "0"), ("60\n61", "0"), ("$(id)", "0"), ("60", "8"), ("54", "2"), ("60", "17"), ("60", "x")):
+        for disk, swap in (("81", "0"), ("100", "0"), ("69", "0"), ("60", "0"), ("9", "0"), ("080", "0"), ("80G", "0"), ("-80", "0"),
+                           ("80 0", "0"), ("80\n81", "0"), ("$(id)", "0"), ("80", "11"), ("71", "2"), ("80", "17"), ("80", "x")):
             for mode in (("gate",), ("preflight", "gate")):
                 with self.subTest(disk=disk, swap=swap, mode=mode):
                     env = {"SINTER_LG_GATE_DISK_GIB": disk, "SINTER_LG_GATE_SWAP_GIB": swap}
@@ -452,11 +452,11 @@ class Controller(Base):
         with open(self.log) as f:
             self.assertEqual(f.read(), "")
         # the build has its own sizes
-        self.assertEqual(self.go("preflight", "build", "1.20.0", env={"SINTER_LG_GATE_DISK_GIB": "61"}), 0)
+        self.assertEqual(self.go("preflight", "build", "1.20.0", env={"SINTER_LG_GATE_DISK_GIB": "81"}), 0)
 
     def test_the_gate_disk_the_driver_is_asked_for(self):
         self.collected()
-        for i, (disk, swap, want) in enumerate(((None, None, "60 80"), ("60", "7", "60 80"), ("53", "0", "53 73"))):
+        for i, (disk, swap, want) in enumerate(((None, None, "80 100"), ("80", "10", "80 100"), ("70", "0", "70 90"))):
             env = {k: v for k, v in (("SINTER_LG_GATE_DISK_GIB", disk), ("SINTER_LG_GATE_SWAP_GIB", swap)) if v}
             if os.path.exists(os.path.join(self.groot, "boots")):
                 os.unlink(os.path.join(self.groot, "boots"))
@@ -488,10 +488,10 @@ if [ "$1" = -Pk ]; then kb=3145728; [ "$2" != / ] || kb=104857600; printf 'h\\nd
         g = 1024 ** 3
         low, size = "SPACE-LOW", "SPACE-CONFIG size"
         for i, (root, swap, want) in enumerate((
-                (f"ext4 {60 * g} {48 * g}", "0", None), (f"xfs {50 * g} {48 * g}", "0", None),
-                (f"ext4 {60 * g + 1} {50 * g}", "0", size), (f"ext4 {50 * g - 1} {49 * g}", "0", size),
-                (f"ext4 {60 * g} {48 * g - 1}", "0", low), (f"ext4 {60 * g} {55 * g - 1}", "7", low),
-                (f"ext4 {60 * g} {55 * g}", "7", None), (f"btrfs {60 * g} {50 * g}", "0", "SPACE-CONFIG"))):
+                (f"ext4 {80 * g} {64 * g}", "0", None), (f"xfs {66 * g} {64 * g}", "0", None),
+                (f"ext4 {80 * g + 1} {66 * g}", "0", size), (f"ext4 {66 * g - 1} {65 * g}", "0", size),
+                (f"ext4 {80 * g} {64 * g - 1}", "0", low), (f"ext4 {80 * g} {74 * g - 1}", "10", low),
+                (f"ext4 {80 * g} {74 * g}", "10", None), (f"btrfs {80 * g} {66 * g}", "0", "SPACE-CONFIG"))):
             with self.subTest(root=root, swap=swap):
                 open(self.log, "w").close()
                 # a later step ends the run where the space check passed
