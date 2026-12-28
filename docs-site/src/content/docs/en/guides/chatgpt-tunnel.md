@@ -193,5 +193,11 @@ From the v1.14.0 entry of `CHANGELOG.md`:
 - The read-only tool list, the named-target model, the mandatory
   `known_hosts` and the refusal of secret references are those of
   `sinter mcp`, unchanged.
+- A plain secret without a `sensitive` mark is not recognized and can reach
+  ChatGPT in an answer ([Security model](/en/reference/mcp/#security-model)).
+- `sinter serve` needs OpenAI's client and service, because this connection is
+  theirs. Nothing else in Sinter does: `sinter mcp`, with the read-only tools
+  and with [Tunnel Apply](/en/guides/tunnel-apply/), works with a local MCP
+  client over stdio and needs no outside service.
 - This guide is not an enterprise security review; your organization's
   review is a separate decision.

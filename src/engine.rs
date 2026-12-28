@@ -74,6 +74,12 @@ pub struct RunOptions {
 }
 
 pub struct RunReport {
+    /// The lock of this run on the target host; `None` for a run without one
+    /// (every plan).
+    pub host_lock: Option<crate::applylock::HostLockReport>,
+    /// Handlers that earlier runs owe this host, and what this run did about
+    /// them; `None` for a run that does not look.
+    pub handlers_owed: Option<crate::owed::Report>,
     pub resources: Vec<ResourceResult>,
     pub handlers_run: Vec<HandlerResult>,
     pub handlers_pending: Vec<String>,
@@ -169,6 +175,10 @@ pub(crate) struct PlannedEffects {
     /// (DESIGN §49.2). Name -> the resource that creates it.
     pub(crate) users: BTreeMap<String, String>,
     pub(crate) groups: BTreeMap<String, String>,
+    /// Type, name and fields of each `user` and `group` planned to change or
+    /// unknown: what plan observes of the administrators may not hold then
+    /// (v1.25.0, `Engine::last_administrator`).
+    pub(crate) accounts: Vec<(String, String, BTreeMap<String, Value>)>,
     /// The first `package` an EARLIER RECIPE of the bundle plans to install
     /// on this host (DESIGN §49.1). Never set by a resource of the recipe
     /// being planned: inside one recipe a service is deferred only through
@@ -199,6 +209,10 @@ impl PlannedEffects {
     fn record(&mut self, res: &FrozenResource, r: &ResourceResult) {
         if r.change == Change::None && !r.unknown {
             return;
+        }
+        if let ("user" | "group", Some(name)) = (res.type_.as_str(), &res.account_name) {
+            self.accounts
+                .push((res.type_.clone(), name.clone(), res.with.clone()));
         }
         if literally_present(res) {
             match res.type_.as_str() {
@@ -299,8 +313,10 @@ impl PlannedEffects {
 /// §49.1). It is produced by a plan ([`RunReport::plan_carry`]) and handed to
 /// the plan of the next recipe for the same host
 /// ([`Engine::with_plan_carry`]). It only ever turns a plan-time refusal that
-/// an earlier planned change can invalidate into a deferral to apply; apply
-/// and audit never see it and observe the host for themselves.
+/// an earlier planned change can invalidate into a deferral to apply, with one
+/// exception that refuses more: an administrator an earlier recipe ends does
+/// not count as remaining ([`PlannedEffects::accounts`]). Apply and audit never
+/// see it and observe the host for themselves.
 #[derive(Debug, Default, Clone)]
 pub struct PlanCarry {
     effects: PlannedEffects,
@@ -326,6 +342,7 @@ impl PlanCarry {
             && e.opaque.is_none()
             && e.users.is_empty()
             && e.groups.is_empty()
+            && e.accounts.is_empty()
             && e.prior_package_install.is_none()
             && e.prior_manager_input.is_none()
             && e.attr_install.is_none()
@@ -404,6 +421,8 @@ pub struct Engine {
     pub(crate) progress: Arc<dyn ProgressSink>,
     /// Plan only: what the resources planned so far may change.
     pub(crate) planned: PlannedEffects,
+    /// Apply only: the administrators' groups this run removed, as they were.
+    pub(crate) removed_admin_groups: Vec<crate::accounts::GroupRec>,
     /// Connection-risk control state (DESIGN §43).
     pub(crate) risk: crate::risk::engine::RiskState,
     /// Plan only: what earlier recipes of the bundle planned for this host,
@@ -476,6 +495,11 @@ pub struct Engine {
     pub(crate) target_notices: Vec<crate::target_deps::TargetNotice>,
     /// v1.22.0 P2D-F04: `sinter apply --require-target-tools`.
     require_target_tools: bool,
+    /// Apply only: the lock of this run on the target. `None`: the engine
+    /// was built without one.
+    host_lock: Option<crate::applylock::HostLockReport>,
+    /// The record of handlers that are owed (`crate::owed`).
+    pub(crate) owed: Option<crate::owed::Ledger>,
 }
 
 /// How a run got its facts and controller files (v1.18.0 SR1, design §11.8).
@@ -588,7 +612,7 @@ impl Engine {
                 refused.join("; ")
             )));
         }
-        Self::connect_reporting(model, opts, Arc::new(NoopSink), Collect::ForApproval)
+        Self::connect_reporting(model, opts, Arc::new(NoopSink), Collect::ForApproval, None)
     }
 
     /// The apply of an approval path (v1.18.0 SR1, design §11.8): it takes
@@ -611,14 +635,43 @@ impl Engine {
         snapshot: crate::approval_snapshot::ApprovalSnapshot,
         approved: crate::approved_plan::ApprovedPlan,
     ) -> Result<Self> {
+        Self::approved_apply(model, opts, progress, snapshot, approved, None)
+    }
+
+    /// [`Self::new_approved_apply`] under the lock on the target host
+    /// ([`crate::applylock`]). The CLI and the runner use this one.
+    pub fn new_approved_apply_locked(
+        model: Model,
+        opts: RunOptions,
+        progress: Arc<dyn ProgressSink>,
+        snapshot: crate::approval_snapshot::ApprovalSnapshot,
+        approved: crate::approved_plan::ApprovedPlan,
+        lock: crate::applylock::Request,
+    ) -> Result<Self> {
+        Self::approved_apply(model, opts, progress, snapshot, approved, Some(lock))
+    }
+
+    fn approved_apply(
+        model: Model,
+        opts: RunOptions,
+        progress: Arc<dyn ProgressSink>,
+        snapshot: crate::approval_snapshot::ApprovalSnapshot,
+        approved: crate::approved_plan::ApprovedPlan,
+        lock: Option<crate::applylock::Request>,
+    ) -> Result<Self> {
         if opts.mode != Mode::Apply {
             return Err(SinterError::schema(
                 "a reused approval snapshot is for the apply of an approval path",
             ));
         }
         snapshot.check_model(&model)?;
-        let mut e =
-            Self::connect_reporting(model, opts, progress, Collect::Reuse(Box::new(snapshot)))?;
+        let mut e = Self::connect_reporting(
+            model,
+            opts,
+            progress,
+            Collect::Reuse(Box::new(snapshot)),
+            lock,
+        )?;
         e.binding = Some(approved.binding().duplicate());
         e.approved = Some(approved);
         Ok(e)
@@ -669,7 +722,29 @@ impl Engine {
         opts: RunOptions,
         progress: Arc<dyn ProgressSink>,
     ) -> Result<Self> {
-        Self::connect_reporting(model, opts, progress, Collect::Fresh)
+        Self::connect_reporting(model, opts, progress, Collect::Fresh, None)
+    }
+
+    /// [`Self::new_with_progress`] for an apply under the lock on the target
+    /// host ([`crate::applylock`]): refused, before any change, when another
+    /// apply is active there or one was cut off and may still be running.
+    /// The lock is taken before the facts are read and held until the end of
+    /// [`Self::run`], or until the engine is dropped. A plan takes none.
+    pub fn new_locked(
+        model: Model,
+        opts: RunOptions,
+        progress: Arc<dyn ProgressSink>,
+        lock: crate::applylock::Request,
+    ) -> Result<Self> {
+        Self::connect_reporting(model, opts, progress, Collect::Fresh, Some(lock))
+    }
+
+    /// What there is to say about the lock before the first change.
+    pub fn host_lock_notes(&self) -> Vec<String> {
+        self.host_lock
+            .as_ref()
+            .map(|l| l.notes_before())
+            .unwrap_or_default()
     }
 
     fn connect_reporting(
@@ -677,6 +752,7 @@ impl Engine {
         opts: RunOptions,
         progress: Arc<dyn ProgressSink>,
         collect: Collect,
+        lock: Option<crate::applylock::Request>,
     ) -> Result<Self> {
         // v1.18.0 MIG-BACKUP-SAFETY (audit A-06): refused before the
         // connection and the facts, so nothing is observed either. Checked
@@ -686,7 +762,7 @@ impl Engine {
             stage: Stage::Connect,
             total: None,
         });
-        let built = Self::connect(model, opts, progress.clone(), collect);
+        let built = Self::connect(model, opts, progress.clone(), collect, lock);
         let outcome = match &built {
             Ok(_) => StageOutcome::Completed,
             Err(e) if e.kind == crate::error::ErrorKind::Indeterminate => {
@@ -707,6 +783,7 @@ impl Engine {
         opts: RunOptions,
         progress: Arc<dyn ProgressSink>,
         collect: Collect,
+        lock: Option<crate::applylock::Request>,
     ) -> Result<Self> {
         // v1.18.0 F3 (design §11.7, Owner instruction 2026-12-06 #2 §4.3
         // option B): probe values are not bound to an approval, so the
@@ -726,6 +803,15 @@ impl Engine {
         }
         let mut ex = build_executor(&opts)?;
         ex = connect_and_prepare(ex, opts.sudo)?;
+        let lock = lock.filter(|_| opts.mode == Mode::Apply);
+        let mut host_lock = None;
+        // An approval path first shows, below, that this is the host of its
+        // re-plan; every other run takes the lock before it reads anything.
+        if !matches!(collect, Collect::Reuse(_)) {
+            if let Some(r) = &lock {
+                host_lock = Some(take_host_lock(&mut ex, r)?);
+            }
+        }
         let has_getfattr = command_present(&mut ex, "/usr/bin/getfattr")?;
         let has_getfacl = command_present(&mut ex, "/usr/bin/getfacl")?;
         let collect_start = std::time::Instant::now();
@@ -742,6 +828,9 @@ impl Engine {
             Some(snap) => {
                 let (boot, hostname) = read_host_identity(&mut ex)?;
                 snap.check_host(boot.as_deref(), &hostname)?;
+                if let Some(r) = &lock {
+                    host_lock = Some(take_host_lock(&mut ex, r)?);
+                }
                 reused_secrets = snap.secrets().clone();
                 let (uid, gid, home) = ex.target_identity()?;
                 (snap.facts().facts().clone(), uid, gid, home)
@@ -903,6 +992,7 @@ impl Engine {
             secrets: None,
             progress,
             planned: PlannedEffects::default(),
+            removed_admin_groups: Vec::new(),
             risk: Default::default(),
             carry: None,
             stop: None,
@@ -924,6 +1014,15 @@ impl Engine {
             allowances_used: Vec::new(),
             target_notices: Vec::new(),
             require_target_tools: false,
+            owed: host_lock.as_ref().zip(lock.as_ref()).map(|(l, r)| {
+                match l.unavailable {
+                    None => crate::owed::Ledger::writing(&r.run_id, r.allow_unavailable),
+                    Some(_) => crate::owed::Ledger::not_recorded(
+                        "this run has no lock on the host, so a handler it loses is not made up for later",
+                    ),
+                }
+            }),
+            host_lock,
         };
         // v1.18.0 F3 (design §10.5): the probes are taken with the facts
         // (phase G), read-only, before any resource; the snapshot holds them.
@@ -1214,12 +1313,23 @@ impl Engine {
         self.fs.prefetch(reqs);
     }
 
-    pub fn run(self) -> Result<RunReport> {
+    pub fn run(mut self) -> Result<RunReport> {
         // One total evaluation budget for the whole run on this host (M-1).
-        crate::expressions::with_eval_budget(|| self.run_in_budget())
+        let mut out = crate::expressions::with_eval_budget(|| self.run_in_budget());
+        // A run that ends with an error has no report: the error says what
+        // the lock leaves on the host.
+        if let (Err(e), Some(mut l)) = (&mut out, self.host_lock.take()) {
+            l.end = self.fs.release_apply_lock().unwrap_or_default();
+            if e.code != Some(crate::applylock::LOST) {
+                for note in l.notes_after() {
+                    e.message = format!("{}; {note}", e.message);
+                }
+            }
+        }
+        out
     }
 
-    fn run_in_budget(mut self) -> Result<RunReport> {
+    fn run_in_budget(&mut self) -> Result<RunReport> {
         // v1.18.0 MIG-BACKUP-SAFETY: a declared backup that covers a file a
         // resource of the recipe writes as a secret is refused before
         // anything else (no backup store, copy, secret read, observation or
@@ -1291,6 +1401,7 @@ impl Engine {
                 .as_ref()
                 .map_or_else(|| "localhost".to_string(), |s| s.host.clone())
         });
+        self.owed_start()?;
         // Declared backups run before any resource. Plan only lists them;
         // apply copies them and aborts on any backup failure.
         let backup = if self.model.backups.is_empty() {
@@ -1663,6 +1774,7 @@ impl Engine {
             }
             let expect_change = ab1_gate.as_ref().map(|g| g.allow_mutation);
             self.fs.set_approval_gate(ab1_gate);
+            self.owed_before(&res);
             let dispatched = self.dispatch_resource(&res, item.as_ref());
             let dispatched = self.defer_missing_getfattr(&res, dispatched);
             let tripped = self.fs.approval_gate_tripped();
@@ -1740,12 +1852,13 @@ impl Engine {
                 self.manager.changed_ids.insert(res.id.clone());
             }
             // Queue handler notifications for definitely-changed verified resources.
-            if !is_stop
+            let queue = !is_stop
                 && rr.change == Change::Changed
                 && rr.execution == Execution::Succeeded
                 && rr.verification != Verification::Failed
-                && rr.verification != Verification::Unknown
-            {
+                && rr.verification != Verification::Unknown;
+            self.owed_after(&res, &rr, queue, &order[pos + 1..]);
+            if queue {
                 for h in &res.notify {
                     let entry = notified.entry(h.clone()).or_insert(false);
                     *entry = *entry || res.sensitive;
@@ -1817,6 +1930,11 @@ impl Engine {
         let mut handlers_run = Vec::new();
         let mut handlers_pending = Vec::new();
         self.fs.set_stats_scope("handler");
+        self.owed_made(&[]);
+        // Handlers an earlier run lost join those of this run.
+        for (id, sensitive) in self.owed_due(stopped, &notified, &notifiers) {
+            *notified.entry(id).or_insert(false) |= sensitive;
+        }
         if self.opts.mode == Mode::Plan {
             // Plan never executes handlers; every notified handler is reported
             // as pending (would-run) without touching the target.
@@ -1915,6 +2033,7 @@ impl Engine {
                     }
                     hstop_reason = hr.reason.clone();
                 }
+                self.owed_handler_ran(&hr);
                 handlers_run.push(hr);
             }
             if let Some(s) = hstage {
@@ -2000,6 +2119,7 @@ impl Engine {
         } else if handler_failed
             || manager_failed
             || restore_floor
+            || self.owed_left()
             || out_results.iter().any(|r| r.is_failure())
         {
             AggregateStatus::ApplyFailed
@@ -2007,6 +2127,18 @@ impl Engine {
             AggregateStatus::Success
         };
 
+        let handlers_owed = self.owed_report();
+        // The last command of the run has been sent. A lock that was lost, or
+        // whose release was not confirmed, leaves the result open.
+        let mut status = status;
+        if let Some(l) = self.host_lock.as_mut() {
+            if let Some(end) = self.fs.release_apply_lock() {
+                l.end = end;
+            }
+            if l.end == crate::applylock::LockEnd::Lost {
+                status = AggregateStatus::Indeterminate;
+            }
+        }
         let commands = self.fs.log();
         let fake_fs = self.fs.fake_fs();
         let fake_pg = self.fs.fake_pg();
@@ -2031,6 +2163,8 @@ impl Engine {
             &self.accept_risk,
         );
         Ok(RunReport {
+            host_lock: self.host_lock.take(),
+            handlers_owed,
             allowances: std::mem::take(&mut self.allowances_used),
             allowance_notes,
             target_notices: std::mem::take(&mut self.target_notices),
@@ -2040,10 +2174,10 @@ impl Engine {
             resources: out_results,
             handlers_run,
             handlers_pending,
-            facts: self.facts,
-            fact_snapshot: self.fact_snapshot,
-            resource_inputs: self.resource_inputs,
-            conditions: self.conditions,
+            facts: self.facts.clone(),
+            fact_snapshot: self.fact_snapshot.clone(),
+            resource_inputs: std::mem::take(&mut self.resource_inputs),
+            conditions: std::mem::take(&mut self.conditions),
             status,
             commands,
             backup,
@@ -2329,6 +2463,7 @@ impl Engine {
             "hostname" => self.run_hostname(res, item),
             "timezone" => self.run_timezone(res, item),
             "selinux_boolean" => self.run_selinux_boolean(res, item),
+            "selinux_fcontext" | "selinux_port" => self.run_selinux_rule(res, item),
             "locale" => self.run_locale(res, item),
             "kernel_module" => self.run_kernel_module(res, item),
             "tuned" => self.run_tuned(res, item),
@@ -2346,6 +2481,7 @@ impl Engine {
         // v1.19.0 OD-4 (c): name-service answers under another name, drained
         // before `clear_identity` drops them.
         let nss = self.fs.take_nss_mismatches();
+        let labels = self.fs.take_label_notes();
         self.fs.clear_identity();
         self.fs.set_redact(false);
         self.fs
@@ -2364,6 +2500,7 @@ impl Engine {
                 let (w, n) = nss_mismatch_output(res, &nss);
                 r.warnings.extend(w);
                 r.notes.extend(n);
+                r.notes.extend(labels);
                 // FS-0d: packages, users and groups can only be changed by
                 // root. Say so in plan when the target user is not root and
                 // `--sudo` was not given. A note only: plan neither runs sudo
@@ -2789,6 +2926,23 @@ fn build_executor(opts: &RunOptions) -> Result<Executor> {
             Ok(Executor::Ssh(SshExecutor::connect(&cfg, opts.sudo)?))
         }
     }
+}
+
+/// Take the lock on the target. `Ok` with a reason: this run has none, and
+/// was allowed to go on without it.
+pub(crate) fn take_host_lock(
+    ex: &mut Executor,
+    r: &crate::applylock::Request,
+) -> Result<crate::applylock::HostLockReport> {
+    let mut report = crate::applylock::HostLockReport::default();
+    match ex.take_apply_lock(r) {
+        Ok(previous) => report.previous = previous,
+        Err(e) if r.allow_unavailable && e.code == Some(crate::applylock::UNAVAILABLE) => {
+            report.unavailable = Some(crate::applylock::reason_of(&e));
+        }
+        Err(e) => return Err(e),
+    }
+    Ok(report)
 }
 
 /// Connect and do a trivial capability probe before we build TargetFs.

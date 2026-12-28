@@ -165,19 +165,19 @@
         "request": {
           "expect": "refused",
           "reason_any": [
-            "mode must be a quoted four-digit octal string"
+            "mode must be a literal four-digit octal string through the tunnel"
           ]
         },
         "approver": {
           "expect": "refused",
           "reason_any": [
-            "mode must be a quoted four-digit octal string"
+            "mode must be a literal four-digit octal string through the tunnel"
           ]
         },
         "runner": {
           "expect": "refused",
           "reason_any": [
-            "mode must be a quoted four-digit octal string"
+            "mode must be a literal four-digit octal string through the tunnel"
           ]
         },
         "local_request": {

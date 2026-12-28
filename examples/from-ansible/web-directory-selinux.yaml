@@ -1,0 +1,68 @@
+# A web server with a directory and a port of its own, SELinux enforcing
+# (Rocky Linux, RHEL and AlmaLinux 9 / 10). For playbooks with sefcontext,
+# restorecon and seport.
+#
+# The order matters: the directory, then its rule with `relabel: true`, then the
+# files. The directory gets its type before the files are written, and new
+# files take the type from the directory. So nothing has to be relabelled after
+# each change, and the web server does not answer 403.
+version: 1
+
+resources:
+  - id: httpd
+    type: package
+    with: { name: httpd, state: present }
+
+  - id: semanage
+    type: package
+    with: { name: policycoreutils-python-utils, state: present }
+
+  - id: site
+    type: directory
+    with: { path: /srv/site, owner: root, group: root, mode: "0755" }
+
+  - id: site_label
+    type: selinux_fcontext
+    depends_on: [semanage, site]
+    with: { target: "/srv/site(/.*)?", setype: httpd_sys_content_t, relabel: true }
+
+  - id: page
+    type: file
+    depends_on: [site_label]
+    with: { path: /srv/site/index.html, content: "hello\n", owner: root, group: root, mode: "0644" }
+
+  - id: port_label
+    type: selinux_port
+    depends_on: [semanage]
+    with: { port: 28081, protocol: tcp, setype: http_port_t }
+
+  - id: vhost
+    type: file
+    depends_on: [httpd, port_label]
+    notify: [reload_httpd]
+    with:
+      path: /etc/httpd/conf.d/site.conf
+      content: |
+        Listen 28081
+        <VirtualHost *:28081>
+            DocumentRoot /srv/site
+            <Directory /srv/site>
+                Require all granted
+            </Directory>
+        </VirtualHost>
+      owner: root
+      group: root
+      mode: "0644"
+
+  - id: web
+    type: service
+    depends_on: [httpd, vhost, page]
+    with: { name: httpd, state: running, enabled: true }
+
+handlers:
+  - id: reload_httpd
+    service: httpd
+    action: reload
+
+checks:
+  page: { type: http, url: "http://127.0.0.1:28081/", status: 200 }

@@ -33,6 +33,15 @@ measured on a real host, each file says what is open):
 | `rsyslog-dropin.yaml` | The messages of one facility in a log file of their own: a file in `/etc/rsyslog.d` with a restart handler |
 | `logrotate-app.yaml` | A rule in `/etc/logrotate.d` for that log |
 
+Recipes since v1.25.0 for the features of that version (the features were
+checked on real hosts, these files only with `sinter validate`):
+
+| File | What it sets up |
+|------|-----------------|
+| `contractor-account.yaml` | An account with an end date (`expires` of `user`) |
+| `selinux-web-content.yaml` | A directory and a port for a web server under SELinux enforcing (`selinux_fcontext`, `selinux_port`; Red Hat family 9 / 10) |
+| `app-from-archive.yaml` | An application from a tar archive: download and unpacking with a SHA-256 (replace the addresses and digests first) |
+
 `../bundles/postgresql-pgdg17/` builds the same PGDG server as a bundle of
 seven small recipes (repository, module, package, initdb, directory, config,
 service) with the newer types (`dnf_repository`, `dnf_module`,

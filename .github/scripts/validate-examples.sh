@@ -35,6 +35,13 @@
 # * The recipe of the third-party plugin guide is validated the way that guide
 #   says: the sample plugin of examples/third-party-plugin is packaged, installed
 #   unsigned into a development store of its own and loaded with --dev-plugins.
+# * The recipe of the API plugin guide is validated the way that guide says: the
+#   starter is renamed and packaged with the guide's commands, installed into a
+#   development store of its own, and `validate --api example` reads the profile
+#   printed on that page (with the digest of the catalog filled in and an age
+#   fixture as the token). validate contacts nothing and decrypts nothing. The
+#   same recipe with an unknown field must be refused. A Sinter built without
+#   the feature `api` must refuse the recipe with the reason the guide gives.
 # * One block is left out by name: the recipe of the plugin quickstart uses
 #   version 0.2.0 of a plugin that the reader makes on that page. The test
 #   tests/plugin_quickstart_docs.rs runs the page as written, including
@@ -230,6 +237,47 @@ if ! out=$("$SINTER" plugin install "$WORK/sample.tar.gz" --unsigned --yes --cat
   echo "::error::the sample third-party plugin does not install: $out"; exit 1
 fi
 
+# The plugin of the API plugin guide, made with the commands of that page.
+API_DIR="$WORK/api-guide"
+mkdir -m 700 "$API_DIR" "$API_DIR/root"
+cp -R "$ROOT/examples/plugin-starter-api" "$API_DIR/plugin"
+cp "$ROOT/examples/plugin-starter/rename.sh" "$ROOT/examples/plugin-starter/package.sh" "$API_DIR/plugin/"
+(cd "$API_DIR/plugin" && ./rename.sh example_api my_api 0.1.0 --publisher my-name && ./package.sh my_api .) > /dev/null
+api_digest=$(python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$API_DIR/plugin/my_api/catalogs/my_api-0.1.0.catalog.toml")
+if ! out=$("$SINTER" plugin install "$API_DIR/plugin/my_api-0.1.0.tar.gz" --unsigned --yes --catalog-sha256 "$api_digest" --plugin-root "$API_DIR/root" 2>&1); then
+  echo "::error::the plugin of the API plugin guide does not install: $out"; exit 1
+fi
+# The profile as each language's page prints it.
+for lang in en ja; do
+  mkdir -p -m 700 "$API_DIR/$lang/sinter/secrets"
+  install -m 600 "$PLACEHOLDER" "$API_DIR/$lang/sinter/secrets/example-read.age"
+  python3 - "$ROOT/docs-site/src/content/docs/$lang/guides/api-plugins.md" "$api_digest" > "$API_DIR/$lang/sinter/api.toml" <<'PY3'
+import re, sys
+blocks = [b for b in re.findall(r"```toml[^\n]*\n(.*?)```", open(sys.argv[1], encoding="utf-8").read(), re.S) if b.startswith("[api.example]\n")]
+if len(blocks) != 1:
+    sys.exit(f"{sys.argv[1]}: expected one profile [api.example], got {len(blocks)}")
+text, n = re.subn(r'(?m)^attest_reads = "[^"]*"', f'attest_reads = "{sys.argv[2]}"', blocks[0])
+if n != 1:
+    sys.exit(f"{sys.argv[1]}: expected one attest_reads line, got {n}")
+print(text, end="")
+PY3
+  chmod 600 "$API_DIR/$lang/sinter/api.toml"
+done
+# api_guide <lang> <recipe>: as the page says; see the header comment.
+api_guide() {
+  local out bad
+  bad="$API_DIR/$1/unknown-field.yaml"
+  sed 's/mode: strict/mode: strict, no_such_field: 1/' "$2" > "$bad"
+  if cmp -s "$2" "$bad"; then echo "the recipe of the page no longer has \`mode: strict\`"; return 1; fi
+  out=$("$SINTER" validate --plugin-root "$API_DIR/root" --dev-plugins "$2" 2>&1) && { echo "accepted without --api"; return 1; }
+  case "$out" in *"this Sinter has no HTTPS operations"*) return 0 ;; esac
+  if XDG_CONFIG_HOME="$API_DIR/$1" "$SINTER" validate --plugin-root "$API_DIR/root" --dev-plugins --api example "$bad" > "$bad.out" 2>&1; then
+    echo "a recipe with an unknown field was accepted"; return 1
+  fi
+  grep -q 'no_such_field' "$bad.out" || { echo "refused for another reason: $(cat "$bad.out")"; return 1; }
+  XDG_CONFIG_HOME="$API_DIR/$1" "$SINTER" validate --plugin-root "$API_DIR/root" --dev-plugins --api example "$2" 2>&1
+}
+
 # Files another example includes are fragments: they are validated as part of
 # the recipe that includes them, not on their own. An included file that git
 # ignores (local secrets the operator generates) is supplied, in the copy only,
@@ -298,7 +346,11 @@ while IFS= read -r f; do
       echo "skip (run as written by tests/plugin_quickstart_docs.rs): $rel"; continue
     fi ;;
   esac
-  if out=$("$SINTER" validate "${roots[@]}" "$f" 2>&1); then
+  check=("$SINTER" validate "${roots[@]}" "$f")
+  case "$rel" in docs/en__guides__api-plugins__0.yaml) check=(api_guide en "$f") ;;
+    docs/ja__guides__api-plugins__0.yaml) check=(api_guide ja "$f") ;;
+  esac
+  if out=$("${check[@]}" 2>&1); then
     checked=$((checked + 1))
   else
     failed=$((failed + 1)); failed_list="$failed_list$rel"$'\n'; echo "::error::$rel: $out"

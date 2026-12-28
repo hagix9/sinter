@@ -1,0 +1,37 @@
+# One setting in a file that others write too. For lineinfile, replace and
+# blockinfile tasks with a regular expression.
+#
+# A regular expression says which lines to look for; what it meets is known
+# only on the host. Say instead what the file must hold:
+#   * one setting: key_value names the key, whatever its value is now;
+#   * lines of your own: block, between two marker lines;
+#   * a program that reads a .d directory: a file of your own there, and the
+#     file of the package stays as it is.
+version: 1
+
+resources:
+  # lineinfile with regexp '^127\.0\.0\.1' : the name of the address is the key.
+  - id: localhost
+    type: file_merge
+    with: { path: /etc/hosts, merge: key_value, key: "127.0.0.1", separator: " ", value: "localhost localhost.localdomain" }
+
+  - id: cluster
+    type: file_merge
+    with:
+      path: /etc/hosts
+      merge: block
+      marker: cluster
+      content: |
+        192.0.2.11 node1.example.com node1
+        192.0.2.12 node2.example.com node2
+
+  # lineinfile in /etc/sudoers : a rule file, checked before it is used.
+  - id: operators
+    type: file
+    with:
+      path: /etc/sudoers.d/60-operators
+      content: "%operators ALL=(root) NOPASSWD: /usr/bin/systemctl restart exampleapp.service\n"
+      owner: root
+      group: root
+      mode: "0440"
+      validate: { program: /usr/sbin/visudo, args: ["-c", "-f"] }

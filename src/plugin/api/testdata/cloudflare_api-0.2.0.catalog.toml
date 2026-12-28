@@ -1,0 +1,297 @@
+# cloudflare_api 0.2.0: operations of the Cloudflare API v4 (plugin format 2).
+#
+# Pre-alpha. A Sinter with format 2 can check this file; no Sinter can run it:
+# Stage 1 has no HTTPS execution and nothing here was ever sent to Cloudflare.
+#
+# One operation per setting, with the setting name as a literal path segment.
+# An administrator can therefore permit one setting and not another, and each
+# answer is read with exactly the values that Cloudflare documents for it: any
+# other value is an error, never "different".
+#
+# No mutate operation has a `rejected` list. Cloudflare documents no status or
+# error code of these endpoints as proof that nothing was applied (SPEC.md §5),
+# so every answer other than a 2xx with success = true is an unknown outcome.
+format = 2
+transport = "https"
+id = "cloudflare_api"
+version = "0.2.0"
+
+[api]
+auth = "bearer"
+
+[api.bind]
+zone_id = { class = "hex", max_len = 32 }
+zone_name = { class = "name", max_len = 253 }
+
+[[api.host]]
+id = "main"
+name = "api.cloudflare.com"
+
+# Whom the token acts as: it is active, and the zone is the bound one.
+[[api.identity]]
+op = "token_verify"
+pointer = "/result/status"
+equals = "active"
+
+[[api.identity]]
+op = "zone_details"
+pointer = "/result/id"
+equals = "{bind.zone_id}"
+
+[[api.identity]]
+op = "zone_details"
+pointer = "/result/name"
+equals = "{bind.zone_name}"
+
+[[api.identity]]
+op = "zone_details"
+pointer = "/result/status"
+equals = "active"
+
+# ---------------------------------------------------------------- identity
+[[op]]
+id = "token_verify"
+class = "observe"
+host = "main"
+method = "GET"
+path = ["client", "v4", "user", "tokens", "verify"]
+headers = { accept = "application/json" }
+timeout_secs = 10
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+read = { effect = "none", reference = "https://developers.cloudflare.com/api/resources/user/subresources/tokens/methods/verify/" }
+
+[[op]]
+id = "zone_details"
+class = "observe"
+host = "main"
+method = "GET"
+path = ["client", "v4", "zones", "{bind.zone_id}"]
+headers = { accept = "application/json" }
+timeout_secs = 10
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+read = { effect = "none", reference = "https://developers.cloudflare.com/api/resources/zones/methods/get/" }
+
+# ---------------------------------------------------------------- settings
+[[op]]
+id = "ssl_get"
+class = "observe"
+host = "main"
+method = "GET"
+path = ["client", "v4", "zones", "{bind.zone_id}", "settings", "ssl"]
+headers = { accept = "application/json" }
+timeout_secs = 10
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+extract = { pointer = "/result/value", as = "enum", value_map = { off = "off", flexible = "flexible", full = "full", strict = "strict" } }
+read = { effect = "none", reference = "https://developers.cloudflare.com/api/resources/zones/subresources/settings/methods/get/" }
+
+[[op]]
+id = "ssl_set"
+class = "mutate"
+host = "main"
+method = "PATCH"
+path = ["client", "v4", "zones", "{bind.zone_id}", "settings", "ssl"]
+headers = { accept = "application/json", content-type = "application/json" }
+timeout_secs = 30
+body = { json = { value = "{value}" } }
+slots = { value = { class = "enum", values = ["off", "flexible", "full", "strict"] } }
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+
+[[op]]
+id = "always_use_https_get"
+class = "observe"
+host = "main"
+method = "GET"
+path = ["client", "v4", "zones", "{bind.zone_id}", "settings", "always_use_https"]
+headers = { accept = "application/json" }
+timeout_secs = 10
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+extract = { pointer = "/result/value", as = "enum", value_map = { off = "off", on = "on" } }
+read = { effect = "none", reference = "https://developers.cloudflare.com/api/resources/zones/subresources/settings/methods/get/" }
+
+[[op]]
+id = "always_use_https_set"
+class = "mutate"
+host = "main"
+method = "PATCH"
+path = ["client", "v4", "zones", "{bind.zone_id}", "settings", "always_use_https"]
+headers = { accept = "application/json", content-type = "application/json" }
+timeout_secs = 30
+body = { json = { value = "{value}" } }
+slots = { value = { class = "enum", values = ["off", "on"] } }
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+
+[[op]]
+id = "automatic_https_rewrites_get"
+class = "observe"
+host = "main"
+method = "GET"
+path = ["client", "v4", "zones", "{bind.zone_id}", "settings", "automatic_https_rewrites"]
+headers = { accept = "application/json" }
+timeout_secs = 10
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+extract = { pointer = "/result/value", as = "enum", value_map = { off = "off", on = "on" } }
+read = { effect = "none", reference = "https://developers.cloudflare.com/api/resources/zones/subresources/settings/methods/get/" }
+
+[[op]]
+id = "automatic_https_rewrites_set"
+class = "mutate"
+host = "main"
+method = "PATCH"
+path = ["client", "v4", "zones", "{bind.zone_id}", "settings", "automatic_https_rewrites"]
+headers = { accept = "application/json", content-type = "application/json" }
+timeout_secs = 30
+body = { json = { value = "{value}" } }
+slots = { value = { class = "enum", values = ["off", "on"] } }
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+
+# A state name cannot be "1.2", and format 2 has no map from a field value to a
+# request value (`api.value.map` is reserved). Each version is therefore its own
+# operation with a literal body.
+[[op]]
+id = "min_tls_version_get"
+class = "observe"
+host = "main"
+method = "GET"
+path = ["client", "v4", "zones", "{bind.zone_id}", "settings", "min_tls_version"]
+headers = { accept = "application/json" }
+timeout_secs = 10
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+extract = { pointer = "/result/value", as = "enum", value_map = { "1.0" = "tls1_0", "1.1" = "tls1_1", "1.2" = "tls1_2", "1.3" = "tls1_3" } }
+read = { effect = "none", reference = "https://developers.cloudflare.com/api/resources/zones/subresources/settings/methods/get/" }
+
+[[op]]
+id = "min_tls_version_set_1_0"
+class = "mutate"
+host = "main"
+method = "PATCH"
+path = ["client", "v4", "zones", "{bind.zone_id}", "settings", "min_tls_version"]
+headers = { accept = "application/json", content-type = "application/json" }
+timeout_secs = 30
+body = { json = { value = "1.0" } }
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+
+[[op]]
+id = "min_tls_version_set_1_1"
+class = "mutate"
+host = "main"
+method = "PATCH"
+path = ["client", "v4", "zones", "{bind.zone_id}", "settings", "min_tls_version"]
+headers = { accept = "application/json", content-type = "application/json" }
+timeout_secs = 30
+body = { json = { value = "1.1" } }
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+
+[[op]]
+id = "min_tls_version_set_1_2"
+class = "mutate"
+host = "main"
+method = "PATCH"
+path = ["client", "v4", "zones", "{bind.zone_id}", "settings", "min_tls_version"]
+headers = { accept = "application/json", content-type = "application/json" }
+timeout_secs = 30
+body = { json = { value = "1.2" } }
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+
+[[op]]
+id = "min_tls_version_set_1_3"
+class = "mutate"
+host = "main"
+method = "PATCH"
+path = ["client", "v4", "zones", "{bind.zone_id}", "settings", "min_tls_version"]
+headers = { accept = "application/json", content-type = "application/json" }
+timeout_secs = 30
+body = { json = { value = "1.3" } }
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+
+[[op]]
+id = "http3_get"
+class = "observe"
+host = "main"
+method = "GET"
+path = ["client", "v4", "zones", "{bind.zone_id}", "settings", "http3"]
+headers = { accept = "application/json" }
+timeout_secs = 10
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+extract = { pointer = "/result/value", as = "enum", value_map = { off = "off", on = "on" } }
+read = { effect = "none", reference = "https://developers.cloudflare.com/api/resources/zones/subresources/settings/methods/get/" }
+
+[[op]]
+id = "http3_set"
+class = "mutate"
+host = "main"
+method = "PATCH"
+path = ["client", "v4", "zones", "{bind.zone_id}", "settings", "http3"]
+headers = { accept = "application/json", content-type = "application/json" }
+timeout_secs = 30
+body = { json = { value = "{value}" } }
+slots = { value = { class = "enum", values = ["off", "on"] } }
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+
+# This setting also controls 0-RTT: "zrt" is TLS 1.3 with 0-RTT, "on" is TLS 1.3
+# without it. Setting "on" where the answer was "zrt" turns 0-RTT off (SPEC.md §3.1).
+[[op]]
+id = "tls_1_3_get"
+class = "observe"
+host = "main"
+method = "GET"
+path = ["client", "v4", "zones", "{bind.zone_id}", "settings", "tls_1_3"]
+headers = { accept = "application/json" }
+timeout_secs = 10
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+extract = { pointer = "/result/value", as = "enum", value_map = { off = "off", on = "on", zrt = "zrt" } }
+read = { effect = "none", reference = "https://developers.cloudflare.com/api/resources/zones/subresources/settings/methods/get/" }
+
+[[op]]
+id = "tls_1_3_set"
+class = "mutate"
+host = "main"
+method = "PATCH"
+path = ["client", "v4", "zones", "{bind.zone_id}", "settings", "tls_1_3"]
+headers = { accept = "application/json", content-type = "application/json" }
+timeout_secs = 30
+body = { json = { value = "{value}" } }
+slots = { value = { class = "enum", values = ["off", "on", "zrt"] } }
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+
+[[op]]
+id = "opportunistic_encryption_get"
+class = "observe"
+host = "main"
+method = "GET"
+path = ["client", "v4", "zones", "{bind.zone_id}", "settings", "opportunistic_encryption"]
+headers = { accept = "application/json" }
+timeout_secs = 10
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+extract = { pointer = "/result/value", as = "enum", value_map = { off = "off", on = "on" } }
+read = { effect = "none", reference = "https://developers.cloudflare.com/api/resources/zones/subresources/settings/methods/get/" }
+
+[[op]]
+id = "opportunistic_encryption_set"
+class = "mutate"
+host = "main"
+method = "PATCH"
+path = ["client", "v4", "zones", "{bind.zone_id}", "settings", "opportunistic_encryption"]
+headers = { accept = "application/json", content-type = "application/json" }
+timeout_secs = 30
+body = { json = { value = "{value}" } }
+slots = { value = { class = "enum", values = ["off", "on"] } }
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }

@@ -703,6 +703,136 @@ impl Executor {
         }
     }
 
+    // --- the lock of an apply on the target (`crate::applylock`) ---------
+
+    /// Take the lock of this run and hold it until
+    /// [`Self::release_apply_lock`], or until this executor goes away.
+    /// `Err`: not held, nothing was changed.
+    pub(crate) fn take_apply_lock(
+        &mut self,
+        r: &crate::applylock::Request,
+    ) -> Result<Option<crate::applylock::Previous>> {
+        let deadline = Instant::now() + Duration::from_secs(60 + u64::from(r.wait_secs));
+        let (home, root) = match self {
+            Executor::Local(l) => (l.home.clone(), l.sudo || unsafe { libc::geteuid() } == 0),
+            Executor::Ssh(s) => (s.home.clone(), s.sudo || s.user == "root"),
+            Executor::Fake(f) => (f.home.clone(), f.sudo || f.target.uid == 0),
+        };
+        let req = r.command(&home);
+        let line = match self {
+            Executor::Local(l) => l.start_holder(&req, deadline)?,
+            Executor::Ssh(s) => s.start_holder(&req, deadline)?,
+            Executor::Fake(f) => f.target.host_lock.take(&r.run_id),
+        };
+        let answer = line
+            .as_deref()
+            .and_then(crate::applylock::answer_text)
+            .and_then(crate::applylock::parse);
+        let held = match answer {
+            Some(a) => crate::applylock::decide(a, &crate::applylock::record_path(root, &home)),
+            None => Err(crate::applylock::unavailable(
+                "the lock script gave no answer that could be understood",
+            )),
+        };
+        match (held, self) {
+            (Ok(p), Executor::Local(l)) => {
+                l.lock = LockState::Held;
+                Ok(p)
+            }
+            (Ok(p), Executor::Ssh(s)) => {
+                s.lock = LockState::Held;
+                s.needs_second_channel()?;
+                Ok(p)
+            }
+            (Ok(p), Executor::Fake(f)) => {
+                f.lock = LockState::Held;
+                Ok(p)
+            }
+            (Err(e), Executor::Local(l)) => {
+                l.holder = None;
+                Err(e)
+            }
+            (Err(e), Executor::Ssh(s)) => {
+                s.drop_holder();
+                Err(e)
+            }
+            (Err(e), Executor::Fake(_)) => Err(e),
+        }
+    }
+
+    fn lock_state(&mut self) -> &mut LockState {
+        match self {
+            Executor::Local(l) => &mut l.lock,
+            Executor::Ssh(s) => &mut s.lock,
+            Executor::Fake(f) => &mut f.lock,
+        }
+    }
+
+    /// How many commands that may change something were sent.
+    pub(crate) fn mutations(&self) -> u64 {
+        match self {
+            Executor::Local(l) => l.mutations,
+            Executor::Ssh(s) => s.mutations,
+            Executor::Fake(f) => f.mutations,
+        }
+    }
+
+    /// Whether this run had the lock and does not have it any more.
+    pub(crate) fn apply_lock_lost(&self) -> bool {
+        let s = match self {
+            Executor::Local(l) => l.lock,
+            Executor::Ssh(s) => s.lock,
+            Executor::Fake(f) => f.lock,
+        };
+        s == LockState::Lost
+    }
+
+    /// Tell the lock process something. Nothing to do without a lock; when
+    /// it cannot be told, the lock is lost for the rest of the run.
+    fn lock_mark(&mut self, mark: &str) {
+        if *self.lock_state() != LockState::Held {
+            return;
+        }
+        let told = match self {
+            Executor::Local(l) => l.holder.as_mut().is_some_and(|h| h.tell(mark)),
+            Executor::Ssh(s) => s.tell_holder(mark, Duration::from_secs(10)),
+            Executor::Fake(f) => f.target.host_lock.tell(mark),
+        };
+        if !told {
+            *self.lock_state() = LockState::Lost;
+        }
+    }
+
+    /// End the lock and wait for the answer, so that the next run finds it
+    /// free. `None`: this run had none.
+    pub(crate) fn release_apply_lock(&mut self) -> Option<crate::applylock::LockEnd> {
+        use crate::applylock::LockEnd;
+        let was = std::mem::replace(self.lock_state(), LockState::None);
+        let budget = Duration::from_secs(10);
+        let answer = match (was, &mut *self) {
+            (LockState::None, _) => return None,
+            (LockState::Lost, ex) => {
+                match ex {
+                    Executor::Local(l) => l.holder = None,
+                    Executor::Ssh(s) => s.drop_holder(),
+                    Executor::Fake(_) => {}
+                }
+                *ex.lock_state() = LockState::Lost;
+                return Some(LockEnd::Lost);
+            }
+            (LockState::Held, Executor::Local(l)) => l.holder.take().and_then(|h| h.end(budget)),
+            (LockState::Held, Executor::Ssh(s)) => s.end_holder(budget),
+            (LockState::Held, Executor::Fake(f)) => f.target.host_lock.end(),
+        };
+        Some(
+            match answer.as_deref().and_then(crate::applylock::answer_text) {
+                Some("RELEASED") => LockEnd::Released,
+                Some("KEPT") => LockEnd::Kept,
+                _ => LockEnd::Lost,
+            },
+        )
+    }
+
     /// Replace the connection with a new one (full host-key verification
     /// against known_hosts; the same host key is required). True when it
     /// connected. Always false for a local target.
@@ -847,7 +977,51 @@ impl Executor {
     /// stderr to the observer in one chunk each, after the command "ran", so a
     /// scripted target can exercise a parser end to end. Nothing is replayed
     /// when the observer is `None`.
+    ///
+    /// For a command that only reads. It is not announced to the lock process:
+    /// one that outlives its connection changes nothing, so a run cut off
+    /// there does not keep the next one out. Whatever may change something
+    /// goes through `run_mutating`.
     pub fn run_with_observer(
+        &mut self,
+        req: &ExecRequest,
+        observer: Option<Arc<dyn ExecObserver>>,
+    ) -> Result<Output> {
+        self.dispatch(req, observer)
+    }
+
+    /// [`Self::run_with_observer`] for a command that may change something:
+    /// not sent when the lock of this run is gone.
+    pub(crate) fn run_mutating(
+        &mut self,
+        req: &ExecRequest,
+        observer: Option<Arc<dyn ExecObserver>>,
+    ) -> Result<Output> {
+        self.lock_mark("B");
+        if self.apply_lock_lost() {
+            return Err(crate::applylock::lost());
+        }
+        match self {
+            Executor::Local(l) => l.mutations += 1,
+            Executor::Ssh(s) => s.mutations += 1,
+            Executor::Fake(f) => f.mutations += 1,
+        }
+        let out = self.dispatch(req, observer);
+        self.mark_end(out.as_ref().map(|o| &o.completion));
+        out
+    }
+
+    /// Tell the lock process that a command has ended, or that this is not
+    /// known.
+    fn mark_end(&mut self, ended: std::result::Result<&Completion, &SinterError>) {
+        let unknown = match ended {
+            Ok(c) => matches!(c, Completion::Indeterminate { started: true, .. }),
+            Err(e) => e.kind == crate::error::ErrorKind::Indeterminate,
+        };
+        self.lock_mark(if unknown { "L" } else { "E" });
+    }
+
+    fn dispatch(
         &mut self,
         req: &ExecRequest,
         observer: Option<Arc<dyn ExecObserver>>,
@@ -1083,6 +1257,10 @@ pub struct LocalExecutor {
     pub home: String,
     pub log: Vec<CommandRecord>,
     stats: ExecStatsHandle,
+    holder: Option<LocalHolder>,
+    lock: LockState,
+    /// Commands sent that may change something.
+    mutations: u64,
     /// Test seam: make the next `try_wait` after dispatch fail with this error.
     #[cfg(test)]
     wait_fault: Option<std::io::ErrorKind>,
@@ -1104,6 +1282,9 @@ impl LocalExecutor {
             home,
             log: Vec::new(),
             stats: ExecStatsHandle::default(),
+            holder: None,
+            lock: LockState::None,
+            mutations: 0,
             #[cfg(test)]
             wait_fault: None,
         })
@@ -1189,6 +1370,7 @@ impl LocalExecutor {
             }
         })?;
         let pgid = child.id() as i32;
+        self.tell_group(pgid);
 
         if let Some(input) = &req.stdin {
             if let Some(mut si) = child.stdin.take() {
@@ -1304,6 +1486,7 @@ impl LocalExecutor {
             .process_group(0)
             .spawn()
             .map_err(|e| SinterError::apply(format!("failed to start {}: {e}", req.program)))?;
+        self.tell_group(child.id() as i32);
         let mut pipe = child.stdout.take();
         let mut own = std::mem::replace(sink, SecretSink::new(0, 0)?);
         let reader = std::thread::spawn(move || {
@@ -1355,6 +1538,113 @@ impl LocalExecutor {
             overflow,
             stderr_len: 0,
         })
+    }
+}
+
+/// Whether an apply holds its lock on the target (`crate::applylock`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LockState {
+    /// None was asked for, or it has ended.
+    None,
+    Held,
+    Lost,
+}
+
+/// The lock process of a local run: a child with a pipe. It ends when the
+/// pipe does, whatever ends the controller.
+struct LocalHolder {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    lines: std::sync::mpsc::Receiver<String>,
+}
+
+impl LocalHolder {
+    fn tell(&mut self, mark: &str) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+            && self
+                .stdin
+                .as_mut()
+                .is_some_and(|p| p.write_all(format!("{mark}\n").as_bytes()).is_ok())
+    }
+
+    fn answer(&self, deadline: Instant) -> Option<String> {
+        loop {
+            let left = deadline.checked_duration_since(Instant::now())?;
+            let line = self.lines.recv_timeout(left).ok()?;
+            if crate::applylock::answer_text(&line).is_some() {
+                return Some(line);
+            }
+        }
+    }
+
+    fn end(mut self, budget: Duration) -> Option<String> {
+        self.tell("Q").then_some(())?;
+        self.answer(Instant::now() + budget)
+    }
+}
+
+impl Drop for LocalHolder {
+    /// Close the pipe and wait a moment, so that the lock is free when the
+    /// caller goes on; never kill (the script still has to write its record).
+    fn drop(&mut self) {
+        self.stdin = None;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl LocalExecutor {
+    /// Tell the lock process the process group of the command that runs.
+    fn tell_group(&mut self, pgid: i32) {
+        if self.lock == LockState::Held
+            && !self
+                .holder
+                .as_mut()
+                .is_some_and(|h| h.tell(&format!("P {pgid}")))
+        {
+            self.lock = LockState::Lost;
+        }
+    }
+
+    fn start_holder(&mut self, req: &ExecRequest, deadline: Instant) -> Result<Option<String>> {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let (program, args) = self.wrap(req, self.wraps_sudo());
+        let mut child = Command::new(&program)
+            .args(&args)
+            .env_clear()
+            .envs(&req.env)
+            .current_dir("/")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            // Ctrl-C at the terminal ends the controller, not the lock.
+            .process_group(0)
+            .spawn()
+            .map_err(|e| {
+                crate::applylock::unavailable(&format!("{} did not start: {}", req.program, e))
+            })?;
+        let (tx, lines) = std::sync::mpsc::channel();
+        if let Some(out) = child.stdout.take() {
+            std::thread::spawn(move || {
+                use std::io::BufRead;
+                for l in std::io::BufReader::new(out.take(64 * 1024)).lines() {
+                    if !l.is_ok_and(|l| tx.send(l).is_ok()) {
+                        break;
+                    }
+                }
+            });
+        }
+        let h = LocalHolder {
+            stdin: child.stdin.take(),
+            child,
+            lines,
+        };
+        let answer = h.answer(deadline);
+        self.holder = Some(h);
+        Ok(answer)
     }
 }
 
@@ -1540,6 +1830,11 @@ pub struct SshExecutor {
     /// The configuration this connection was made with, for the new
     /// connection of the runtime-first probe (DESIGN §43.6).
     cfg: Box<SshConfig>,
+    /// The channel of the lock process, on this very connection.
+    holder: Option<ssh2::Channel>,
+    lock: LockState,
+    /// Commands sent that may change something.
+    mutations: u64,
 }
 
 impl Drop for SshExecutor {
@@ -1550,6 +1845,11 @@ impl Drop for SshExecutor {
     /// bounded: the result is ignored and a stalled peer cannot delay the
     /// process by more than the short timeout.
     fn drop(&mut self) {
+        if self.holder.is_some() {
+            // The run ended early: release, so that the next one finds the
+            // lock free. Best effort; the script ends with the connection.
+            let _ = self.end_holder(Duration::from_secs(2));
+        }
         self.session.set_timeout(2000);
         let _ = self.session.disconnect(
             Some(ssh2::DisconnectCode::ByApplication),
@@ -1675,7 +1975,151 @@ impl SshExecutor {
             host_key_algorithm,
             user: cfg.user.clone(),
             cfg: Box::new(cfg.clone()),
+            holder: None,
+            lock: LockState::None,
+            mutations: 0,
         })
+    }
+
+    /// Start the lock script on a channel of its own and read its answer.
+    fn start_holder(&mut self, req: &ExecRequest, deadline: Instant) -> Result<Option<String>> {
+        let line = build_remote_command_with(req, self.sudo, self.wraps_sudo(), &self.home);
+        let blocking = self.session.is_blocking();
+        self.session.set_blocking(false);
+        let started = channel_session_until(&mut self.session, deadline).and_then(|mut ch| {
+            let r = exec_until(&mut ch, &line, deadline);
+            self.holder = Some(ch);
+            r
+        });
+        let answer = started.map(|()| self.holder_answer(deadline));
+        self.session.set_blocking(blocking);
+        answer.map_err(|e| crate::applylock::unavailable(&e.message))
+    }
+
+    /// The next answer line of the lock script (non-blocking session).
+    fn holder_answer(&mut self, deadline: Instant) -> Option<String> {
+        let fd = self.session.as_raw_fd();
+        let ch = self.holder.as_mut()?;
+        let (mut seen, mut tmp) = (Vec::new(), [0u8; 512]);
+        while Instant::now() < deadline && seen.len() < 64 * 1024 {
+            match ch.read(&mut tmp) {
+                Ok(0) => return None,
+                Ok(n) => seen.extend_from_slice(&tmp[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    wait_readable_until(fd, deadline);
+                    continue;
+                }
+                Err(_) => return None,
+            }
+            let text = String::from_utf8_lossy(&seen);
+            let complete = text.rfind('\n').map_or("", |i| &text[..i]);
+            if let Some(l) = complete
+                .lines()
+                .find(|l| crate::applylock::answer_text(l).is_some())
+            {
+                return Some(l.to_string());
+            }
+        }
+        None
+    }
+
+    /// Every command needs a channel while the lock keeps one.
+    fn needs_second_channel(&mut self) -> Result<()> {
+        let blocking = self.session.is_blocking();
+        self.session.set_blocking(false);
+        let opened =
+            channel_session_until(&mut self.session, Instant::now() + Duration::from_secs(20));
+        let opened = opened.map(|ch| self.close_channel(ch, 5_000));
+        self.session.set_blocking(blocking);
+        opened.map_err(|_| {
+            let _ = self.end_holder(Duration::from_secs(10));
+            self.lock = LockState::None;
+            self.session_free(Duration::from_secs(10));
+            crate::applylock::unavailable(
+                "its SSH server does not allow a second session on one connection, see MaxSessions",
+            )
+        })
+    }
+
+    /// Wait until the server gives a session again: it counts the one of the
+    /// lock process until it has reaped it, a moment after the channel ended.
+    fn session_free(&mut self, budget: Duration) {
+        let deadline = Instant::now() + budget;
+        let blocking = self.session.is_blocking();
+        self.session.set_blocking(false);
+        while Instant::now() < deadline {
+            if let Ok(ch) = channel_session_until(&mut self.session, deadline) {
+                self.close_channel(ch, 5_000);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        self.session.set_blocking(blocking);
+    }
+
+    fn tell_holder(&mut self, mark: &str, budget: Duration) -> bool {
+        let deadline = Instant::now() + budget;
+        let fd = self.session.as_raw_fd();
+        let blocking = self.session.is_blocking();
+        self.session.set_blocking(false);
+        let told = self.holder.as_mut().is_some_and(|ch| {
+            // The script says nothing while it holds the lock: anything but
+            // "nothing to read" means that it has ended.
+            let quiet = matches!(ch.read(&mut [0u8; 16]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock);
+            let line = format!("{mark}\n");
+            let mut rest = line.as_bytes();
+            while quiet && !rest.is_empty() {
+                match ch.write(rest) {
+                    Ok(0) => return false,
+                    Ok(n) => rest = &rest[n..],
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        wait_readable_until(fd, deadline)
+                    }
+                    Err(_) => return false,
+                }
+            }
+            quiet
+        });
+        self.session.set_blocking(blocking);
+        told
+    }
+
+    fn end_holder(&mut self, budget: Duration) -> Option<String> {
+        let deadline = Instant::now() + budget;
+        let answer = if self.tell_holder("Q", budget) {
+            let blocking = self.session.is_blocking();
+            self.session.set_blocking(false);
+            let a = self.holder_answer(deadline);
+            self.session.set_blocking(blocking);
+            a
+        } else {
+            None
+        };
+        self.drop_holder();
+        answer
+    }
+
+    /// Close the lock channel; the script ends with it.
+    fn drop_holder(&mut self) {
+        if let Some(ch) = self.holder.take() {
+            self.close_channel(ch, 2_000);
+        }
+    }
+
+    /// Close a channel completely (libssh2 waits for the other side), with a
+    /// time limit: one closed halfway would disturb the next command.
+    fn close_channel(&self, mut ch: ssh2::Channel, millis: u32) {
+        let (blocking, timeout) = (self.session.is_blocking(), self.session.timeout());
+        self.session.set_blocking(true);
+        self.session.set_timeout(millis);
+        let _ = ch.close();
+        drop(ch);
+        self.session.set_timeout(timeout);
+        self.session.set_blocking(blocking);
     }
 
     /// A new SSH connection with the same configuration (full host-key
@@ -1697,6 +2141,12 @@ impl SshExecutor {
         match SshExecutor::connect(&self.cfg, self.sudo) {
             Ok(mut e) if e.host_key_sha256 == self.host_key_sha256 => {
                 // The old session goes to `e` and is disconnected when it drops.
+                // So does the lock channel. The lock is not taken again:
+                // another run may have been there in between.
+                if self.lock == LockState::Held {
+                    self.lock = LockState::Lost;
+                }
+                std::mem::swap(&mut self.holder, &mut e.holder);
                 std::mem::swap(&mut self.session, &mut e.session);
                 true
             }
@@ -1718,7 +2168,7 @@ impl SshExecutor {
     }
 
     fn probe_ssh_connection_inner(&mut self, deadline: Instant) -> Option<String> {
-        let mut ch = self.session.channel_session().ok()?;
+        let mut ch = open_session(&self.session).ok()?;
         ch.exec("/usr/bin/printenv SSH_CONNECTION").ok()?;
         let mut s = Vec::new();
         let mut tmp = [0u8; 256];
@@ -2415,8 +2865,7 @@ fn detect_home(session: &ssh2::Session, user: &str, setup_deadline: Instant) -> 
     // Bounded by the remaining setup budget and a finite capture size.
     let remaining = setup_remaining(setup_deadline)?;
     session.set_timeout(remaining.as_millis().clamp(1, u32::MAX as u128) as u32);
-    let mut ch = session
-        .channel_session()
+    let mut ch = open_session(session)
         .map_err(|e| SinterError::connect(format!("cannot open SSH channel: {}", e)))?;
     let cmd = format!("getent passwd {}", shell_quote(user));
     ch.exec(&cmd)
@@ -2485,8 +2934,7 @@ fn detect_home(session: &ssh2::Session, user: &str, setup_deadline: Instant) -> 
 fn detect_uid(session: &ssh2::Session, setup_deadline: Instant) -> Result<u32> {
     let remaining = setup_remaining(setup_deadline)?;
     session.set_timeout(remaining.as_millis().clamp(1, u32::MAX as u128) as u32);
-    let mut ch = session
-        .channel_session()
+    let mut ch = open_session(session)
         .map_err(|e| SinterError::connect(format!("cannot open SSH channel: {}", e)))?;
     ch.exec("/usr/bin/id -u")
         .map_err(|e| SinterError::connect(format!("cannot determine the target user id: {}", e)))?;
@@ -2833,7 +3281,32 @@ fn refresh_session_timeout(session: &ssh2::Session, deadline: Instant) -> Result
     Ok(())
 }
 
+/// How long a refused session is asked for again. A server counts a session
+/// until it has reaped it, a moment after its channel ended, so with
+/// `MaxSessions 1` the next command can come too early. Nothing was started on
+/// a refused channel: asking again repeats no command.
+const REOPEN: Duration = Duration::from_secs(2);
+
+fn session_refused(e: &ssh2::Error) -> bool {
+    // LIBSSH2_ERROR_CHANNEL_FAILURE
+    e.code() == ssh2::ErrorCode::Session(-21)
+}
+
+/// Open a session on a blocking connection (connection setup).
+fn open_session(session: &ssh2::Session) -> std::result::Result<ssh2::Channel, ssh2::Error> {
+    let until = Instant::now() + REOPEN;
+    loop {
+        match session.channel_session() {
+            Err(e) if session_refused(&e) && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            opened => return opened,
+        }
+    }
+}
+
 fn channel_session_until(session: &mut ssh2::Session, deadline: Instant) -> Result<ssh2::Channel> {
+    let reopen_until = (Instant::now() + REOPEN).min(deadline);
     loop {
         if Instant::now() >= deadline {
             return Err(SinterError::apply(
@@ -2845,6 +3318,9 @@ fn channel_session_until(session: &mut ssh2::Session, deadline: Instant) -> Resu
             Ok(channel) => return Ok(channel),
             Err(e) if e.code() == ssh2::ErrorCode::Session(-37) => {
                 wait_readable_until(session.as_raw_fd(), deadline);
+            }
+            Err(e) if session_refused(&e) && Instant::now() < reopen_until => {
+                std::thread::sleep(Duration::from_millis(50));
             }
             Err(e) => {
                 return Err(SinterError::apply(format!(
@@ -3817,6 +4293,11 @@ pub struct FakeTarget {
     /// takes part (off by default, so every other test sees the per-resource
     /// commands), and an optional tampering of its responses.
     pub batch: FakeBatch,
+    /// The lock of an apply on this target (`crate::applylock`), shared by
+    /// every clone: two runs on clones of one target are on one host.
+    pub host_lock: FakeHostLock,
+    /// The record of owed handlers on this target, shared the same way.
+    pub owed: crate::owed::FakeOwed,
     /// Scripted changes of the modeled filesystem that happen *between* two
     /// commands (another account acting concurrently), see [`FsEvent`].
     pub fs_events: Vec<FsEvent>,
@@ -4099,6 +4580,8 @@ impl FakeTarget {
             sudo_failure: None,
             setpriv_missing: false,
             batch: FakeBatch::default(),
+            host_lock: FakeHostLock::default(),
+            owed: Default::default(),
             fs_events: Vec::new(),
             pg: crate::fakesys::FakePostgres::default(),
             firewalld: None,
@@ -4180,6 +4663,8 @@ impl FakeTarget {
             sudo_failure: None,
             setpriv_missing: false,
             batch: FakeBatch::default(),
+            host_lock: FakeHostLock::default(),
+            owed: Default::default(),
             fs_events: Vec::new(),
             pg: crate::fakesys::FakePostgres::default(),
             firewalld: None,
@@ -4247,6 +4732,8 @@ impl FakeTarget {
             sudo_failure: None,
             setpriv_missing: false,
             batch: FakeBatch::default(),
+            host_lock: FakeHostLock::default(),
+            owed: Default::default(),
             fs_events: Vec::new(),
             pg: crate::fakesys::FakePostgres::default(),
             firewalld: None,
@@ -4317,6 +4804,8 @@ impl FakeTarget {
             sudo_failure: None,
             setpriv_missing: false,
             batch: FakeBatch::default(),
+            host_lock: FakeHostLock::default(),
+            owed: Default::default(),
             fs_events: Vec::new(),
             pg: crate::fakesys::FakePostgres::default(),
             firewalld: None,
@@ -4381,6 +4870,8 @@ impl FakeTarget {
             sudo_failure: None,
             setpriv_missing: false,
             batch: FakeBatch::default(),
+            host_lock: FakeHostLock::default(),
+            owed: Default::default(),
             fs_events: Vec::new(),
             pg: crate::fakesys::FakePostgres::default(),
             firewalld: None,
@@ -4773,6 +5264,85 @@ pub struct FakeExecutor {
     /// union, the way the real filesystem does.
     snap_copied_payloads: Vec<String>,
     stats: ExecStatsHandle,
+    lock: LockState,
+    /// Commands sent that may change something.
+    mutations: u64,
+}
+
+impl Drop for FakeExecutor {
+    fn drop(&mut self) {
+        if self.lock == LockState::Held {
+            self.target.host_lock.end();
+        }
+    }
+}
+
+/// A model of the lock script on a scripted target: one holder, the record of
+/// a run that was cut off, and a lock process that can go away.
+#[derive(Debug, Clone, Default)]
+pub struct FakeHostLock(pub Arc<Mutex<FakeHostLockState>>);
+
+#[derive(Debug, Default)]
+pub struct FakeHostLockState {
+    /// Answered instead of the model's own answer.
+    pub answer: Option<String>,
+    pub holder: Option<String>,
+    /// The run whose record was left.
+    pub record: Option<String>,
+    /// The lock process ends when it has read this many marks.
+    pub ends_after: Option<usize>,
+    /// Every mark read, over all runs.
+    pub marks: Vec<String>,
+    pub taken: usize,
+    unknown: bool,
+}
+
+impl FakeHostLock {
+    pub fn state(&self) -> std::sync::MutexGuard<'_, FakeHostLockState> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn take(&self, run: &str) -> Option<String> {
+        let mut s = self.state();
+        let text = match (&s.answer, &s.holder, &s.record) {
+            (Some(a), ..) => a.clone(),
+            (_, Some(r), _) => format!("BUSY {r} 4242 1766600000"),
+            (_, _, Some(r)) => format!("UNFINISHED cut {r} 4242 1766600000"),
+            _ => "HELD".to_string(),
+        };
+        if text.starts_with("HELD") {
+            s.taken += 1;
+            s.holder = Some(run.to_string());
+            s.unknown = false;
+        }
+        Some(format!("SINTER-LOCK {text}"))
+    }
+
+    fn tell(&self, mark: &str) -> bool {
+        let mut s = self.state();
+        if s.holder.is_none() || s.ends_after.is_some_and(|n| s.marks.len() >= n) {
+            s.record = s.holder.take();
+            return false;
+        }
+        s.unknown |= mark == "L";
+        s.marks.push(mark.to_string());
+        true
+    }
+
+    fn end(&self) -> Option<String> {
+        let mut s = self.state();
+        let run = s.holder.take()?;
+        if s.ends_after.is_some_and(|n| s.marks.len() >= n) {
+            s.record = Some(run);
+            return None;
+        }
+        s.marks.push("Q".to_string());
+        if s.unknown {
+            s.record = Some(run);
+            return Some("SINTER-LOCK KEPT".to_string());
+        }
+        Some("SINTER-LOCK RELEASED".to_string())
+    }
 }
 
 impl FakeExecutor {
@@ -4789,6 +5359,8 @@ impl FakeExecutor {
             snap_payloads: Vec::new(),
             snap_copied_payloads: Vec::new(),
             stats: ExecStatsHandle::default(),
+            lock: LockState::None,
+            mutations: 0,
         }
     }
 
@@ -4957,6 +5529,17 @@ impl FakeExecutor {
     }
 
     fn exec_fake_one(&mut self, req: &ExecRequest) -> Output {
+        if req.args.get(1).is_some_and(|a| a == crate::owed::SCRIPT) {
+            return match self.target.owed.answer(&req.args[3..]) {
+                Ok(text) => {
+                    let mut out = Self::exited(0, text, String::new());
+                    out.stdout_truncated = out.stdout.len() > MAX_CAPTURE;
+                    out.stdout.truncate(MAX_CAPTURE);
+                    out
+                }
+                Err(why) => Self::exited(3, String::new(), format!("REJECT: {why}\n")),
+            };
+        }
         // v1.23.0: the scripted answer of an audit check. Without one, a
         // service last changed state long after every scripted file.
         let line = format!("{} {}", req.program, req.args.join(" "));
@@ -5108,6 +5691,12 @@ impl FakeExecutor {
             "uname" => Self::exited(0, format!("{}\n", self.target.arch), String::new()),
             "id" => self.run_id(&req.args),
             "getent" => self.run_getent(&req.args),
+            // The day `chpasswd` records too.
+            "date" if req.args == ["-u", "+%s"] => Self::exited(
+                0,
+                format!("{}\n", crate::fakesys::FAKE_TODAY_SECS),
+                String::new(),
+            ),
             "useradd" | "usermod" | "userdel" | "groupadd" | "groupdel" | "chpasswd" | "chage"
             | "gpasswd" => {
                 let target = (self.target.uid, self.target.gid, self.target.home.clone());
@@ -5174,6 +5763,17 @@ impl FakeExecutor {
                     && self.target.executables.contains(&req.program) =>
             {
                 crate::fake_osbase::setsebool(
+                    &self.target.el,
+                    self.target.fs.as_mut(),
+                    self.sudo || self.target.uid == 0,
+                    &req.args,
+                )
+            }
+            "semanage"
+                if req.program == crate::selinux_rules::SEMANAGE
+                    && self.target.executables.contains(&req.program) =>
+            {
+                crate::fake_osbase::semanage(
                     &self.target.el,
                     self.target.fs.as_mut(),
                     self.sudo || self.target.uid == 0,
@@ -6284,6 +6884,24 @@ impl FakeExecutor {
                 _ => Self::exited(1, String::new(), "fake target: unmodeled show".into()),
             };
         }
+        if verb == "show"
+            && args
+                .get(1)
+                .is_some_and(|a| a == "--property=ActiveState,InvocationID")
+        {
+            let unit = args.last().cloned().unwrap_or_default();
+            let active = self
+                .target
+                .services
+                .get(&unit)
+                .map_or("inactive", |e| e.1.as_str());
+            let id = self.target.owed.invocation(&unit);
+            return Self::exited(
+                0,
+                format!("ActiveState={active}\nInvocationID={id}\n"),
+                String::new(),
+            );
+        }
         if verb == "show" && args.iter().any(|a| a == "--property=UnitPath") {
             return match self.target.manager.unit_path_output.clone() {
                 Some(o) => o,
@@ -6431,7 +7049,10 @@ impl FakeExecutor {
             return Self::exited(1, String::new(), format!("Unit {} not found", name));
         };
         match verb {
-            "start" | "restart" => entry.1 = "active".to_string(),
+            "start" | "restart" => {
+                entry.1 = "active".to_string();
+                *self.target.owed.state().starts.entry(name).or_insert(0) += 1;
+            }
             "stop" => {
                 entry.1 = "inactive".to_string();
                 if self.target.manager.show_fail_after_stop > 0 {
@@ -6814,6 +7435,9 @@ mod tests {
             home: "/".to_string(),
             log: Vec::new(),
             stats: ExecStatsHandle::default(),
+            holder: None,
+            lock: LockState::None,
+            mutations: 0,
             wait_fault: None,
         }
     }
@@ -7834,8 +8458,236 @@ mod observer_tests {
             home: "/".to_string(),
             log: Vec::new(),
             stats: ExecStatsHandle::default(),
+            holder: None,
+            lock: LockState::None,
+            mutations: 0,
             wait_fault: None,
         }
+    }
+
+    // --- the lock of an apply, with the real script and real processes ---
+
+    /// Places of one test host; macOS gets a `flock` and a GNU-like `stat`.
+    fn lock_places(at: &std::path::Path) -> crate::applylock::Places {
+        use std::os::unix::fs::PermissionsExt;
+        let s = |n: &str| at.join(n).to_str().unwrap().to_string();
+        if !at.join("bin").exists() {
+            for d in ["bin", "home", "run", "proc/1", "proc/sys/kernel/random"] {
+                std::fs::create_dir_all(at.join(d)).unwrap();
+            }
+            for d in ["home", "run"] {
+                std::fs::set_permissions(at.join(d), std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
+            }
+            std::fs::write(at.join("proc/sys/kernel/random/boot_id"), "boot-1\n").unwrap();
+            std::fs::write(at.join("machine-id"), "0123\n").unwrap();
+            if !cfg!(target_os = "linux") {
+                for (n, t) in [
+                    ("stat", include_str!("../tests/fixtures/applylock/stat.pl")),
+                    (
+                        "flock",
+                        include_str!("../tests/fixtures/applylock/flock.pl"),
+                    ),
+                ] {
+                    let p = at.join("bin").join(n);
+                    std::fs::write(&p, t).unwrap();
+                    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+                }
+            }
+        }
+        crate::applylock::Places {
+            path: format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", s("bin")),
+            proc_dir: s("proc"),
+            cgroup: s("cg"),
+            machine_id: s("machine-id"),
+            root_dir: s("run/sinter-apply"),
+            account_dir: Some(s("home/.sinter-apply")),
+        }
+    }
+
+    fn lock_request(at: &std::path::Path, run: &str) -> crate::applylock::Request {
+        let mut r = crate::applylock::Request::new(run);
+        r.places = lock_places(at);
+        r
+    }
+
+    fn lock_code(ex: &mut Executor, r: &crate::applylock::Request) -> Option<&'static str> {
+        ex.take_apply_lock(r).err().map(|e| {
+            assert_eq!(e.kind, crate::error::ErrorKind::Connect, "{}", e.message);
+            e.code.expect("a code")
+        })
+    }
+
+    #[test]
+    fn a_local_apply_holds_its_lock_from_first_to_last_command() {
+        use crate::applylock::{LockEnd, BUSY};
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().canonicalize().unwrap();
+        let (mut a, mut b) = (Executor::Local(local()), Executor::Local(local()));
+        assert_eq!(
+            a.take_apply_lock(&lock_request(&at, "run-a")).unwrap(),
+            None
+        );
+        assert_eq!(lock_code(&mut b, &lock_request(&at, "run-b")), Some(BUSY));
+        for _ in 0..3 {
+            let out = a.run_mutating(&sh("printf x; exit 4"), None).unwrap();
+            assert_eq!(out.completion, Completion::Exited(4));
+        }
+        assert!(!a.apply_lock_lost());
+        assert_eq!(lock_code(&mut b, &lock_request(&at, "run-b")), Some(BUSY));
+        assert_eq!(a.release_apply_lock(), Some(LockEnd::Released));
+        assert_eq!(a.release_apply_lock(), None);
+        assert_eq!(
+            b.take_apply_lock(&lock_request(&at, "run-b")).unwrap(),
+            None
+        );
+        // A run that ends early, by an error or a panic: the lock goes too.
+        b.run(&sh("exit 1")).unwrap();
+        drop(b);
+        assert_eq!(
+            a.take_apply_lock(&lock_request(&at, "run-c")).unwrap(),
+            None
+        );
+    }
+
+    /// Runs on different hosts change them at the same time; of runs on one
+    /// host only one does.
+    #[test]
+    fn applies_to_different_hosts_run_in_parallel() {
+        use crate::applylock::{LockEnd, BUSY};
+        let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+        for d in &dirs {
+            lock_places(&d.path().canonicalize().unwrap());
+        }
+        // Reached only when all three are inside a command at once.
+        let inside = std::sync::Barrier::new(dirs.len());
+        std::thread::scope(|s| {
+            for d in &dirs {
+                let inside = &inside;
+                s.spawn(move || {
+                    let at = d.path().canonicalize().unwrap();
+                    let mut a = Executor::Local(local());
+                    a.take_apply_lock(&lock_request(&at, "run-a")).unwrap();
+                    a.run_mutating(&sh("exit 0"), None).unwrap();
+                    a.lock_mark("B");
+                    inside.wait();
+                    a.lock_mark("E");
+                    let mut b = Executor::Local(local());
+                    assert_eq!(lock_code(&mut b, &lock_request(&at, "run-b")), Some(BUSY));
+                    assert_eq!(a.release_apply_lock(), Some(LockEnd::Released));
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_command_of_unknown_end_leaves_the_host_marked() {
+        use crate::applylock::{LockEnd, UNFINISHED};
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().canonicalize().unwrap();
+        let mut a = Executor::Local(local());
+        a.take_apply_lock(&lock_request(&at, "run-a")).unwrap();
+        // What an executor reports when it lost sight of a started command.
+        a.lock_mark("B");
+        a.lock_mark("L");
+        assert_eq!(a.release_apply_lock(), Some(LockEnd::Kept));
+        assert_eq!(
+            lock_code(&mut a, &lock_request(&at, "run-b")),
+            Some(UNFINISHED)
+        );
+    }
+
+    #[test]
+    fn without_its_lock_a_run_reads_but_changes_nothing() {
+        use crate::applylock::{LockEnd, LOST};
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().canonicalize().unwrap();
+        let mut a = Executor::Local(local());
+        a.take_apply_lock(&lock_request(&at, "run-a")).unwrap();
+        if let Executor::Local(l) = &mut a {
+            let h = l.holder.as_mut().unwrap();
+            h.child.kill().unwrap();
+            h.child.wait().unwrap();
+        }
+        let made = at.join("made");
+        let e = a
+            .run_mutating(&sh(&format!(": > '{}'", made.display())), None)
+            .unwrap_err();
+        assert_eq!(e.code, Some(LOST));
+        assert_eq!(e.kind, crate::error::ErrorKind::Indeterminate);
+        assert!(!made.exists());
+        assert!(a.apply_lock_lost());
+        assert_eq!(
+            a.run(&sh("printf y")).unwrap().stdout,
+            b"y",
+            "observing goes on"
+        );
+        assert_eq!(a.release_apply_lock(), Some(LockEnd::Lost));
+    }
+
+    /// The controller of the next test: takes the lock and runs a command
+    /// that outlives it. Does nothing when run as an ordinary test.
+    #[test]
+    fn lock_controller_child() {
+        let Some(at) = std::env::var_os("SINTER_TEST_LOCK_CHILD") else {
+            return;
+        };
+        let at = std::path::PathBuf::from(at);
+        let mut a = Executor::Local(local());
+        a.take_apply_lock(&lock_request(&at, "run-a")).unwrap();
+        let _ = a.run_mutating(
+            &sh(&format!(
+                "echo $$ > '{0}/pid.new'; mv '{0}/pid.new' '{0}/pid'; exec sleep 60",
+                at.display()
+            )),
+            None,
+        );
+    }
+
+    #[test]
+    fn a_killed_controller_leaves_the_lock_to_nobody_while_its_command_runs() {
+        use crate::applylock::UNFINISHED;
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().canonicalize().unwrap();
+        let next = lock_request(&at, "run-b");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "executor::observer_tests::lock_controller_child"])
+            .env("SINTER_TEST_LOCK_CHILD", &at)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !at.join("pid").exists() {
+            assert!(Instant::now() < deadline, "the command did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let pid: i32 = std::fs::read_to_string(at.join("pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // The lock process notices the end of its input on its own.
+        let mut b = Executor::Local(local());
+        let mut code = lock_code(&mut b, &next);
+        while code == Some(crate::applylock::BUSY) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            code = lock_code(&mut b, &next);
+        }
+        assert_eq!(code, Some(UNFINISHED));
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        let mut held = b.take_apply_lock(&next);
+        while held.is_err() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            held = b.take_apply_lock(&next);
+        }
+        let previous = held.unwrap().expect("the run that was cut off");
+        assert_eq!(
+            (previous.run.as_str(), previous.proof.as_str()),
+            ("run-a", "commands-ended")
+        );
     }
 
     fn sh(script: &str) -> ExecRequest {
@@ -8092,6 +8944,236 @@ mod fake_observer_tests {
 /// They need a disposable SSH target (`SINTER_TEST_SSH_HOST`, `_PORT`,
 /// `_USER`, `_KNOWN_HOSTS`, `_IDENTITY`). Without one they are skipped with a
 /// `SINTER_TEST_SKIPPED` marker, or fail under `SINTER_TEST_STRICT=1`.
+/// The lock of an apply over a real SSH connection (`crate::applylock`). Uses
+/// the target of the other SSH tests as an ordinary account and a directory
+/// of its own there. `SINTER_TEST_LOCK_PLACES`: a directory on the target with
+/// `bin`, `proc` and `machine-id`, for one that is not Linux.
+#[cfg(test)]
+mod ssh_lock_tests {
+    use super::*;
+    use crate::applylock::{LockEnd, Request, BUSY, LOST, UNFINISHED};
+
+    fn sh(script: &str) -> ExecRequest {
+        let mut req = ExecRequest::new("/bin/sh").args(["-c", script]);
+        req.timeout_secs = 20;
+        req
+    }
+
+    fn connect(cfg: &SshConfig) -> Executor {
+        Executor::Ssh(SshExecutor::connect(cfg, false).unwrap_or_else(|e| panic!("{}", e.message)))
+    }
+
+    fn text(ex: &mut Executor, script: &str) -> String {
+        let o = ex
+            .run(&sh(script))
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        assert_eq!(o.completion, Completion::Exited(0), "{o:?}");
+        String::from_utf8(o.stdout).unwrap().trim().to_string()
+    }
+
+    fn request(dir: &str, run: &str) -> Request {
+        let mut r = Request::new(run);
+        r.places.account_dir = Some(format!("{dir}/lock"));
+        if let Ok(p) = std::env::var("SINTER_TEST_LOCK_PLACES") {
+            r.places.path = format!("{p}/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+            r.places.proc_dir = format!("{p}/proc");
+            r.places.machine_id = format!("{p}/machine-id");
+        }
+        r
+    }
+
+    fn code(ex: &mut Executor, r: &Request) -> Option<&'static str> {
+        ex.take_apply_lock(r).err().map(|e| e.code.expect("a code"))
+    }
+
+    /// Ask until the answer is another one than `not`.
+    fn settled(ex: &mut Executor, r: &Request, not: &str) -> Option<&'static str> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let c = code(ex, r);
+            if c != Some(not) || Instant::now() > deadline {
+                return c;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[test]
+    fn one_connection_holds_the_lock_and_another_is_refused() {
+        let Some(cfg) = super::ssh_stdout_race_tests::target() else {
+            return;
+        };
+        let (mut a, mut b) = (connect(&cfg), connect(&cfg));
+        let dir = text(&mut a, "cd /tmp && mktemp -d \"$PWD/sinter-lock-XXXXXX\"");
+        assert!(a
+            .take_apply_lock(&request(&dir, "run-a"))
+            .unwrap()
+            .is_none());
+        for _ in 0..20 {
+            assert_eq!(code(&mut b, &request(&dir, "run-b")), Some(BUSY));
+            let o = a
+                .run_mutating(
+                    &sh("i=0; while [ $i -lt 3000 ]; do echo 0123456789; i=$((i+1)); done; exit 5"),
+                    None,
+                )
+                .unwrap();
+            assert_eq!(o.completion, Completion::Exited(5));
+            assert_eq!(o.stdout.len(), 33_000);
+        }
+        // With input, too: it shares the connection with the marks.
+        let mut req = sh("cat | wc -c");
+        req.stdin = Some(vec![b'x'; 3_000_000]);
+        let o = a.run_mutating(&req, None).unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "3000000");
+        assert!(!a.apply_lock_lost());
+        assert_eq!(a.release_apply_lock(), Some(LockEnd::Released));
+        // Free at once; the connection goes on.
+        assert_eq!(text(&mut a, "echo still"), "still");
+        assert!(b
+            .take_apply_lock(&request(&dir, "run-b"))
+            .unwrap()
+            .is_none());
+        // Dropped without a release, as after an error.
+        drop(b);
+        assert_eq!(settled(&mut a, &request(&dir, "run-c"), BUSY), None);
+        assert_eq!(a.release_apply_lock(), Some(LockEnd::Released));
+        text(&mut a, &format!("rm -r '{dir}'"));
+    }
+
+    #[test]
+    fn a_cut_connection_keeps_the_next_run_out_while_its_command_runs() {
+        let Some(cfg) = super::ssh_stdout_race_tests::target() else {
+            return;
+        };
+        let (mut a, mut b) = (connect(&cfg), connect(&cfg));
+        let dir = text(&mut b, "cd /tmp && mktemp -d \"$PWD/sinter-lock-XXXXXX\"");
+        a.take_apply_lock(&request(&dir, "run-a")).unwrap();
+        let fd = match &a {
+            Executor::Ssh(s) => s.session.as_raw_fd(),
+            _ => unreachable!(),
+        };
+        let cut = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            unsafe { libc::shutdown(fd, libc::SHUT_RDWR) };
+        });
+        let out = a.run_mutating(
+            &sh(&format!(
+                "echo $$ > '{dir}/pid'; exec sleep 15 > /dev/null 2>&1 < /dev/null"
+            )),
+            None,
+        );
+        cut.join().unwrap();
+        assert!(
+            match &out {
+                Ok(o) => matches!(o.completion, Completion::Indeterminate { .. }),
+                Err(e) => e.kind == crate::error::ErrorKind::Indeterminate,
+            },
+            "{out:?}"
+        );
+        assert_eq!(a.release_apply_lock(), Some(LockEnd::Lost));
+        assert_eq!(
+            settled(&mut b, &request(&dir, "run-b"), BUSY),
+            Some(UNFINISHED)
+        );
+        text(&mut b, &format!("kill -0 $(cat '{dir}/pid')"));
+        text(&mut b, &format!("kill $(cat '{dir}/pid')"));
+        drop(a);
+        // Only a login session's control group can prove the end.
+        let after = settled(&mut b, &request(&dir, "run-b"), UNFINISHED);
+        eprintln!("after the command ended: {after:?}");
+        b.release_apply_lock();
+        text(&mut b, &format!("rm -r '{dir}'"));
+    }
+
+    #[test]
+    fn a_lost_lock_process_stops_changes_but_not_observations() {
+        let Some(cfg) = super::ssh_stdout_race_tests::target() else {
+            return;
+        };
+        let (mut a, mut b) = (connect(&cfg), connect(&cfg));
+        let dir = text(&mut b, "cd /tmp && mktemp -d \"$PWD/sinter-lock-XXXXXX\"");
+        a.take_apply_lock(&request(&dir, "run-a")).unwrap();
+        text(
+            &mut b,
+            &format!("kill -9 $(sed -n 's/^pid //p' '{dir}'/lock/*.run)"),
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        let e = a
+            .run_mutating(&sh(&format!(": > '{dir}/made'")), None)
+            .unwrap_err();
+        assert_eq!(e.code, Some(LOST));
+        assert_eq!(text(&mut a, &format!("ls '{dir}'")), "lock");
+        assert_eq!(a.release_apply_lock(), Some(LockEnd::Lost));
+        assert_eq!(text(&mut a, "echo still"), "still");
+        text(&mut a, &format!("rm -r '{dir}'"));
+    }
+
+    /// A new connection in the middle of a run (as after a NetworkManager
+    /// checkpoint) does not get the lock back, whether the old one is dead or
+    /// not; the next run does.
+    #[test]
+    fn a_new_connection_reads_but_does_not_change() {
+        let Some(cfg) = super::ssh_stdout_race_tests::target() else {
+            return;
+        };
+        let mut b = connect(&cfg);
+        for cut in [true, false] {
+            let mut a = connect(&cfg);
+            let dir = text(&mut b, "cd /tmp && mktemp -d \"$PWD/sinter-lock-XXXXXX\"");
+            a.take_apply_lock(&request(&dir, "run-a")).unwrap();
+            a.run_mutating(&sh("exit 0"), None).unwrap();
+            if let (true, Executor::Ssh(s)) = (cut, &a) {
+                unsafe { libc::shutdown(s.session.as_raw_fd(), libc::SHUT_RDWR) };
+            }
+            assert!(a.reconnect());
+            assert!(a.apply_lock_lost());
+            assert_eq!(text(&mut a, "echo still"), "still");
+            let e = a
+                .run_mutating(&sh(&format!(": > '{dir}/made'")), None)
+                .unwrap_err();
+            assert_eq!(e.code, Some(LOST));
+            assert_eq!(text(&mut a, &format!("ls '{dir}'")), "lock");
+            assert_eq!(a.release_apply_lock(), Some(LockEnd::Lost));
+            // No command was running, so nothing is left behind.
+            assert_eq!(settled(&mut b, &request(&dir, "run-b"), BUSY), None);
+            assert_eq!(b.release_apply_lock(), Some(LockEnd::Released));
+            text(&mut b, &format!("rm -r '{dir}'"));
+        }
+    }
+
+    /// For a server with `MaxSessions 1` (`SINTER_TEST_SSH_ONE_SESSION=1`).
+    #[test]
+    fn a_server_with_one_session_per_connection_gives_no_lock() {
+        if std::env::var_os("SINTER_TEST_SSH_ONE_SESSION").is_none() {
+            eprintln!("SINTER_TEST_SKIPPED: SINTER_TEST_SSH_ONE_SESSION not set");
+            return;
+        }
+        let cfg = super::ssh_stdout_race_tests::target().expect("a target");
+        let mut a = connect(&cfg);
+        let dir = text(&mut a, "cd /tmp && mktemp -d \"$PWD/sinter-lock-XXXXXX\"");
+        for _ in 0..2 {
+            assert_eq!(
+                code(&mut a, &request(&dir, "run-a")),
+                Some(crate::applylock::UNAVAILABLE)
+            );
+        }
+        // Released, and the connection still works.
+        assert_eq!(
+            text(&mut a, &format!("ls '{dir}/lock' | grep -c 'run$' || true")),
+            "0"
+        );
+        text(&mut a, &format!("rm -r '{dir}'"));
+        // Without the lock every command still gets its session, and so do
+        // the questions of a new connection.
+        for _ in 0..30 {
+            assert_eq!(text(&mut a, "echo x"), "x");
+        }
+        for _ in 0..5 {
+            assert_eq!(text(&mut connect(&cfg), "echo x"), "x");
+        }
+    }
+}
+
 #[cfg(test)]
 mod ssh_stdout_race_tests {
     use super::ssh_seam::{self, Event};
@@ -8106,7 +9188,7 @@ mod ssh_stdout_race_tests {
     /// 131072 lines of 8 bytes: exactly 1 MiB, non-periodic.
     const BIG_LINES: usize = 131072;
 
-    fn target() -> Option<SshConfig> {
+    pub(super) fn target() -> Option<SshConfig> {
         let host = match std::env::var("SINTER_TEST_SSH_HOST") {
             Ok(h) => h,
             Err(_) => {

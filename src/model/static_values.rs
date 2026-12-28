@@ -307,6 +307,12 @@ fn accepted(r: &FrozenResource, vals: &BTreeMap<String, EvalVal>, sensitive: boo
                 }
                 return Ok(());
             }
+            if kind == "file" && crate::fetch::FIELDS.iter().all(|k| known(k)) {
+                crate::fetch::of_values(&r.id, vals)?;
+            }
+            if kind == "directory" && crate::unpack::FIELDS.iter().all(|k| known(k)) {
+                crate::unpack::of_values(&r.id, vals)?;
+            }
             for key in ["owner", "group"] {
                 if text(key)?.is_some_and(|s| s.is_empty() || crate::value::has_nul(&s)) {
                     return Err(bad(&format!("invalid {key}")));
@@ -391,6 +397,14 @@ fn accepted(r: &FrozenResource, vals: &BTreeMap<String, EvalVal>, sensitive: boo
         }
         "selinux_boolean" => {
             crate::selinux_boolean::SeboolSpec::from_values(&plain_values(vals)?, &r.id, sensitive)
+                .map(|_| ())
+        }
+        "selinux_fcontext" => {
+            crate::selinux_rules::FcontextSpec::from_values(&plain_values(vals)?, &r.id, sensitive)
+                .map(|_| ())
+        }
+        "selinux_port" => {
+            crate::selinux_rules::PortSpec::from_values(&plain_values(vals)?, &r.id, sensitive)
                 .map(|_| ())
         }
         "timezone" => {

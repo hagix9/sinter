@@ -160,7 +160,7 @@ pub struct Runner {
     pub key_checked: bool,
     /// `used/runner.lock`, held (flock) for the runner's lifetime: one runner
     /// per store (audit M-1).
-    _lock: std::fs::File,
+    pub(super) _lock: super::hostlock::HeldLock,
     /// The cross-store host lock directory (ADR 0007 D5), checked at start.
     pub host_locks: super::hostlock::HostLockDir,
     #[cfg(test)]
@@ -272,18 +272,9 @@ impl Runner {
         // One runner per store: a second one would sweep the first one's
         // run in progress to indeterminate (audit M-1).
         let (lock, _) = used.open_append("runner.lock", 0o600, None)?;
-        // SAFETY: flock on a descriptor we own; held until `lock` is dropped.
-        if unsafe {
-            libc::flock(
-                std::os::fd::AsRawFd::as_raw_fd(&lock),
-                libc::LOCK_EX | libc::LOCK_NB,
-            )
-        } != 0
-        {
-            return Err(err(
-                "another sinter runner is running on this store (used/runner.lock is held); only one runner may run",
-            ));
-        }
+        let lock = super::hostlock::HeldLock::try_new(lock).map_err(|_| {
+            err("another sinter runner is running on this store (used/runner.lock is held); only one runner may run")
+        })?;
         let ledger = Ledger::new(
             store.dir(layout::LEDGER)?,
             "runner.jsonl",
@@ -1054,12 +1045,14 @@ impl Runner {
             let approved_plan = crate::approved_plan::ApprovedPlan::from_host_plan(
                 &serde_json::to_value(h).map_err(|_| err("cannot serialize the approved plan"))?,
             )?;
-            let engine = match Engine::new_approved_apply(
+            let engine = match Engine::new_approved_apply_locked(
                 model.clone(),
                 opts,
                 sink.clone(),
                 snapshot,
                 approved_plan,
+                // Never waits and never runs without a lock.
+                crate::applylock::Request::new(runs::run_id_of(digest)),
             ) {
                 Ok(e) => e,
                 // Another host or boot than the re-plan's, or a boot id the
@@ -1072,7 +1065,8 @@ impl Runner {
                         crate::approval_snapshot::MISMATCH,
                     ]
                     .iter()
-                    .any(|c| e.message.starts_with(c)) =>
+                    .any(|c| e.message.starts_with(c))
+                        || e.code.is_some() =>
                 {
                     let m = redact(&e.message, &live.exec, &h.host);
                     host_states[i]["state"] = json!("failed");

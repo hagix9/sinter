@@ -1249,6 +1249,72 @@ mod tests {
         }
     }
 
+    /// v1.25.0: a handler owed since an earlier run is in the plan when that
+    /// looks for it, and runs under that approval; one the approval does not
+    /// list does not run, stays owed and is named, and the run is no success.
+    #[test]
+    fn an_owed_handler_runs_only_when_the_approval_lists_it() {
+        let m = model(&ABC.replace("nginx", "nginx.service"));
+        let lock = |r: &str| crate::applylock::Request::new(r);
+        let sink = || std::sync::Arc::new(crate::progress::NoopSink);
+        // A run whose restart fails leaves it owed.
+        let owing = || {
+            let mut t = target();
+            let mut failing = t.clone();
+            failing.manager.verb_override.insert(
+                "restart".into(),
+                crate::executor::Output {
+                    completion: crate::executor::Completion::Exited(1),
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                    stdout_truncated: false,
+                    stderr_truncated: false,
+                },
+            );
+            let o = opts(Mode::Apply, failing);
+            let e = Engine::new_locked(m.clone(), o, sink(), lock("run-a")).unwrap();
+            t.fs = e.run().unwrap().fake_fs;
+            assert_eq!(t.owed.state().entries.len(), 1);
+            t
+        };
+        for (looks, runs) in [(true, 1), (false, 0)] {
+            let t = owing();
+            let e = Engine::new_approval_replan(m.clone(), opts(Mode::Plan, t.clone())).unwrap();
+            let e = if looks { e.with_owed_handlers() } else { e };
+            let mut rep = e
+                .with_observation_batching(false)
+                .with_approval_binding(Binding::Unkeyed)
+                .run()
+                .unwrap();
+            assert_eq!(rep.handlers_pending.len(), runs);
+            let snap = rep.approval_snapshot.take().unwrap();
+            let h = crate::operate::plan::host_plan("web01", &m, &rep, &"0".repeat(64)).unwrap();
+            let plan = ApprovedPlan::from_host_plan(&h).unwrap();
+            let r = Engine::new_approved_apply_locked(
+                m.clone(),
+                opts(Mode::Apply, t.clone()),
+                sink(),
+                snap,
+                plan,
+                lock("run-b"),
+            )
+            .unwrap()
+            .run()
+            .unwrap();
+            let ran = &r.handlers_run;
+            let status = if looks {
+                crate::engine::AggregateStatus::Success
+            } else {
+                crate::engine::AggregateStatus::ApplyFailed
+            };
+            assert_eq!(r.status, status, "{ran:?}");
+            assert_eq!(ran.len(), runs);
+            let o = r.handlers_owed.unwrap();
+            assert_eq!(o.is_owed("h"), !looks);
+            assert_eq!(t.owed.state().entries.len(), 1 - runs);
+        }
+    }
+
     /// The handler gate: a handler the approval did not list (and no
     /// notifier approved as `possible`) does not run; one it listed does.
     #[test]
@@ -2111,6 +2177,8 @@ mod tests {
     /// byte-identical to the base before this change (`cdbeac1d`, v1.21.1 +
     /// the v1.22.0 Phase 2-A designs). The fixture was produced by this
     /// same function run on that base tree.
+    /// Later changes to the staging script itself (its digest, and the label
+    /// argument of `stage` in v1.25.0) were put into it by hand.
     #[test]
     fn p2a01_unset_is_byte_identical_to_the_base() {
         assert_eq!(

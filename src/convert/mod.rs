@@ -56,6 +56,15 @@ pub struct AnsibleArgs {
     /// New file for the JSON report (default: <output>.convert.json; must not exist).
     #[arg(long, value_name = "PATH")]
     pub report: Option<PathBuf>,
+    /// Convert tasks of the firewalld module into resources of the first-party
+    /// plugin firewalld 0.3.0. The plugin must be installed on this controller
+    /// (`sinter plugin install firewalld@0.3.0`); the recipe loads only where
+    /// it is. Without this option such tasks are reported as unconverted.
+    #[arg(long)]
+    pub firewalld_plugin: bool,
+    /// The plugin root to look in, as for `sinter plan`.
+    #[arg(long, value_name = "DIR", requires = "firewalld_plugin")]
+    pub plugin_root: Option<PathBuf>,
 }
 
 /// The default report path: `<output>.convert.json`.
@@ -213,13 +222,17 @@ fn run_ansible(a: &AnsibleArgs, out: &mut dyn Write, err: &mut dyn Write) -> Res
         }),
         _ => None,
     };
-    let c = ansible::convert_with(
+    let plugins = a
+        .firewalld_plugin
+        .then(|| crate::plugin::PluginContext::controller(a.plugin_root.as_deref()));
+    let c = ansible::convert_with_plugin(
         &file_name(&a.playbook),
         &input,
         &file_name(&a.output),
         &file_name(&report),
         &parent,
         ctl,
+        plugins,
     )?;
     // Checked again just before publication; `publish_new` never replaces.
     check_output(&a.output, "--output")?;
@@ -284,7 +297,7 @@ fn run_ansible(a: &AnsibleArgs, out: &mut dyn Write, err: &mut dyn Write) -> Res
     }
     writeln!(
         out,
-        "next: sinter validate {}; then sinter plan against a test host and review before apply",
+        "next: sinter validate {}; then sinter plan against a test host and review before apply (no host was asked: whether the recipe reaches the purpose of the playbook shows only there)",
         shown(&a.output)
     )
     .map_err(out_err)?;

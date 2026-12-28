@@ -2682,9 +2682,9 @@ pub fn stores_report(
             };
             // From the pinned bytes; a file that cannot be read is reported
             // by the check below.
-            if pinned_is_api(spec, kind, p) {
+            if let Some(execution) = pinned_api_execution(spec, kind, p) {
                 row.kind = Some("api");
-                row.execution = Some("not available");
+                row.execution = Some(execution);
             }
             if let Ok(Some(a)) = admit(&snap.store, kind, &p.id, &p.version) {
                 row.allowed_mutate = a
@@ -2731,20 +2731,23 @@ pub fn stores_report(
     Ok(out)
 }
 
-/// Whether the installed plugin file of a pin is an API plugin. `false` when
-/// it cannot be read.
-fn pinned_is_api(spec: &RootSpec, kind: Kind, p: &Pin) -> bool {
-    let read = || -> Result<bool> {
+/// For a pin whose installed plugin file is an API plugin: what this Sinter
+/// can do with it. `None` when the file cannot be read.
+fn pinned_api_execution(spec: &RootSpec, kind: Kind, p: &Pin) -> Option<&'static str> {
+    let read = || -> Result<Option<&'static str>> {
         let root = spec.open()?;
         let mut dir = data_dir(kind);
         dir.push("plugins".into());
         let Some(d) = open_path(&root, &dir)? else {
-            return Ok(false);
+            return Ok(None);
         };
         let l = d.read_file_nolink(&data_file_names(kind, p).1, verify::MAX_FILE_BYTES)?;
-        Ok(l.sha256 == p.plugin_sha256 && api::is_api_plugin(&l.bytes))
+        if l.sha256 != p.plugin_sha256 {
+            return Ok(None);
+        }
+        Ok(api::describe::execution_of_file(&l.bytes))
     };
-    read().unwrap_or(false)
+    read().unwrap_or(None)
 }
 
 /// Verify the stored manifest and signature of a pin again.
@@ -2900,11 +2903,15 @@ pub fn stores_text(r: &StoresReport) -> String {
             .map(|k| k.chars().take(19).collect::<String>())
             .unwrap_or_else(|| "-".into());
         let mutate = if p.kind == Some("api") {
-            if p.reason.is_none() {
-                " (external API plugin: checked, execution not available)".to_string()
-            } else {
-                " (external API plugin: refused, execution not available)".to_string()
-            }
+            format!(
+                " (external API plugin: {}, execution {})",
+                if p.reason.is_none() {
+                    "checked"
+                } else {
+                    "refused"
+                },
+                p.execution.unwrap_or("not available")
+            )
         } else if p.allowed_mutate.is_empty() {
             " (mutate: none)".to_string()
         } else {

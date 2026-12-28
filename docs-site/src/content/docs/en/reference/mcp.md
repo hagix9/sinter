@@ -185,12 +185,12 @@ commands actually sent (against a scripted target, not a real host).
 
 | Type | validate / inspect / plan / plan_host / audit_host | Observation on a host, or reason for refusal |
 | --- | --- | --- |
-| `file`, `template` | offered | `stat`, file reads, hashes; `source:` and `content: { secret: … }` refused; host-plan text diffs redacted |
-| `directory`, `link` | offered | `stat`, `readlink` |
+| `file`, `template` | offered | `stat`, file reads, hashes; `source:`, `url:` and `content: { secret: … }` refused; host-plan text diffs redacted |
+| `directory`, `link` | offered | `stat`, `readlink`; `archive:` refused |
 | `package` | offered | `dpkg-query` / `rpm -q` |
 | `service` | offered | `systemctl show` |
 | `command` | offered | never executed; audit reports `NOT_AUDITABLE` |
-| `user`, `group` | offered | `getent` (never `shadow`); `password_hash: { secret: … }` refused |
+| `user`, `group` | offered | `getent` (never `shadow`, so `password_locked`, `password_aging` and `expires` are refused); `password_hash: { secret: … }` refused |
 | `postgresql_role` | offered | one fixed `SELECT` from `pg_authid`; `password_verifier: { secret: … }` refused |
 | `dnf_repository` | offered (v1.17.0) | reads only the `.repo` file directly in `/etc/yum.repos.d/` and the `/usr/bin/dnf` link; never runs `dnf`; a file with credentials makes the resource sensitive (values redacted) |
 | `dnf_module` | offered (v1.17.0) | reads only `/etc/dnf/modules.d/<name>.module`; never runs `dnf` (no metadata refresh) |
@@ -206,6 +206,7 @@ commands actually sent (against a scripted target, not a real host).
 | `kernel_module` | refused | that `modprobe -n` changes nothing is not proven on every supported OS |
 | `tuned` | refused | `tuned-adm` talks to the TuneD daemon and `tuned-adm verify` (audit) is not measured to be free of side effects |
 | `selinux_boolean` | refused (new in v1.22.0) | not reviewed for MCP yet: its observation reads the SELinux policy store and is not measured on every supported target |
+| `selinux_fcontext`, `selinux_port` | refused (new in v1.25.0) | not reviewed for MCP yet: they read the SELinux policy store as root, and `selinux_fcontext` can walk a file tree |
 | Resource Plugin types | refused | `plugins:` is refused; MCP has no plugin root |
 
 The offered types are not yet measured through MCP on real hosts; the
@@ -257,6 +258,18 @@ evidence is the scripted-target boundary tests.
 - **Redaction.** Profile internals and staged paths are removed from
   tool-facing diagnostics, and host-plan file/template content diffs are
   always redacted regardless of manifest sensitivity flags.
+- **A plain secret that is not marked is not recognized.** Sinter knows a
+  secret by its `sensitive` mark, by `{ secret: … }` or by the field that
+  holds it, never by looking at the text. A password written as plain text
+  without a mark is an ordinary value to Sinter: `sinter_get_recipe` returns
+  it with the published file, and other answers can contain it, for
+  example an audit that shows an expected value. Keep such values out of
+  published recipes, variables files and manifests that a client sends.
+- **No effect without an answer.** A `tools/call` message without an `id`
+  calls nothing.
+- **No approval mode.** `approval.mode` (project file, your own settings or
+  `--mode`) belongs to the local commands (`sinter apply`, `sinter approve`,
+  `sinter backup restore`). The MCP server does not read it.
 
 ## What MCP deliberately cannot do
 

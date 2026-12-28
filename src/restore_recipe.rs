@@ -2087,6 +2087,9 @@ impl Output<'_> {
         let resources_start = y.len();
         let mut groups_done: BTreeMap<String, String> = BTreeMap::new();
         let mut user_ids: BTreeMap<String, String> = BTreeMap::new();
+        let today = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| (d.as_secs() / 86_400) as i64);
         for (i, u) in self.users.iter().enumerate() {
             let a = &u.account;
             let mut deps = Vec::new();
@@ -2128,17 +2131,29 @@ impl Output<'_> {
             if let Some(s) = &u.secret {
                 let ag = &a.shadow_aging;
                 let v = |x: Option<i64>| x.map(|n| n.to_string()).unwrap_or_else(|| "null".into());
+                // An expired account stays expired, in the form apply accepts
+                // for it. PAM reads day 0 as expired too; a day after the
+                // year 9999 never comes.
+                let expire = ag.expire_date.filter(|d| *d <= crate::accounts::LAST_DAY);
+                let expired = expire.is_some_and(|d| d <= today);
                 y.push_str(&format!("      password_hash: {{ secret: {} }}\n", q(s)));
                 y.push_str(&format!("      password_locked: {}\n", a.locked));
                 y.push_str(&format!(
-                    "      password_aging: {{ last_change: {}, min_days: {}, max_days: {}, warn_days: {}, inactive_days: {}, expire_date: {} }}\n",
+                    "      password_aging: {{ last_change: {}, min_days: {}, max_days: {}, warn_days: {}, inactive_days: {}{} }}\n",
                     v(ag.last_change),
                     v(ag.min_days),
                     v(ag.max_days),
                     v(ag.warn_days),
                     v(ag.inactive_days),
-                    v(ag.expire_date)
+                    if expired {
+                        String::new()
+                    } else {
+                        format!(", expire_date: {}", v(expire))
+                    }
                 ));
+                if expired {
+                    y.push_str("      expires: expired\n");
+                }
             }
             user_ids.insert(a.name.clone(), id);
         }

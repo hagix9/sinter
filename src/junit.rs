@@ -158,7 +158,8 @@ fn cases(doc: &Value, strict: bool) -> Vec<Case> {
                 text(&c["observed"])
             )],
             &c["reason"],
-            strict,
+            // Exit 8 with every policy.
+            strict || crate::owed::is_open(&text(&c["type"]), &text(&c["observed"])),
         )
     });
     resources.chain(checks).collect()

@@ -627,6 +627,38 @@ class RootInventoryExtraction(unittest.TestCase):
                 mod.root_test_inventory(REPO, COMMIT)
         self.assertIn("cannot extract commit", str(cm.exception))
 
+    def test_a_failed_helper_is_named_with_its_exit_status_only(self):
+        mod = load_checker_module()
+        real = subprocess.run
+
+        def refusal(program, failure):
+            def run(argv, **kw):
+                if argv[0] != program:
+                    return real(argv, **kw)
+                if isinstance(failure, BaseException):
+                    raise failure
+                return failure
+            with mock.patch.object(mod.subprocess, "run", side_effect=run):
+                with self.assertRaises(mod.Invalid) as cm:
+                    mod.root_test_inventory(REPO, COMMIT)
+            return str(cm.exception)
+
+        def failed(program, code):
+            return subprocess.CalledProcessError(code, [program, "/secret/argv"], stderr=b"/secret/output")
+
+        for program, what in (("git", "cannot read commit"), ("cargo", "cargo metadata failed")):
+            for failure, want in (
+                (failed(program, 101), "exit status 101"),
+                (failed(program, -9), "ended by signal 9"),
+                (FileNotFoundError(2, "No such file", "/secret/program"), "not started, errno 2"),
+            ):
+                msg = refusal(program, failure)
+                self.assertIn(what, msg)
+                self.assertIn(want, msg)
+                self.assertNotIn("/secret", msg)
+        msg = refusal("cargo", subprocess.CompletedProcess(["cargo"], 0, stdout=b"not json"))
+        self.assertIn("exit status 0, output not understood", msg)
+
 
 class Integrity(Base):
     def test_modified_log(self):

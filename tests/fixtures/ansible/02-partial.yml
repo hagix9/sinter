@@ -62,6 +62,10 @@
         option: port
         value: "5432"
         backup: true
+    - name: Remove telnet (yum)
+      yum:
+        pkg: telnet
+        state: removed
   handlers:
     - name: run migration
       ansible.builtin.command: /usr/local/bin/migrate

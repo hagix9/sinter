@@ -1,0 +1,79 @@
+# Candidate Sinter recipe converted from an Ansible playbook by `sinter convert ansible`.
+# NOT APPLIED and nothing was contacted. Review it, run `sinter validate`, then
+# `sinter plan` against a test host, before any apply.
+# Source: 15-users.yml (sha256 261779ccd6d2fc2be51d2f7611eab18f74befe425d04ec503258eaab6378735d)
+# Report: 15-users.report.json
+# Result: INCOMPLETE: 2 converted, 2 partial, 0 unconverted of 4 items. This recipe does NOT do everything the playbook does.
+# Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
+# Play 1: Play vars did not become recipe variables: a plain reference to a literal one was replaced by its value, and a task that needs any other is unconverted.
+# Play 1: The play uses become: run sinter plan, apply and audit with --sudo.
+version: 1
+resources:
+  # [1] 15-users.yml:11 task "Operators group" (ansible.builtin.group) CONVERTED
+  - id: "group-ops"
+    type: group
+    with:
+      name: "ops"
+      gid: 2000
+  # [2] 15-users.yml:15 task "Accounts" (ansible.builtin.user) PARTIAL: home_created_for_existing_user
+  - id: "user-alice"
+    type: user
+    with:
+      name: "alice"
+      uid: 2001
+      groups: ["ops"]
+      shell: "/bin/bash"
+      create_home: true
+    depends_on: ["group-ops"]
+  - id: "user-bob"
+    type: user
+    with:
+      name: "bob"
+      uid: 2002
+      groups: ["ops"]
+      shell: "/bin/bash"
+      create_home: true
+    depends_on: ["group-ops"]
+  # [3] 15-users.yml:25 task "SSH keys" (ansible.posix.authorized_key) PARTIAL: authorized_key_home_assumed (Ansible asks the host for the home directory; the recipe assumes it below /home. Check the path)
+  - id: "dir-home-alice-ssh"
+    type: directory
+    with:
+      path: "/home/alice/.ssh"
+      owner: "alice"
+      mode: "0700"
+    depends_on: ["user-alice"]
+  - id: "merge-home-alice-ssh-authorized-keys"
+    type: file_merge
+    with:
+      path: "/home/alice/.ssh/authorized_keys"
+      merge: "line"
+      line: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic02 alice@example.invalid"
+      create: true
+      owner: "alice"
+      mode: "0600"
+    depends_on: ["user-alice"]
+  - id: "dir-home-bob-ssh"
+    type: directory
+    with:
+      path: "/home/bob/.ssh"
+      owner: "bob"
+      mode: "0700"
+    depends_on: ["user-bob"]
+  - id: "merge-home-bob-ssh-authorized-keys"
+    type: file_merge
+    with:
+      path: "/home/bob/.ssh/authorized_keys"
+      merge: "line"
+      line: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic03 bob@example.invalid"
+      create: true
+      owner: "bob"
+      mode: "0600"
+    depends_on: ["user-bob"]
+  # [4] 15-users.yml:31 task "Sudo rule" (ansible.builtin.copy) CONVERTED
+  - id: "file-etc-sudoers-d-ops"
+    type: file
+    with:
+      path: "/etc/sudoers.d/ops"
+      content: "%ops ALL=(ALL) ALL\n"
+      mode: "0440"
+      validate: { program: "/usr/sbin/visudo", args: ["-cf"] }

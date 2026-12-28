@@ -189,7 +189,9 @@ shared host (even under different target names) are serialised **only if**:
   host: an ed25519 pin under one name and an ecdsa pin under another are
   two different locks.
 
-A manual `sinter apply` does not take the lock. The runners share one
+This lock is between runners only. From v1.25.0 the runner and a manual `sinter apply` also take a
+[lock on the host itself](/en/reference/cli/#the-host-lock-of-apply), which does not depend on
+names or pinned keys, but is not complete mutual exclusion either. The runners share one
 account, so that account can read every store's write key.
 
 **An approval is bound to its store.** It names the store's runner and the

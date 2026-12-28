@@ -403,6 +403,19 @@ fn old_head(line: &str) -> &str {
         .unwrap_or(line)
 }
 
+/// What v1.23.0 said of a handler that did not run is not true any more: since
+/// v1.25.0 the host has a record of it, and the next apply makes up for it.
+fn now_said(line: &str) -> String {
+    line.replace(
+        "(not run, and the next apply does not run them unless the resource changes again: do what they do by hand)",
+        "(not run; the next apply makes up for them)",
+    )
+    .replace(
+        "HANDLERS NOT RUN (the next apply does not repeat them by itself)",
+        "HANDLERS NOT RUN (the next apply makes up for them)",
+    )
+}
+
 #[test]
 fn a_level_changes_no_document_no_exit_code_and_no_operation() {
     std::thread::scope(|s| {
@@ -458,6 +471,7 @@ fn all_of_the_old_normal_output_is_in_full_detail_and_audit_is_unchanged() {
             if w.starts_with("defaults: verbose=true") {
                 continue;
             }
+            let w = now_said(w);
             assert!(
                 lines.any(|l| l == w || old_head(l) == w),
                 "{name}: not in -dd: {w:?}\n{full}"
@@ -576,10 +590,10 @@ fn each_level_shows_what_it_should() {
     );
     hasnt(&ran("apply-partial", "-d").out, &["[absent]"]);
     has(&ran("apply-partial", "-dd").out, &["[absent]"]);
-    // A handler the stopped run left out needs work by hand.
+    // A handler the stopped run left out, and what becomes of it.
     has(
         &ran("apply-mixed", "").out,
-        &["do what they do by hand): reload"],
+        &["pending handlers (not run; the next apply makes up for them): reload"],
     );
     // A resource behind the failure does not repeat its reason.
     let t = ran("apply-fails", "").out;

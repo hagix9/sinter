@@ -1,0 +1,88 @@
+# Synthetic playbook written for the Sinter converter tests: forms that look
+# like those of 17-task-forms and are not read.
+- name: Refused forms
+  hosts: all
+  become: true
+  tasks:
+    # key=value arguments that cannot be split with certainty
+    - name: Free text
+      yum: httpd
+    - name: Free text after a value
+      yum: name=httpd now
+    - name: A key twice
+      yum: name=httpd name=nginx
+    - name: Escapes
+      copy: content="a\nb" dest=/etc/a mode=0644
+    - name: Quotes inside a word
+      copy: content=it's dest=/etc/it's mode=0644
+
+    # Modes that depend on the file
+    - name: Relative mode
+      file: { path: /srv/a, state: directory, mode: "u+rwx,g-w" }
+    - name: A class left out
+      file: { path: /srv/b, state: directory, mode: "u=rwx,g=rx" }
+    - name: X
+      file: { path: /srv/c, state: directory, mode: "u=rwX,g=rX,o=rX" }
+
+    # A directory as destination of inline content
+    - name: Content into a directory
+      copy: { content: x, dest: /etc/dir/, mode: "0644" }
+
+    # Conditions
+    - name: A text is not a number
+      dnf: { name: p1 }
+      when: ansible_distribution_major_version == 9
+    - name: Unknown distribution
+      dnf: { name: p2 }
+      when: ansible_distribution == 'Amazon'
+    - name: A registered value
+      dnf: { name: p3 }
+      when: ansible_os_family == 'RedHat' or probe.rc == 0
+
+    # Blocks
+    - name: Error handling
+      block:
+        - name: Inside
+          dnf: { name: p4 }
+      rescue:
+        - name: Repair
+          dnf: { name: p5 }
+    - name: Another user
+      become_user: app
+      block:
+        - name: As app
+          file: { path: /srv/d, state: directory, mode: "0755" }
+    - name: Environment
+      environment: { http_proxy: "http://proxy.example.com:3128" }
+      block:
+        - name: Behind a proxy
+          dnf: { name: p6 }
+    - name: Unknown condition
+      when: use_tls
+      block:
+        - name: TLS
+          dnf: { name: p7 }
+    - name: Not by default
+      tags: never
+      block:
+        - name: Never
+          dnf: { name: p8 }
+          tags: [x]
+
+    # sudo rules
+    - name: Two owners
+      community.general.sudoers: { name: r1, user: a, group: b, commands: ALL }
+    - name: A list in a text
+      community.general.sudoers: { name: r2, user: a, commands: "/bin/a,/bin/b" }
+    - name: A file sudo ignores
+      community.general.sudoers: { name: r3.conf, user: a, commands: ALL }
+    - name: A second line
+      community.general.sudoers: { name: r4, user: a, commands: ["ALL\nb ALL=ALL"] }
+    - name: Outside the directory
+      community.general.sudoers: { name: ../r5, user: a, commands: ALL }
+
+    # Regular expressions
+    - name: Remove a key
+      lineinfile: { path: /etc/b.conf, regexp: '^mode=', state: absent }
+    - name: Comments too
+      lineinfile: { path: /etc/c.conf, regexp: '^#?mode=', line: mode=1 }

@@ -149,7 +149,8 @@ impl Stage {
             .map_err(|e| ToolError {
                 category: "internal_error",
                 kind: None,
-                message: format!("cannot create staging directory: {e}"),
+                // The full error names the directory on this controller.
+                message: format!("cannot create staging directory: {}", e.kind()),
             })?;
         #[cfg(unix)]
         {
@@ -197,6 +198,16 @@ impl Stage {
             message: format!("cannot stage manifest: {e}"),
         })?;
         Ok(p)
+    }
+}
+
+impl Stage {
+    /// Delete the staged manifest and keep its path for redacting later
+    /// diagnostics. A host tool does this before it contacts the target: the
+    /// loaded model needs no file any more, and a server that is killed while
+    /// a target answers slowly then leaves no manifest behind.
+    fn finish(self) -> PathBuf {
+        self.canonical.clone()
     }
 }
 
@@ -396,6 +407,15 @@ const MCP_REFUSED_TYPES: &[(&str, &str)] = &[
         "selinux_boolean",
         "it is not reviewed for MCP yet: its observation reads the SELinux policy store and is not measured on every supported target",
     ),
+    // v1.25.0: as `selinux_boolean`.
+    (
+        "selinux_fcontext",
+        "it is not reviewed for MCP yet: its observation reads the SELinux policy store and walks a file tree",
+    ),
+    (
+        "selinux_port",
+        "it is not reviewed for MCP yet: its observation reads the SELinux policy store and runs semanage",
+    ),
 ];
 
 /// The reason a built-in resource type is not offered over MCP, if it is not.
@@ -495,6 +515,38 @@ fn check_mcp_manifest_authority(doc: &Document) -> Result<(), ToolError> {
                           file reads are not permitted over MCP"
                     .to_string(),
             });
+        }
+        if r.type_ == "file" && crate::fetch::declares(&r.with) {
+            return Err(ToolError {
+                category: "invalid_manifest",
+                kind: Some("schema"),
+                message: "MCP manifests may not use \"url:\" of a file — a caller may not choose \
+                          which server the managed host contacts"
+                    .to_string(),
+            });
+        }
+        if r.type_ == "directory" && crate::unpack::declares(&r.with) {
+            return Err(ToolError {
+                category: "invalid_manifest",
+                kind: Some("schema"),
+                message: "MCP manifests may not use \"archive:\" of a directory".to_string(),
+            });
+        }
+        // These read the shadow record, which no MCP tool does.
+        if r.type_ == "user" {
+            if let Some(k) = ["password_locked", "password_aging", "expires"]
+                .iter()
+                .find(|k| r.with.contains_key(**k))
+            {
+                return Err(ToolError {
+                    category: "invalid_manifest",
+                    kind: Some("schema"),
+                    message: format!(
+                        "MCP manifests may not use {k} of a user — the password database \
+                         (shadow) is not read over MCP; use sinter plan, apply and audit"
+                    ),
+                });
+            }
         }
         // Any map-valued `content`, `password_hash` or `password_verifier` is a
         // secret reference (or malformed); all are refused. The reference text
@@ -879,6 +931,27 @@ pub(crate) fn plan_report_json(report: &RunReport, redact_content: bool) -> Valu
         "handlers_pending": report.handlers_pending,
         "manager_reloads": crate::output::manager_reloads_json(report),
     });
+    // v1.25.0: only an apply has them (the runner's report; a plan here takes
+    // no lock and reads no record). What a client gets has no free text.
+    if let Some(l) = report.host_lock.as_ref().filter(|l| l.notable()) {
+        out["host_lock"] = l.to_json();
+        if redact_content {
+            out["host_lock"]["reason"] = Value::Null;
+        }
+    }
+    if let Some(o) = report.handlers_owed.as_ref().filter(|o| o.notable()) {
+        out["handlers_owed"] = o.to_json();
+        if redact_content {
+            out["handlers_owed"]["reason"] = Value::Null;
+            for e in out["handlers_owed"]["entries"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+            {
+                e["reason"] = Value::Null;
+            }
+        }
+    }
     // v1.22.0 P2C-F01: only when a program some resources need is missing,
     // so other documents are unchanged; never the SSH address.
     if !report.target_notices.is_empty() {
@@ -951,6 +1024,7 @@ fn tool_plan_host(args: &Value, reg: &TargetRegistry) -> Result<Value, ToolError
     let model = load_model(&path).map_err(|e| staged_error(e, &stage.canonical))?;
     check_mcp_model_authority(&model)?;
     check_mcp_probe_scope(&model, Some(&profile.probe_paths))?;
+    let staged_at = stage.finish();
     let opts = RunOptions {
         mode: Mode::Plan,
         sudo: profile.sudo,
@@ -961,11 +1035,11 @@ fn tool_plan_host(args: &Value, reg: &TargetRegistry) -> Result<Value, ToolError
         fault: None,
         fake_target: host_fake_target(),
     };
-    let engine = Engine::new(model, opts).map_err(|e| host_error(e, &stage.canonical, profile))?;
-    observe_host_engine(&engine);
+    let mut engine = Engine::new(model, opts).map_err(|e| host_error(e, &staged_at, profile))?;
+    observe_host_engine(&mut engine);
     let report = engine
         .run()
-        .map_err(|e| host_error(e, &stage.canonical, profile))?;
+        .map_err(|e| host_error(e, &staged_at, profile))?;
     observe_host_commands(&report.commands);
     // F-02: host boundary — file/template content never crosses to the
     // caller, regardless of the manifest's own sensitivity flags.
@@ -987,6 +1061,7 @@ fn tool_audit_host(args: &Value, reg: &TargetRegistry) -> Result<Value, ToolErro
     let model = load_model(&path).map_err(|e| staged_error(e, &stage.canonical))?;
     check_mcp_model_authority(&model)?;
     check_mcp_probe_scope(&model, Some(&profile.probe_paths))?;
+    let staged_at = stage.finish();
     let opts = RunOptions {
         mode: Mode::Plan,
         sudo: profile.sudo,
@@ -999,10 +1074,10 @@ fn tool_audit_host(args: &Value, reg: &TargetRegistry) -> Result<Value, ToolErro
     };
     // Re-audit N-01: an audit takes no backup and is not refused by the
     // backup secret boundary.
-    let engine = Engine::new(model.for_audit(), opts)
-        .map_err(|e| host_error(e, &stage.canonical, profile))?;
-    observe_host_engine(&engine);
-    let report = run_audit(engine).map_err(|e| host_error(e, &stage.canonical, profile))?;
+    let mut engine =
+        Engine::new(model.for_audit(), opts).map_err(|e| host_error(e, &staged_at, profile))?;
+    observe_host_engine(&mut engine);
+    let report = run_audit(engine).map_err(|e| host_error(e, &staged_at, profile))?;
     observe_host_commands(&report.commands);
     let resources: Vec<Value> = report
         .resources
@@ -1065,7 +1140,7 @@ fn host_fake_target() -> Option<FakeTarget> {
 }
 
 #[cfg(not(test))]
-fn observe_host_engine(_engine: &Engine) {}
+fn observe_host_engine(_engine: &mut Engine) {}
 
 #[cfg(not(test))]
 fn observe_host_commands(_commands: &[crate::executor::CommandRecord]) {}
@@ -1076,7 +1151,7 @@ fn host_fake_target() -> Option<FakeTarget> {
 }
 
 #[cfg(test)]
-fn observe_host_engine(engine: &Engine) {
+fn observe_host_engine(engine: &mut Engine) {
     boundary_tests::record_engine(engine);
 }
 
@@ -1360,6 +1435,9 @@ fn handle_with(
         })),
         "ping" => response(json!({})),
         "tools/list" => response(json!({ "tools": tools_for(operate, allow) })),
+        // Without an id nobody gets the answer: such a message calls nothing,
+        // as on the modern path.
+        "tools/call" if !is_request => None,
         "tools/call" => {
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -2108,6 +2186,25 @@ mod tests {
         assert!(e.message.contains("source:"), "{}", e.message);
     }
 
+    /// v1.25.0: a caller must not choose which server a host contacts.
+    #[test]
+    fn a_download_is_refused() {
+        let sha = "ab".repeat(32);
+        for with in [
+            format!("{{ path: /t, url: 'https://dl.example.com/x', sha256: '{sha}' }}"),
+            "{ path: /t, 'url': 'https://dl.example.com/x' }".to_string(),
+            format!("{{ path: /t, content: x, sha256: '{sha}' }}"),
+        ] {
+            let m =
+                format!("version: 1\nresources:\n  - id: f\n    type: file\n    with: {with}\n");
+            let e = check_mcp_manifest_authority(&host_doc(&m)).unwrap_err();
+            assert!(e.message.contains("url:"), "{}", e.message);
+        }
+        let m = format!("version: 1\nresources:\n  - id: d\n    type: directory\n    with: {{ path: /opt/a, archive: /a.tar, sha256: '{sha}' }}\n");
+        let e = check_mcp_manifest_authority(&host_doc(&m)).unwrap_err();
+        assert!(e.message.contains("archive:"), "{}", e.message);
+    }
+
     #[test]
     fn r2_include_rejected_in_all_forms() {
         for inc in [
@@ -2198,6 +2295,7 @@ mod tests {
             loop_index: None,
         };
         let report = RunReport {
+            host_lock: None,
             install_options: Default::default(),
             package_effects: Default::default(),
             install_weak_deps_cli: None,
@@ -2211,6 +2309,7 @@ mod tests {
             ],
             handlers_run: vec![],
             handlers_pending: vec![],
+            handlers_owed: None,
             facts: crate::facts::Facts {
                 hostname: "h".to_string(),
                 os_name: "ubuntu".to_string(),
@@ -2270,6 +2369,7 @@ mod tests {
             sensitive,
         };
         let report = RunReport {
+            host_lock: None,
             install_options: Default::default(),
             package_effects: Default::default(),
             install_weak_deps_cli: None,
@@ -2279,6 +2379,7 @@ mod tests {
             resources: vec![],
             handlers_run: vec![],
             handlers_pending: vec![],
+            handlers_owed: None,
             facts: crate::facts::Facts {
                 hostname: "h".to_string(),
                 os_name: "ubuntu".to_string(),

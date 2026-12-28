@@ -58,6 +58,7 @@ never changed and never audited.
 | `password_hash` | no | `{ secret: <path> }` | unmanaged | The password **hash** (not the password), kept as an encrypted secret. See [Password hash](#password-hash). |
 | `password_locked` | no | boolean (literal) | unmanaged | *v1.18.0+.* `true`: the account ends locked; Sinter never unlocks an account. With `password_hash` see [Restore fields](/en/reference/recipe-format/#restore-fields-v1180); from v1.22.0 also without it, see [Lock and aging without `password_hash`](#lock-and-aging-without-password_hash). |
 | `password_aging` | no | map | unmanaged | *v1.18.0+.* With `password_hash`: shadow fields 3–8 (`last_change`, `min_days`, `max_days`, `warn_days`, `inactive_days`, `expire_date`), applied under an expiry fence; only on Rocky Linux 10 on aarch64 and, from v1.20.0, Rocky Linux 9 / 10, AlmaLinux 9 / 10 and Ubuntu 24.04 / 26.04 on x86_64 and, from v1.21.1, Rocky Linux 8 and AlmaLinux 8 on x86_64 as SSH targets (8.10 measured; not RHEL 8) and, from v1.22.0, RHEL 9 / 10 on x86_64 (9.9 and 10.3 measured). See [Restore fields](/en/reference/recipe-format/#restore-fields-v1180). From v1.22.0 also without `password_hash`: one or more of fields 4–8, no fence; see [Lock and aging without `password_hash`](#lock-and-aging-without-password_hash). |
+| `expires` | no | string | unmanaged | *v1.25.0+.* The day from which the **account** cannot be used: `YYYY-MM-DD`, `never`, or `expired` (unusable now). Not the expiry of the password. See [Account expiry](#account-expiry). |
 
 Unknown fields are schema errors. There are no plaintext password, SSH key, `move_home`, `remove_home`, `force` or `non_unique` fields:
 those are not part of this resource.
@@ -268,7 +269,7 @@ unmanaged:
   with:
     name: legacy
     password_locked: true
-    password_aging: { max_days: 90, warn_days: 14, expire_date: 20800 }
+    password_aging: { max_days: 90, warn_days: 14 }
 ```
 
 - `password_locked: true` runs `usermod -L -- <name>` when the stored field
@@ -284,6 +285,9 @@ unmanaged:
   `chage [-m N] [-M N] [-W N] [-I N] -- <name>` for the named fields, then
   `chage -E N -- <name>` when `expire_date` is named; only when a named field
   differs (or the account was just created).
+- `expire_date` ends the **account**, like `expires`, and has the same
+  protections (see [Account expiry](#account-expiry)). Prefer `expires`, which
+  takes a date instead of a number of days.
 - Order: `useradd`/`usermod` (the other dimensions), then `usermod -L`, then
   `chage`. No expiry fence is used: Sinter sets no password, so no step can
   make the account password-loginable.
@@ -296,9 +300,75 @@ unmanaged:
   schema error.
 - A failure after an earlier step changed the account is reported as a change
   and a failure ("run apply again to finish"); nothing is rolled back.
-- With `password_hash` nothing changed: `password_aging` names exactly the
-  six fields and the expiry fence runs as described in
+- With `password_hash`, `password_aging` names exactly the six fields (or, from
+  v1.25.0, the five without `expire_date` when `expires` is declared), and the expiry fence runs as described in
   [Restore fields](/en/reference/recipe-format/#restore-fields-v1180).
+
+## Account expiry
+
+There are two ways to declare it: `expires` (a date), and `expire_date` in
+`password_aging` (days since 1970-01-01, as in the shadow file). They set the same
+field and, from v1.25.0, the same rules hold for both.
+
+*v1.25.0+.* `expires` ends an account on a day, whatever its password does:
+
+```yaml
+- id: contractor
+  type: user
+  with:
+    name: contractor
+    expires: 2027-04-01
+```
+
+| Value | Meaning |
+|---|---|
+| `YYYY-MM-DD` | From this day, 00:00 **UTC**, the account cannot be used. The last usable day is the one before. In Japan, for example, the account ends at 09:00 on that day. |
+| `never` | The account has no expiry date. An existing one is removed. |
+| `expired` | The account cannot be used now. Any date that is not in the future satisfies it; otherwise day 1 (1970-01-02) is set. |
+
+- **Not the password's expiry.** Someone whose *password* has expired can choose a
+  new one at login, and an SSH key may go on working. An expired *account* is
+  refused for every login that asks PAM (password, SSH key, `su`, `sudo`, cron)
+  until the date is moved. One exception: `su` started **by root** still works on
+  Rocky Linux, RHEL and AlmaLinux, whose PAM rules let root through. For the age of the password use `password_aging`.
+- Sessions and processes that are already running are not ended, and services that
+  systemd starts with `User=` do not ask PAM and go on starting.
+- The present date is read as root (`getent -s files shadow`; the password hash is
+  never shown) and changed with `chage -E`, after every other change to the
+  account. `plan` and `audit` show it as `expires`. A record that cannot be read is
+  an error, never "no change".
+- **A date that is not in the future is refused**, so that a typing error does not
+  close an account. Write `expires: expired` if you mean it, and leave `expire_date`
+  out of `password_aging`. An `expire_date` of 0 or after the year 9999 (seconds
+  instead of days, for example) is refused when the recipe is read. A recipe stays valid
+  when its day has come: a host that already has the declared date is not changed.
+- **Who is never given an end:** root, any uid 0 account, the account Sinter
+  connects as, and the account that called `sudo`. Sinter also refuses when it runs
+  as root on the host itself without `sudo` (console, timer) and the account is a
+  member of `sudo`, `wheel` or `admin` while no other administrator would certainly
+  stay usable: root with a password, or another member with a login shell, an
+  unlocked password and a later or no expiry. A member whom the same recipe locks, ends, removes or gives a
+  `password_hash`, `group`, `groups_absent` or a shell without login does not count, nor
+  does one whose administrator group the recipe removes. The account Sinter runs as counts
+  only while it stays usable itself, and, over SSH or with `sudo` as well, not when the
+  recipe removes the only administrator group it is a member of. Rights that a sudoers file gives to a
+  single account are not looked at. These refusals have no override; use another
+  administrative account, or `chage` at the console. `expires: never` is always
+  possible.
+- A user with `password_hash` is sensitive, so `apply` shows `<redacted>` in the place of the
+  reason; `sinter plan` shows it.
+- `max_days` with `inactive_days` ends the logins of an account too, once the password is older than
+  both together. For the last administrator, values that would do so at once are refused.
+- **Limits.** Only the end of an account is guarded like this. Sinter does not stop you
+  from locking the last administrator (`password_locked`), or from taking away its shell,
+  its groups or the account itself, and it does not check what a `file`, `ini_file` or
+  `command` does to `/etc/shadow`, PAM or sudoers. Accounts of LDAP or SSSD are not
+  counted as remaining administrators; only the account of the run itself is, and it is
+  taken to stay usable, unless the recipe removes an administrator group.
+- Local accounts only: an account that only a directory service provides is refused.
+- Needs root (a root login or `--sudo`), `/usr/bin/chage`, and one of the measured
+  platforms of `password_aging`. Refused with `state: absent`, together with
+  `password_aging.expire_date` (the same field), and through the operate tunnel / MCP.
 
 ## Dependencies
 
@@ -328,7 +398,7 @@ second `apply` runs no `useradd`/`usermod`/`userdel`.
 ## Audit
 
 `audit` reports each declared dimension independently — `state`, `uid`,
-`group`, `groups`, `groups_absent`, `shell`, `home`, `comment`, `password_hash`, `password_locked` and the declared `password_aging.<field>`s — as drift. Values are
+`group`, `groups`, `groups_absent`, `shell`, `home`, `comment`, `password_hash`, `password_locked`, the declared `password_aging.<field>`s and `expires` — as drift. Values are
 shown for an ordinary user; for a user with `password_hash` (always sensitive)
 both sides of every dimension are `[redacted]`, and `password_hash` never has a
 value. An account provided only by

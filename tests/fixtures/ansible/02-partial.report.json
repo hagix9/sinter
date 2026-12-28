@@ -83,12 +83,7 @@
       "line": 22,
       "module": "copy",
       "name": "Configuration with a backup copy",
-      "notes": [
-        {
-          "code": "parents_not_created",
-          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
-        }
-      ],
+      "notes": [],
       "play": 1,
       "reasons": [
         {
@@ -177,7 +172,7 @@
       "reasons": [
         {
           "code": "home_not_removed",
-          "detail": null,
+          "detail": "the account is removed, its home directory and its files stay",
           "effect": "partial"
         }
       ],
@@ -219,12 +214,7 @@
       "line": 52,
       "module": "copy",
       "name": "Notify a handler that is not converted",
-      "notes": [
-        {
-          "code": "parents_not_created",
-          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
-        }
-      ],
+      "notes": [],
       "play": 1,
       "reasons": [
         {
@@ -263,10 +253,36 @@
       "status": "partial"
     },
     {
-      "ids": [],
+      "ids": [
+        "pkg-telnet"
+      ],
       "index": 12,
+      "kind": "task",
+      "line": 65,
+      "module": "yum",
+      "name": "Remove telnet (yum)",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "package_dependents_not_removed",
+          "detail": "Ansible's package manager also removes what depends on the package; Sinter removes exactly this package and stops with an error when an installed package depends on it. Add those packages, each with state: absent, before it",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [],
+      "index": 13,
       "kind": "handler",
-      "line": 66,
+      "line": 70,
       "module": "ansible.builtin.command",
       "name": "run migration",
       "notes": [],
@@ -301,7 +317,7 @@
     }
   ],
   "recipe": "02-partial.recipe.yaml",
-  "recipe_sha256": "0348734e3b5d701268cf5cbf72516dac8b10442d449b03df98c02ec5a05797d1",
+  "recipe_sha256": "084bc84f821f21bbf658375e48dfe46eedea6474c5725413984b8f0d6eeb535b",
   "schema": "sinter-ansible-convert-report/1",
   "semantic_notes": [
     {
@@ -310,7 +326,7 @@
     },
     {
       "code": "no_jinja2",
-      "text": "Jinja2 was never evaluated and no variable was resolved; any task that uses them is unconverted."
+      "text": "Jinja2 was never evaluated. Only a plain reference to a literal play variable or to the item of a literal loop was looked up in the playbook; a task with any other Jinja2 is unconverted."
     },
     {
       "code": "fail_fast",
@@ -318,29 +334,35 @@
     },
     {
       "code": "no_variable_precedence",
-      "text": "Ansible's variable precedence, inventories, group_vars and host_vars were not read."
+      "text": "Inventories, group_vars, host_vars, variable files and --extra-vars were not read. A play variable is used only when nothing in the playbook can override it."
     },
     {
       "code": "module_resolution",
-      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe and kernel_blacklist); a local library/ or collection override was not detected."
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe, kernel_blacklist, sefcontext and seport); a local library/ or collection override was not detected."
     }
   ],
   "source": {
     "file": "02-partial.yml",
-    "sha256": "2a16ec883bbd4dc7c0a7985e4a0f9751f5315923f50761ed4b7fb6c4b2af8255"
+    "sha256": "eb8046b803dc16c1bea03d5b06166f9ccfc5bf96d8384982413c8a900af39916"
   },
   "summary": {
     "converted": 0,
-    "items": 12,
+    "items": 13,
     "kinds": {
       "block": 0,
       "handler": 1,
       "import_playbook": 0,
       "include": 0,
       "role": 0,
-      "task": 11
+      "task": 12
     },
-    "partial": 11,
+    "levels": {
+      "confirmed_on_host": "not_checked",
+      "purpose_reached": "not_checked",
+      "same_meaning": 0,
+      "written": 12
+    },
+    "partial": 12,
     "unconverted": 1
   },
   "validation": "passed"

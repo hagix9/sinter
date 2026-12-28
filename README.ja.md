@@ -115,10 +115,12 @@ sudoを使わず `$HOME/.local/bin` に配置します。必要なら自分でPA
 1 つのリリースに固有の制限と、そのリリースで実施しなかった試験は、
 [リリースノート](https://github.com/hagix9/sinter/releases)にあります。
 
-- **1 台のホストへの apply は 1 つずつ:** `sinter apply` は対象ホストをロックしません。管理端末、
-  CI のジョブ、オーケストレーター、`sinter runner` のどこから始める場合も、1 台のホストへの
-  apply は順番に実行してください。接続が切れたときや終了コード 6 のときは、自動で再実行しないで
-  ください。[1 台のホストへの apply は 1 つずつ](https://sinter.fulltrust.co.jp/ja/reference/cli/#1-台のホストへの-apply-は-1-つずつ)を
+- **対象ホストのロック:** v1.25.0 から、`sinter apply`、`sinter backup restore`、
+  `sinter runner` は対象ホストのロックを取り、root どうし、または同じアカウントの 2 つ目の実行を
+  拒否します（終了コード 3、`host_lock_busy`）。完全な排他ではありません。一般アカウントの実行中に
+  始まる root の実行、異なる一般アカウントの実行どうし、それより前のバージョン、ほかのツール、
+  手作業は防げないので、順番に実行してください。接続が切れたときや終了コード 6 のときは、自動で
+  再実行しないでください。[apply のホストロック](https://sinter.fulltrust.co.jp/ja/reference/cli/#apply-のホストロック)を
   参照してください。
 - **プラットフォーム:** リリース成果物は Linux x86_64 だけです。aarch64 のバイナリはリリースして
   いません。

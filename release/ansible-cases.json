@@ -1,0 +1,7149 @@
+{
+ "schema": "sinter-ansible-cases/2",
+ "note": "Sources read on 2026-12-26. ansible, ansible-examples and ansible-documentation belong to the ansible organisation; ansible.posix and community.general to ansible-collections, where community.general is maintained by the community. No text of the sources is stored here.",
+ "before": "work/v1.25.0-c-ansible at 88ca8c7d (before the improvements of this ledger)",
+ "sources": {
+  "ansible": {
+   "url": "https://github.com/ansible/ansible",
+   "commit": "c27ae0968dfa143a908519e396b89db35d1a12bd",
+   "licence": "GPL-3.0-or-later (COPYING and file headers)"
+  },
+  "ansible-examples": {
+   "url": "https://github.com/ansible/ansible-examples",
+   "commit": "b50586543c6c4be907fdc88f9f78a2b35d2a895f",
+   "licence": "CC BY 3.0 per example directory (LICENSE.md); exceptions are named at the case"
+  },
+  "ansible.posix": {
+   "url": "https://github.com/ansible-collections/ansible.posix",
+   "commit": "ad55deb8286d70c820baabb7834d4dbe70cb5477",
+   "licence": "GPL-3.0-or-later (COPYING and file headers)"
+  },
+  "community.general": {
+   "url": "https://github.com/ansible-collections/community.general",
+   "commit": "2c956d21f7306c0f5c51c0c51b7978827d2e023a",
+   "licence": "GPL-3.0-or-later (COPYING and file headers)"
+  },
+  "ansible-documentation": {
+   "url": "https://github.com/ansible/ansible-documentation",
+   "commit": "afba30b48ee611aa9cfe2709ff173490c246b92d",
+   "licence": "GPL-3.0-or-later (COPYING)"
+  }
+ },
+ "causes": {
+  "key-value-arguments": {
+   "title": "Arguments written as key=value",
+   "class": "B",
+   "missing": "Converter: read them as Ansible does, refuse what cannot be split with certainty (done in v1.25.0)",
+   "alternative": "The same resources",
+   "value": "high",
+   "frequency": "high",
+   "safety": "high",
+   "priority": 1,
+   "status": "done"
+  },
+  "plain-block": {
+   "title": "A block that only groups tasks",
+   "class": "B",
+   "missing": "Converter: give the block's when, become and tags to its tasks (done in v1.25.0)",
+   "alternative": "when: on each resource",
+   "value": "medium",
+   "frequency": "high",
+   "safety": "high",
+   "priority": 1,
+   "status": "done"
+  },
+  "symbolic-mode": {
+   "title": "A symbolic mode that names all three classes",
+   "class": "B",
+   "missing": "Converter: write it as an octal mode (done in v1.25.0)",
+   "alternative": "mode as four octal digits",
+   "value": "medium",
+   "frequency": "medium",
+   "safety": "high",
+   "priority": 1,
+   "status": "done"
+  },
+  "os-condition": {
+   "title": "A condition on the distribution or its major version",
+   "class": "B",
+   "missing": "Converter: write it as when: with facts.os.id and facts.os.version_major (done in v1.25.0)",
+   "alternative": "when: with facts",
+   "value": "high",
+   "frequency": "high",
+   "safety": "high",
+   "priority": 1,
+   "status": "done"
+  },
+  "address-literal": {
+   "title": "A variable that holds an unquoted address",
+   "class": "B",
+   "missing": "Converter: an IPv4 address or a version with two dots is a text (done in v1.25.0)",
+   "alternative": "The value itself",
+   "value": "high",
+   "frequency": "medium",
+   "safety": "high",
+   "priority": 1,
+   "status": "done"
+  },
+  "sudoers-module": {
+   "title": "The sudoers module",
+   "class": "B",
+   "missing": "Converter: the file it writes, checked with visudo (done in v1.25.0)",
+   "alternative": "file with validate",
+   "value": "high",
+   "frequency": "medium",
+   "safety": "high",
+   "priority": 1,
+   "status": "done"
+  },
+  "regexp-one-key": {
+   "title": "lineinfile with ^KEY= or ^KEY and a blank",
+   "class": "B",
+   "missing": "Converter: file_merge key_value, partial because Sinter also finds the key with other blanks (done in v1.25.0)",
+   "alternative": "file_merge key_value",
+   "value": "high",
+   "frequency": "high",
+   "safety": "high",
+   "priority": 1,
+   "status": "done"
+  },
+  "directory-destination": {
+   "title": "A copy or template into a directory",
+   "class": "B",
+   "missing": "Converter: add the name of the source file (done in v1.25.0)",
+   "alternative": "file with the full path",
+   "value": "medium",
+   "frequency": "high",
+   "safety": "high",
+   "priority": 1,
+   "status": "done"
+  },
+  "firewalld-plugin": {
+   "title": "firewalld services, ports, ranges, protocols, sources, interfaces and zones",
+   "class": "B",
+   "missing": "Converter: with --firewalld-plugin it writes the resources of the installed first-party plugin (done in v1.25.0)",
+   "alternative": "The plugin firewalld 0.3.0",
+   "value": "high",
+   "frequency": "high",
+   "safety": "high",
+   "priority": 1,
+   "status": "done"
+  },
+  "roles-and-imports": {
+   "title": "Roles, static imports and more than one play",
+   "class": "B",
+   "missing": "Converter: follow static roles and imports below the playbook, one play at a time. It reads more files, so it needs its own limits and a design",
+   "alternative": "Convert the task files one by one after putting them into a play; one recipe per play, joined in a bundle",
+   "value": "high",
+   "frequency": "high",
+   "safety": "medium",
+   "priority": 1,
+   "status": "proposed"
+  },
+  "nmcli-mapping": {
+   "title": "Ethernet profiles with nmcli",
+   "class": "B",
+   "missing": "Converter: map the plain ethernet case to nm_connection. A wrong value can cut the connection, so only fields with the same meaning",
+   "alternative": "nm_connection, written by hand",
+   "value": "medium",
+   "frequency": "medium",
+   "safety": "medium",
+   "priority": 2,
+   "status": "open"
+  },
+  "key-lookup": {
+   "title": "A public key read with a lookup of a file",
+   "class": "B",
+   "missing": "Converter: read a .pub file beside the playbook. It would read one more kind of controller file",
+   "alternative": "Write the key into the playbook, then it converts; or file_merge by hand",
+   "value": "high",
+   "frequency": "high",
+   "safety": "medium",
+   "priority": 2,
+   "status": "proposed"
+  },
+  "existing-metadata": {
+   "title": "Owner and mode of an existing file (file without state)",
+   "class": "B",
+   "missing": "Converter: file or directory with metadata only; the task does not say which of the two it is, and Sinter would create a missing one",
+   "alternative": "file or directory without content",
+   "value": "medium",
+   "frequency": "medium",
+   "safety": "high",
+   "priority": 2,
+   "status": "open"
+  },
+  "handler-forms": {
+   "title": "Handlers with listen, templated notify, or enabled beside the restart",
+   "class": "B",
+   "missing": "Converter: listen names and a notify per loop item are done in v1.25.0; open: a handler that also enables its service",
+   "alternative": "notify with the handler's id",
+   "value": "low",
+   "frequency": "low",
+   "safety": "high",
+   "priority": 3,
+   "status": "open"
+  },
+  "package-aliases": {
+   "title": "Old argument values: state=running, a cache refresh without a package",
+   "class": "B",
+   "missing": "Converter: map them; Ansible itself has dropped some of them",
+   "alternative": "service state running",
+   "value": "low",
+   "frequency": "low",
+   "safety": "high",
+   "priority": 3,
+   "status": "open"
+  },
+  "mounts": {
+   "title": "Mounts: devices by UUID, NFS, bind, and removing them",
+   "class": "C",
+   "missing": "A mount resource with its own design (fstab entry identity, never unmounting what is in use); DESIGN 56.2",
+   "alternative": "A systemd .mount unit with file and service (seen on real hosts, also after a restart); checks: mount for the audit",
+   "value": "high",
+   "frequency": "high",
+   "safety": "medium",
+   "priority": 1,
+   "status": "proposed"
+  },
+  "packet-filter": {
+   "title": "iptables and ufw rules without firewalld",
+   "class": "C",
+   "missing": "Nothing in the converter: single rules depend on the order of the chain",
+   "alternative": "The whole rule set as /etc/nftables.conf with file, validate nft -c and a reload handler; or the firewalld plugin",
+   "value": "high",
+   "frequency": "high",
+   "safety": "medium",
+   "priority": 2,
+   "status": "open"
+  },
+  "template-expressions": {
+   "title": "Templates with facts, statements, filters or secrets",
+   "class": "C",
+   "missing": "Converter: hints for the variables; no Jinja2 evaluation",
+   "alternative": "template with recipe variables and facts, and secrets for passwords",
+   "value": "high",
+   "frequency": "high",
+   "safety": "medium",
+   "priority": 2,
+   "status": "open"
+  },
+  "drop-in-file": {
+   "title": "Modules that write one entry of a known configuration file (limits, SSH client, known_hosts, git, logrotate, crypttab)",
+   "class": "C",
+   "missing": "Converter: a hint that names the file; the files Ansible writes are shared, so the result is not the same text",
+   "alternative": "file in the .d directory, file_merge or ini_file",
+   "value": "medium",
+   "frequency": "high",
+   "safety": "high",
+   "priority": 2,
+   "status": "open"
+  },
+  "apt-sources": {
+   "title": "APT sources with their key",
+   "class": "C",
+   "missing": "Converter: the .sources file, when the key is a file or a text; a key from a URL needs the download",
+   "alternative": "file for the .sources file and for the key (url and sha256, or source); a command with creates for the first refresh",
+   "value": "high",
+   "frequency": "high",
+   "safety": "medium",
+   "priority": 2,
+   "status": "open"
+  },
+  "package-hold": {
+   "title": "Keep a package at its version",
+   "class": "C",
+   "missing": "None planned",
+   "alternative": "A pin in /etc/apt/preferences.d with file; versionlock.list with file_merge",
+   "value": "medium",
+   "frequency": "medium",
+   "safety": "high",
+   "priority": 3,
+   "status": "open"
+  },
+  "module-profile": {
+   "title": "The default profile of a module stream",
+   "class": "C",
+   "missing": "A profile field of dnf_module, or nothing",
+   "alternative": "package resources for the packages of the profile",
+   "value": "low",
+   "frequency": "low",
+   "safety": "high",
+   "priority": 3,
+   "status": "open"
+  },
+  "apache-module": {
+   "title": "Enable an Apache module on Debian",
+   "class": "C",
+   "missing": "Converter: the link for modules without dependencies",
+   "alternative": "link in mods-enabled and a restart handler",
+   "value": "medium",
+   "frequency": "medium",
+   "safety": "high",
+   "priority": 3,
+   "status": "open"
+  },
+  "task-results": {
+   "title": "Conditions and loops on the result of another task or on inventory data",
+   "class": "C",
+   "missing": "None: the result is known only on the host",
+   "alternative": "when: with facts or registers, or recipe variables",
+   "value": "medium",
+   "frequency": "medium",
+   "safety": "medium",
+   "priority": 3,
+   "status": "open"
+  },
+  "version-control": {
+   "title": "A checkout of a git repository",
+   "class": "A",
+   "missing": "A git resource: exact commit, clean tree rules, trust of the host key; DESIGN 56.2",
+   "alternative": "A package of the application, or files below files/ with file",
+   "value": "high",
+   "frequency": "high",
+   "safety": "low",
+   "priority": 2,
+   "status": "proposed"
+  },
+  "download": {
+   "title": "Get a file from a URL",
+   "class": "C",
+   "missing": "Done in v1.25.0: file with url and sha256. The converter needs https and the digest in the task; a query, credentials and headers are refused",
+   "alternative": "Write the https address and the SHA-256; or file with source",
+   "value": "high",
+   "frequency": "high",
+   "safety": "medium",
+   "priority": 1,
+   "status": "done"
+  },
+  "unpack": {
+   "title": "Unpack an archive",
+   "class": "D",
+   "missing": "Done in v1.25.0: directory with archive and sha256, a new directory from a tar archive. The converter writes none, because Ansible merges into an existing directory and knows no digest",
+   "alternative": "directory with archive, sha256 and strip_top; for zip a package or command with creates",
+   "value": "high",
+   "frequency": "high",
+   "safety": "medium",
+   "priority": 1,
+   "status": "done"
+  },
+  "tree": {
+   "title": "Owner of a directory tree, removing a tree, copying a directory",
+   "class": "A",
+   "missing": "A bounded recursive option of directory, with a limit, a preview and no crossing of links or mounts",
+   "alternative": "directory and file for each object; a package",
+   "value": "high",
+   "frequency": "high",
+   "safety": "low",
+   "priority": 2,
+   "status": "proposed"
+  },
+  "package-update": {
+   "title": "Bring packages to the newest version",
+   "class": "A",
+   "missing": "state: latest, or an explicit update step with a preview of the transaction; DESIGN 56.2",
+   "alternative": "package present installs a missing package; dnf-automatic or unattended-upgrades as a service or timer",
+   "value": "high",
+   "frequency": "high",
+   "safety": "medium",
+   "priority": 1,
+   "status": "proposed"
+  },
+  "package-version": {
+   "title": "A certain or minimum package version",
+   "class": "A",
+   "missing": "A version field with a transaction check; DESIGN 56.2",
+   "alternative": "A repository or module stream that holds the version",
+   "value": "medium",
+   "frequency": "medium",
+   "safety": "medium",
+   "priority": 2,
+   "status": "proposed"
+  },
+  "package-sources": {
+   "title": "Packages from a URL or file, package groups, removal of unused packages",
+   "class": "A",
+   "missing": "Decide per form; a file needs its checksum and signature",
+   "alternative": "dnf_repository and package with the names",
+   "value": "medium",
+   "frequency": "medium",
+   "safety": "medium",
+   "priority": 3,
+   "status": "proposed"
+  },
+  "language-packages": {
+   "title": "pip, npm and snap packages",
+   "class": "A",
+   "missing": "None without a design per tool (exact versions, hashes, no build scripts)",
+   "alternative": "The distribution's packages; command with creates",
+   "value": "medium",
+   "frequency": "medium",
+   "safety": "low",
+   "priority": 3,
+   "status": "proposed"
+  },
+  "selinux-policy": {
+   "title": "The SELinux mode",
+   "class": "A",
+   "missing": "The mode now and after a boot (never disabled)",
+   "alternative": "file_merge on /etc/selinux/config for the next boot",
+   "value": "high",
+   "frequency": "high",
+   "safety": "medium",
+   "priority": 1,
+   "status": "proposed"
+  },
+  "block-storage": {
+   "title": "Partitions, LVM, file systems, quotas, ZFS",
+   "class": "A",
+   "missing": "Only additive steps are thinkable (create on an empty device, extend); never shrink or format",
+   "alternative": "Installation tools; mounts and checks: mount in Sinter",
+   "value": "medium",
+   "frequency": "medium",
+   "safety": "low",
+   "priority": 3,
+   "status": "proposed"
+  },
+  "databases": {
+   "title": "Databases, users and rights of MySQL or MariaDB, PostgreSQL databases, RabbitMQ objects",
+   "class": "A",
+   "missing": "postgresql_database and a MySQL role with a secret, after the pattern of postgresql_role",
+   "alternative": "postgresql_role; command with a guard for the rest",
+   "value": "medium",
+   "frequency": "high",
+   "safety": "medium",
+   "priority": 2,
+   "status": "proposed"
+  },
+  "firewalld-rich": {
+   "title": "Rich rules, masquerade, forwarding, ICMP blocks and the target of a zone",
+   "class": "A",
+   "missing": "New resources of the plugin; FR-022 for rich rules",
+   "alternative": "A zone file in /etc/firewalld/zones with file and a reload handler",
+   "value": "medium",
+   "frequency": "medium",
+   "safety": "medium",
+   "priority": 2,
+   "status": "proposed"
+  },
+  "network-types": {
+   "title": "Bonds and bridges",
+   "class": "A",
+   "missing": "More types of nm_connection; FR-024. A mistake cuts the connection",
+   "alternative": "Keyfiles of NetworkManager with file; not verified",
+   "value": "medium",
+   "frequency": "medium",
+   "safety": "low",
+   "priority": 3,
+   "status": "proposed"
+  },
+  "user-ageing": {
+   "title": "Age of a password",
+   "class": "B",
+   "missing": "Converter: password_expire_max, _min, _warn and _account_disable as password_aging (done in v1.25.0)",
+   "alternative": "user with password_aging (since v1.22.0)",
+   "value": "medium",
+   "frequency": "medium",
+   "safety": "high",
+   "priority": 1,
+   "status": "done"
+  },
+  "file-rights": {
+   "title": "ACLs, capabilities, hard links",
+   "class": "A",
+   "missing": "None planned; ACLs only with a clear need",
+   "alternative": "Groups and modes; AmbientCapabilities in a unit; link",
+   "value": "low",
+   "frequency": "low",
+   "safety": "medium",
+   "priority": 4,
+   "status": "proposed"
+  },
+  "locale-generation": {
+   "title": "Generate a locale on Debian or Ubuntu",
+   "class": "A",
+   "missing": "A generate option of locale",
+   "alternative": "file_merge on /etc/locale.gen and command; locale sets the default",
+   "value": "low",
+   "frequency": "medium",
+   "safety": "high",
+   "priority": 3,
+   "status": "proposed"
+  },
+  "alternatives": {
+   "title": "Choose a program with alternatives",
+   "class": "A",
+   "missing": "None planned",
+   "alternative": "The versioned path in the unit or configuration",
+   "value": "low",
+   "frequency": "low",
+   "safety": "medium",
+   "priority": 4,
+   "status": "proposed"
+  },
+  "debconf": {
+   "title": "Answers for a Debian package before it is installed",
+   "class": "A",
+   "missing": "None planned",
+   "alternative": "The package's configuration file with file or file_merge",
+   "value": "low",
+   "frequency": "low",
+   "safety": "medium",
+   "priority": 4,
+   "status": "proposed"
+  },
+  "user-units": {
+   "title": "Units of a user's own systemd",
+   "class": "A",
+   "missing": "None planned",
+   "alternative": "A system unit with User=",
+   "value": "low",
+   "frequency": "low",
+   "safety": "medium",
+   "priority": 4,
+   "status": "proposed"
+  },
+  "hardware-clock": {
+   "title": "The time base of the hardware clock",
+   "class": "A",
+   "missing": "None planned",
+   "alternative": "timezone sets the zone; UTC is the default",
+   "value": "low",
+   "frequency": "low",
+   "safety": "high",
+   "priority": 4,
+   "status": "proposed"
+  },
+  "key-generation": {
+   "title": "Make an SSH key pair for an account on the host",
+   "class": "A",
+   "missing": "None planned: the private key would exist only there and unseen",
+   "alternative": "Bring the key as a secret with file",
+   "value": "low",
+   "frequency": "medium",
+   "safety": "low",
+   "priority": 4,
+   "status": "proposed"
+  },
+  "documented-difference": {
+   "title": "The same end state with a small documented difference (own drop-in file, own marker, home directory, backups, timestamps, repository keys, static host name)",
+   "class": "D",
+   "missing": "None: the item stays partial, so that a person decides",
+   "alternative": "The converted resource itself",
+   "value": "low",
+   "frequency": "high",
+   "safety": "high",
+   "priority": 4,
+   "status": "refused"
+  },
+  "declare-content": {
+   "title": "Edits by regular expression or position, and files built from parts",
+   "class": "D",
+   "missing": "None: which lines a regular expression meets is known only on the host",
+   "alternative": "file_merge key_value or block, a drop-in file, or the whole file with validate",
+   "value": "medium",
+   "frequency": "high",
+   "safety": "high",
+   "priority": 4,
+   "status": "refused"
+  },
+  "timer-instead": {
+   "title": "Jobs in a crontab",
+   "class": "D",
+   "missing": "Converter: the hint names the way; an entry in a personal crontab has no equal",
+   "alternative": "systemd_timer, or file in /etc/cron.d",
+   "value": "high",
+   "frequency": "high",
+   "safety": "high",
+   "priority": 2,
+   "status": "open"
+  },
+  "declared-mode": {
+   "title": "A mode that depends on the one the file has, and owner of a link",
+   "class": "D",
+   "missing": "None",
+   "alternative": "The full mode; owner and mode on the target of the link",
+   "value": "low",
+   "frequency": "medium",
+   "safety": "high",
+   "priority": 4,
+   "status": "refused"
+  },
+  "audit-instead": {
+   "title": "Wait for a port or ask a URL",
+   "class": "D",
+   "missing": "None: such a task declares no state",
+   "alternative": "checks: port, tcp and http in the recipe, seen by audit",
+   "value": "high",
+   "frequency": "high",
+   "safety": "high",
+   "priority": 3,
+   "status": "open"
+  },
+  "reload-automatic": {
+   "title": "Reload systemd after a unit changed",
+   "class": "D",
+   "missing": "None: Sinter does it itself when an input of the manager changed",
+   "alternative": "service and file",
+   "value": "medium",
+   "frequency": "high",
+   "safety": "high",
+   "priority": 4,
+   "status": "refused"
+  },
+  "unconditional-action": {
+   "title": "Restart or reboot at every run",
+   "class": "F",
+   "missing": "None: a run without a difference changes nothing",
+   "alternative": "A handler that is notified by a change; a reboot stays a decision of the administrator",
+   "value": "low",
+   "frequency": "medium",
+   "safety": "high",
+   "priority": 4,
+   "status": "refused"
+  },
+  "one-off-job": {
+   "title": "A single job at a later time",
+   "class": "F",
+   "missing": "None",
+   "alternative": "systemd_timer, or run the command when it is wanted",
+   "value": "low",
+   "frequency": "low",
+   "safety": "high",
+   "priority": 4,
+   "status": "refused"
+  },
+  "commands": {
+   "title": "command, shell and tasks without a declared state",
+   "class": "E",
+   "missing": "None: nothing becomes a command resource by itself",
+   "alternative": "A declarative resource, or command with creates or removes, written by a person",
+   "value": "medium",
+   "frequency": "high",
+   "safety": "low",
+   "priority": 4,
+   "status": "refused"
+  },
+  "run-control": {
+   "title": "How the run goes on: async, ignore_errors, delegation, registered results",
+   "class": "E",
+   "missing": "None",
+   "alternative": "Each resource stops the run or not by on_failure; orders by depends_on",
+   "value": "medium",
+   "frequency": "high",
+   "safety": "medium",
+   "priority": 4,
+   "status": "refused"
+  },
+  "same-object-twice": {
+   "title": "One playbook changes the same object several times",
+   "class": "E",
+   "missing": "None: a recipe declares the end state once",
+   "alternative": "The last state, once",
+   "value": "low",
+   "frequency": "low",
+   "safety": "high",
+   "priority": 4,
+   "status": "refused"
+  },
+  "removal-kind": {
+   "value": "medium",
+   "frequency": "medium",
+   "safety": "high",
+   "priority": 4,
+   "status": "refused",
+   "title": "Removing something without saying what depends on it or what is there",
+   "class": "D",
+   "missing": "None: the item is partial, because Ansible removes a file, a link, a whole tree or dependent packages, and Sinter only what is declared",
+   "alternative": "file, link or directory with state absent, by the kind of the path; a package resource for each dependent package"
+  },
+  "running-only": {
+   "value": "medium",
+   "frequency": "medium",
+   "safety": "high",
+   "priority": 4,
+   "status": "refused",
+   "title": "A firewall rule for the running firewall only",
+   "class": "D",
+   "missing": "None: the plugin always writes the running and the permanent configuration, so the rule would outlive a restart",
+   "alternative": "The same rule as a permanent one with the plugin"
+  },
+  "retired-package": {
+   "value": "medium",
+   "frequency": "low",
+   "safety": "high",
+   "priority": 4,
+   "status": "refused",
+   "title": "A package that supported releases no longer have",
+   "class": "C",
+   "missing": "None: which packages a release has is known only on the host; plan or apply says that the package is not found",
+   "alternative": "The successor with the same resources, for example chrony instead of ntp"
+  },
+  "selinux-rules": {
+   "title": "SELinux file contexts and ports",
+   "class": "D",
+   "missing": "Done in v1.25.0: selinux_fcontext and selinux_port. A target or port with rules of the policy of another type is refused, not covered",
+   "alternative": "selinux_fcontext with relabel: true for files that exist; another port",
+   "value": "high",
+   "frequency": "high",
+   "safety": "medium",
+   "priority": 1,
+   "status": "done"
+  },
+  "account-expiry": {
+   "title": "Expiry of an account",
+   "class": "D",
+   "missing": "Done in v1.25.0: expires of user, also from the converter. A day that has passed is not converted",
+   "alternative": "expires: expired to end an account now",
+   "value": "medium",
+   "frequency": "medium",
+   "safety": "high",
+   "priority": 1,
+   "status": "done"
+  },
+  "pack": {
+   "title": "Pack a directory into an archive",
+   "class": "A",
+   "missing": "No resource makes an archive; it is an action more than a state",
+   "alternative": "command with creates",
+   "value": "low",
+   "frequency": "low",
+   "safety": "medium",
+   "priority": 4,
+   "status": "proposed"
+  }
+ },
+ "cases": [
+  {
+   "id": "pkg-latest",
+   "area": "packages",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/dnf.py",
+    "lines": "307-310",
+    "shape": "tasks"
+   },
+   "goal": "Have the newest version of the web server package",
+   "ansible": "dnf with state latest",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "package-update"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "pkg-min-version",
+   "area": "packages",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/dnf.py",
+    "lines": "312-315",
+    "shape": "tasks"
+   },
+   "goal": "Have a web server of at least a given version",
+   "ansible": "dnf with a version comparison in the name",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "package-version"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "pkg-remove",
+   "area": "packages",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/dnf.py",
+    "lines": "324-327",
+    "shape": "tasks"
+   },
+   "goal": "Remove a package that is not wanted",
+   "ansible": "dnf with state absent",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "removal-kind"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "failed",
+   "result": {
+    "before": [
+     1,
+     0,
+     0
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "not reached",
+   "note": "httpd stays, because mod_http2 depends on it: Sinter stops and names it. Reached when mod_http2 is removed first",
+   "stricter": "A dependent package keeps the package; seen on Rocky Linux 9"
+  },
+  {
+   "id": "pkg-upgrade-all-dnf",
+   "area": "packages",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/dnf.py",
+    "lines": "335-338",
+    "shape": "tasks"
+   },
+   "goal": "Install all pending updates of a host",
+   "ansible": "dnf with name * and state latest",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "package-update"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "pkg-rpm-url",
+   "area": "packages",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/dnf.py",
+    "lines": "348-351",
+    "shape": "tasks"
+   },
+   "goal": "Install one RPM from a web address",
+   "ansible": "dnf with a URL as name",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "package-sources",
+    "download"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "pkg-group",
+   "area": "packages",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/dnf.py",
+    "lines": "363-366",
+    "shape": "tasks"
+   },
+   "goal": "Install a named group of packages, here development tools",
+   "ansible": "dnf with @group",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "package-sources"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "pkg-module-stream",
+   "area": "packages",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/dnf.py",
+    "lines": "383-386",
+    "shape": "tasks"
+   },
+   "goal": "Install software from a chosen module stream",
+   "ansible": "dnf with @module:stream",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "module-profile"
+   ],
+   "status": "open",
+   "regression": "10-new-features.yml",
+   "linux": "failed",
+   "result": {
+    "before": [
+     0,
+     1,
+     0
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "not reached",
+   "note": "Only the stream is enabled; the packages of its default profile are not installed",
+   "stricter": null
+  },
+  {
+   "id": "pkg-apt-refresh-install",
+   "area": "packages",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/apt.py",
+    "lines": "236-239",
+    "shape": "tasks"
+   },
+   "goal": "Refresh the package lists and install a package",
+   "ansible": "apt with update_cache",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     1,
+     0
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "pkg-apt-list",
+   "area": "packages",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/apt.py",
+    "lines": "250-254",
+    "shape": "tasks"
+   },
+   "goal": "Install several packages",
+   "ansible": "apt with a list",
+   "sinter": "yes",
+   "class": null,
+   "causes": [],
+   "status": "converted",
+   "regression": null,
+   "linux": "passed",
+   "result": {
+    "before": [
+     1,
+     0,
+     0
+    ],
+    "now": [
+     1,
+     0,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "pkg-apt-version",
+   "area": "packages",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/apt.py",
+    "lines": "256-258",
+    "shape": "tasks"
+   },
+   "goal": "Install an exact package version",
+   "ansible": "apt with name=version",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "package-version"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "pkg-apt-dist-upgrade",
+   "area": "packages",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/apt.py",
+    "lines": "290-292",
+    "shape": "tasks"
+   },
+   "goal": "Upgrade a Debian or Ubuntu host",
+   "ansible": "apt with upgrade dist",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "package-update"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "pkg-apt-autoremove",
+   "area": "packages",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/apt.py",
+    "lines": "326-328",
+    "shape": "tasks"
+   },
+   "goal": "Remove packages nothing needs any more",
+   "ansible": "apt with autoremove",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "package-sources"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "pkg-deb-url",
+   "area": "packages",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/apt.py",
+    "lines": "318-320",
+    "shape": "tasks"
+   },
+   "goal": "Install one Debian package from a web address",
+   "ansible": "apt with deb and a URL",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "package-sources",
+    "download"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "pkg-hold-dpkg",
+   "area": "packages",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/dpkg_selections.py",
+    "lines": "44-47",
+    "shape": "tasks"
+   },
+   "goal": "Keep a package from being upgraded on Debian",
+   "ansible": "dpkg_selections with hold",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "package-hold"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": null,
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "pkg-hold-dnf",
+   "area": "packages",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/dnf_versionlock.py",
+    "lines": "68-71",
+    "shape": "tasks"
+   },
+   "goal": "Keep a package at its version on an RPM host",
+   "ansible": "dnf_versionlock",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "package-hold"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": null,
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "pkg-debconf",
+   "area": "packages",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/debconf.py",
+    "lines": "92-97",
+    "shape": "tasks"
+   },
+   "goal": "Answer the questions of a package before it is installed",
+   "ansible": "debconf with question and value",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "debconf"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "pkg-pip-venv",
+   "area": "packages",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/pip.py",
+    "lines": "217-220",
+    "shape": "tasks"
+   },
+   "goal": "Install the Python requirements of an application into its own environment",
+   "ansible": "pip with requirements and virtualenv",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "language-packages"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "pkg-npm-global",
+   "area": "packages",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/npm.py",
+    "lines": "110-113",
+    "shape": "tasks"
+   },
+   "goal": "Install a Node.js tool for all users",
+   "ansible": "npm with global",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "language-packages"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "pkg-snap",
+   "area": "packages",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/snap.py",
+    "lines": "117-121",
+    "shape": "tasks"
+   },
+   "goal": "Install a program as a snap",
+   "ansible": "snap with name",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "language-packages"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "repo-yum",
+   "area": "package sources",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/yum_repository.py",
+    "lines": "281-285",
+    "shape": "tasks"
+   },
+   "goal": "Add an RPM repository",
+   "ansible": "yum_repository writes one .repo file",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": "02-partial.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     1,
+     0
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "repo-yum-remove",
+   "area": "package sources",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/yum_repository.py",
+    "lines": "309-313",
+    "shape": "tasks"
+   },
+   "goal": "Remove a repository and its metadata",
+   "ansible": "yum_repository absent, with a handler that cleans the cache",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "handler-forms",
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "failed",
+   "result": {
+    "before": [
+     0,
+     1,
+     0
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "not reached",
+   "note": "The repository is removed, but nothing cleans its metadata: the example notifies a handler it does not have",
+   "stricter": null
+  },
+  {
+   "id": "repo-rpm-key",
+   "area": "package sources",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/rpm_key.py",
+    "lines": "59-62",
+    "shape": "tasks"
+   },
+   "goal": "Trust the signing key of a vendor",
+   "ansible": "rpm_key with a URL",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "download"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": "By hand: the key file with its digest as gpgkey of dnf_repository; dnf imports it with the first package. The key ring of rpm itself is not declared",
+   "stricter": null,
+   "hand": {
+    "recipe": "examples/from-ansible/rpm-vendor-repo.yaml",
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "repo-dnf-enable",
+   "area": "package sources",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/dnf_config_manager.py",
+    "lines": "44-47",
+    "shape": "tasks"
+   },
+   "goal": "Switch on a repository that is already defined",
+   "ansible": "dnf_config_manager",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "drop-in-file"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "repo-deb822-key",
+   "area": "package sources",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/deb822_repository.py",
+    "lines": "210-218",
+    "shape": "tasks"
+   },
+   "goal": "Add a Debian repository with its signing key",
+   "ansible": "deb822_repository with a key from a URL",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "apt-sources",
+    "download"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": "By hand: the key file with its digest, the .sources file, and a command with creates for the first apt-get update",
+   "stricter": null,
+   "hand": {
+    "recipe": "examples/from-ansible/apt-vendor-repo.yaml",
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "repo-apt-list",
+   "area": "package sources",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/apt_repository.py",
+    "lines": "115-119",
+    "shape": "tasks"
+   },
+   "goal": "Add a line to the APT sources",
+   "ansible": "apt_repository",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "apt-sources"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": null,
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "repo-apt-key-file",
+   "area": "package sources",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/apt_key.py",
+    "lines": "91-102",
+    "shape": "tasks"
+   },
+   "goal": "Put a vendor key into a keyring and add the repository that uses it",
+   "ansible": "A block of get_url and apt_repository",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "download",
+    "apt-sources",
+    "plain-block"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     3
+    ],
+    "now": [
+     0,
+     0,
+     3
+    ]
+   },
+   "purpose": "not reached",
+   "note": "By hand with Signed-By. The address of the example has a query, which url refuses: another address, or the key as source from the controller",
+   "stricter": null,
+   "hand": {
+    "recipe": "examples/from-ansible/apt-vendor-repo.yaml",
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "file-copy",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/copy.py",
+    "lines": "160-166",
+    "shape": "tasks",
+    "local": [
+     "/srv/myfiles/"
+    ],
+    "stubs": [
+     "files/foo.conf"
+    ]
+   },
+   "goal": "Put a configuration file into place with owner and mode",
+   "ansible": "copy with src",
+   "sinter": "yes",
+   "class": null,
+   "causes": [],
+   "status": "converted",
+   "regression": null,
+   "linux": "passed",
+   "result": {
+    "before": [
+     1,
+     0,
+     0
+    ],
+    "now": [
+     1,
+     0,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-copy-symbolic",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/copy.py",
+    "lines": "168-174",
+    "shape": "tasks",
+    "local": [
+     "/srv/myfiles/"
+    ],
+    "stubs": [
+     "files/foo.conf"
+    ]
+   },
+   "goal": "Put a file into place, the mode written with letters",
+   "ansible": "copy with a symbolic mode",
+   "sinter": "yes",
+   "class": null,
+   "causes": [
+    "symbolic-mode"
+   ],
+   "status": "converted",
+   "regression": "17-task-forms.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     1,
+     0,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-copy-relative-mode",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/copy.py",
+    "lines": "176-182",
+    "shape": "tasks",
+    "local": [
+     "/srv/myfiles/"
+    ],
+    "stubs": [
+     "files/foo.conf"
+    ]
+   },
+   "goal": "Give or take single rights of a file while copying it",
+   "ansible": "copy with + and - in the mode",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "declared-mode"
+   ],
+   "status": "refused",
+   "regression": "18-task-forms-refused.yml",
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-copy-backup",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/copy.py",
+    "lines": "184-191",
+    "shape": "tasks",
+    "local": [
+     "/mine/"
+    ],
+    "stubs": [
+     "files/ntp.conf"
+    ]
+   },
+   "goal": "Replace a time server configuration and keep the old one",
+   "ansible": "copy with backup",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": "02-partial.yml",
+   "linux": "failed",
+   "result": {
+    "before": [
+     0,
+     1,
+     0
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "not reached",
+   "note": "The new file is in place, but no copy of the old one stays beside it; backup.paths of the recipe keeps one in Sinter's own store",
+   "stricter": null
+  },
+  {
+   "id": "file-copy-sudoers",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/copy.py",
+    "lines": "193-197",
+    "shape": "tasks",
+    "local": [
+     "/mine/"
+    ],
+    "stubs": [
+     "files/sudoers"
+    ]
+   },
+   "goal": "Replace the sudoers file only when it is valid",
+   "ansible": "copy with validate",
+   "sinter": "yes",
+   "class": null,
+   "causes": [],
+   "status": "converted",
+   "regression": "09-phase2b.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     1,
+     0,
+     0
+    ],
+    "now": [
+     1,
+     0,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-copy-content",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/copy.py",
+    "lines": "206-209",
+    "shape": "tasks"
+   },
+   "goal": "Write a short text into a file",
+   "ansible": "copy with content",
+   "sinter": "yes",
+   "class": null,
+   "causes": [],
+   "status": "converted",
+   "regression": "01-converted.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     1,
+     0,
+     0
+    ],
+    "now": [
+     1,
+     0,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-attributes",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/file.py",
+    "lines": "129-134",
+    "shape": "tasks"
+   },
+   "goal": "Set owner and mode of a file that is there",
+   "ansible": "file without state",
+   "sinter": "yes",
+   "class": "B",
+   "causes": [
+    "existing-metadata"
+   ],
+   "status": "open",
+   "regression": "03-unconverted.yml",
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-symlink",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/file.py",
+    "lines": "148-154",
+    "shape": "tasks"
+   },
+   "goal": "Make a symbolic link with an owner",
+   "ansible": "file with state link and owner",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "declared-mode"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-hardlinks",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/file.py",
+    "lines": "156-163",
+    "shape": "tasks"
+   },
+   "goal": "Make two hard links",
+   "ansible": "file with state hard in a loop",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "file-rights"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-touch",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/file.py",
+    "lines": "165-169",
+    "shape": "tasks"
+   },
+   "goal": "Make sure a file exists with a mode",
+   "ansible": "file with state touch",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "documented-difference",
+    "symbolic-mode"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-directory",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/file.py",
+    "lines": "185-189",
+    "shape": "tasks"
+   },
+   "goal": "Make a directory",
+   "ansible": "file with state directory",
+   "sinter": "yes",
+   "class": null,
+   "causes": [],
+   "status": "converted",
+   "regression": "01-converted.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     1,
+     0,
+     0
+    ],
+    "now": [
+     1,
+     0,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-chown-recursive",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/file.py",
+    "lines": "204-210",
+    "shape": "tasks"
+   },
+   "goal": "Give a whole directory tree to one account",
+   "ansible": "file with recurse",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "tree"
+   ],
+   "status": "proposed",
+   "regression": "03-unconverted.yml",
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-remove",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/file.py",
+    "lines": "212-215",
+    "shape": "tasks"
+   },
+   "goal": "Remove a file",
+   "ansible": "file with state absent",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "removal-kind"
+   ],
+   "status": "refused",
+   "regression": "01-converted.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     1,
+     0,
+     0
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": "Reached for a regular file; a directory or a link at the path stops the run",
+   "stricter": "Counted as completely converted before, although the converter cannot know that a file and not a directory or a link is at the path"
+  },
+  {
+   "id": "file-remove-tree",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/file.py",
+    "lines": "217-220",
+    "shape": "tasks"
+   },
+   "goal": "Remove a directory with everything in it",
+   "ansible": "file with state absent on a directory",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "tree",
+    "removal-kind"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "failed",
+   "result": {
+    "before": [
+     1,
+     0,
+     0
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "not reached",
+   "note": "The plan stops: file removes a regular file and refuses a directory. Sinter removes no tree",
+   "stricter": "Counted as completely converted before, although the plan refuses the directory (audit finding IA-02)"
+  },
+  {
+   "id": "file-acl",
+   "area": "files",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/acl.py",
+    "lines": "102-108",
+    "shape": "tasks"
+   },
+   "goal": "Let one more account read a file",
+   "ansible": "acl with an entry",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "file-rights"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-capability",
+   "area": "files",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/capabilities.py",
+    "lines": "52-56",
+    "shape": "tasks"
+   },
+   "goal": "Let a program use one privilege without root",
+   "ansible": "capabilities",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "file-rights"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-line-selinux",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/lineinfile.py",
+    "lines": "166-170",
+    "shape": "tasks"
+   },
+   "goal": "Set the SELinux mode for the next boot in its file",
+   "ansible": "lineinfile with ^SELINUX=",
+   "sinter": "yes",
+   "class": "B",
+   "causes": [
+    "regexp-one-key"
+   ],
+   "status": "open",
+   "regression": "17-task-forms.yml",
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": "The run had nothing to change, because the host already had the line, so it proves nothing",
+   "stricter": null
+  },
+  {
+   "id": "file-line-sudoers-absent",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/lineinfile.py",
+    "lines": "172-176",
+    "shape": "tasks"
+   },
+   "goal": "Take a group out of the sudoers file",
+   "ansible": "lineinfile absent with a regular expression",
+   "sinter": "partly",
+   "class": "D",
+   "causes": [
+    "declare-content"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-line-hosts",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/lineinfile.py",
+    "lines": "178-185",
+    "shape": "tasks"
+   },
+   "goal": "Replace the localhost entry of the hosts file",
+   "ansible": "lineinfile with a regular expression",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "declare-content"
+   ],
+   "status": "refused",
+   "regression": "03-unconverted.yml",
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": "examples/from-ansible/one-setting.yaml",
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "file-line-apache-port",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/lineinfile.py",
+    "lines": "196-201",
+    "shape": "tasks"
+   },
+   "goal": "Let Apache listen on another port",
+   "ansible": "lineinfile with ^Listen and insertafter",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "declare-content",
+    "regexp-one-key"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-line-sudoers",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/lineinfile.py",
+    "lines": "232-238",
+    "shape": "tasks"
+   },
+   "goal": "Let a group use sudo without a password, checked first",
+   "ansible": "lineinfile with a regular expression and validate",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "declare-content"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": "examples/from-ansible/one-setting.yaml",
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "file-block-sshd",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/blockinfile.py",
+    "lines": "139-146",
+    "shape": "tasks"
+   },
+   "goal": "Add a Match block for one account to the SSH server",
+   "ansible": "blockinfile at the beginning of the file",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "declare-content",
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": null,
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "file-block-hosts",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/blockinfile.py",
+    "lines": "179-188",
+    "shape": "tasks"
+   },
+   "goal": "Add several hosts to the hosts file",
+   "ansible": "blockinfile with one marker for each loop item",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "documented-difference",
+    "address-literal"
+   ],
+   "status": "refused",
+   "regression": "17-task-forms.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-replace-hostname",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/replace.py",
+    "lines": "112-116",
+    "shape": "tasks"
+   },
+   "goal": "Exchange an old host name everywhere in a file",
+   "ansible": "replace with a regular expression",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "declare-content"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-template",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/template.py",
+    "lines": "66-72",
+    "shape": "tasks",
+    "local": [
+     "/mytemplates/"
+    ],
+    "stubs": [
+     "templates/foo.j2"
+    ]
+   },
+   "goal": "Write a configuration file from a template",
+   "ansible": "template",
+   "sinter": "yes",
+   "class": null,
+   "causes": [],
+   "status": "converted",
+   "regression": "12-templates-keys.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     1,
+     0,
+     0
+    ],
+    "now": [
+     1,
+     0,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-template-sshd",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/template.py",
+    "lines": "102-110",
+    "shape": "tasks",
+    "local": [
+     "etc/ssh/"
+    ],
+    "stubs": [
+     "templates/sshd_config.j2"
+    ]
+   },
+   "goal": "Change the SSH server only with a valid configuration",
+   "ansible": "template with validate and backup",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     1,
+     0
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-ini",
+   "area": "files",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/ini_file.py",
+    "lines": "165-172",
+    "shape": "tasks"
+   },
+   "goal": "Set one option of an INI file",
+   "ansible": "ini_file with backup",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": "02-partial.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     1,
+     0
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "file-assemble-sshd",
+   "area": "files",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/assemble.py",
+    "lines": "119-123",
+    "shape": "tasks"
+   },
+   "goal": "Build a configuration from parts and check it",
+   "ansible": "assemble with validate",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "declare-content"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "deploy-download",
+   "area": "deployment",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/get_url.py",
+    "lines": "250-254",
+    "shape": "tasks"
+   },
+   "goal": "Get a file from a web server and check its SHA-256",
+   "ansible": "get_url with checksum",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "download"
+   ],
+   "status": "open",
+   "regression": "19-expiry-selinux-download.yml",
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": "The example uses http. With https the task is converted; http is refused even with a digest",
+   "stricter": null,
+   "hand": {
+    "recipe": "examples/from-ansible/tomcat.yaml",
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "deploy-unpack",
+   "area": "deployment",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/unarchive.py",
+    "lines": "156-159",
+    "shape": "tasks"
+   },
+   "goal": "Unpack an archive of the application on the host",
+   "ansible": "unarchive with src",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "unpack"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": "By hand: directory with archive and sha256, for a new directory",
+   "stricter": null,
+   "hand": {
+    "recipe": "examples/from-ansible/tomcat.yaml",
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "deploy-unpack-url",
+   "area": "deployment",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/unarchive.py",
+    "lines": "167-171",
+    "shape": "tasks"
+   },
+   "goal": "Unpack an archive straight from a web address",
+   "ansible": "unarchive with remote_src and a URL",
+   "sinter": "partly",
+   "class": "D",
+   "causes": [
+    "unpack",
+    "download"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": "By hand for a tar archive only (file with url, then directory with archive); the example is a zip file",
+   "stricter": null
+  },
+  {
+   "id": "deploy-git",
+   "area": "deployment",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/git.py",
+    "lines": "246-250",
+    "shape": "tasks"
+   },
+   "goal": "Have a certain release of a repository on the host",
+   "ansible": "git with version",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "version-control"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "deploy-sync-delete",
+   "area": "deployment",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/synchronize.py",
+    "lines": "319-324",
+    "shape": "tasks"
+   },
+   "goal": "Mirror a directory to the host and remove what is not in it",
+   "ansible": "synchronize with delete",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "tree"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "deploy-archive",
+   "area": "deployment",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/archive.py",
+    "lines": "110-113",
+    "shape": "tasks"
+   },
+   "goal": "Pack a directory into an archive",
+   "ansible": "archive",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "pack"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "svc-start",
+   "area": "services",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/service.py",
+    "lines": "120-123",
+    "shape": "tasks"
+   },
+   "goal": "Have a service running",
+   "ansible": "service started",
+   "sinter": "yes",
+   "class": null,
+   "causes": [],
+   "status": "converted",
+   "regression": "01-converted.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     1,
+     0,
+     0
+    ],
+    "now": [
+     1,
+     0,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "svc-enable",
+   "area": "services",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/service.py",
+    "lines": "140-143",
+    "shape": "tasks"
+   },
+   "goal": "Start a service at boot",
+   "ansible": "service enabled",
+   "sinter": "yes",
+   "class": null,
+   "causes": [],
+   "status": "converted",
+   "regression": "01-converted.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     1,
+     0,
+     0
+    ],
+    "now": [
+     1,
+     0,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "svc-restart-always",
+   "area": "services",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/service.py",
+    "lines": "130-133",
+    "shape": "tasks"
+   },
+   "goal": "Restart a service at every run",
+   "ansible": "service restarted in a task",
+   "sinter": "yes",
+   "class": "F",
+   "causes": [
+    "unconditional-action"
+   ],
+   "status": "refused",
+   "regression": "03-unconverted.yml",
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "svc-unmask",
+   "area": "services",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/systemd_service.py",
+    "lines": "125-129",
+    "shape": "tasks"
+   },
+   "goal": "Enable a service and make sure it is not masked",
+   "ansible": "systemd_service enabled and masked false",
+   "sinter": "yes",
+   "class": null,
+   "causes": [],
+   "status": "converted",
+   "regression": "10-new-features.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     1,
+     0,
+     0
+    ],
+    "now": [
+     1,
+     0,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "svc-timer",
+   "area": "services",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/systemd_service.py",
+    "lines": "131-135",
+    "shape": "tasks"
+   },
+   "goal": "Switch on automatic updates with the timer of the package",
+   "ansible": "systemd_service with a .timer unit",
+   "sinter": "yes",
+   "class": null,
+   "causes": [],
+   "status": "converted",
+   "regression": null,
+   "linux": "passed",
+   "result": {
+    "before": [
+     1,
+     0,
+     0
+    ],
+    "now": [
+     1,
+     0,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "svc-daemon-reload",
+   "area": "services",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/systemd_service.py",
+    "lines": "137-139",
+    "shape": "tasks"
+   },
+   "goal": "Let systemd read changed unit files",
+   "ansible": "systemd_service with daemon_reload only",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "reload-automatic"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "svc-user-unit",
+   "area": "services",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/systemd_service.py",
+    "lines": "145-151",
+    "shape": "tasks"
+   },
+   "goal": "Run a service of a user's own systemd",
+   "ansible": "systemd_service with scope user",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "user-units"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "svc-alternatives",
+   "area": "services",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/alternatives.py",
+    "lines": "95-98",
+    "shape": "tasks"
+   },
+   "goal": "Choose the Java version of a host",
+   "ansible": "alternatives",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "alternatives"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "svc-reboot",
+   "area": "services",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/reboot.py",
+    "lines": "114-116",
+    "shape": "tasks"
+   },
+   "goal": "Reboot after updates and wait for the host",
+   "ansible": "reboot with a timeout",
+   "sinter": "no",
+   "class": "F",
+   "causes": [
+    "unconditional-action"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "svc-wait-port",
+   "area": "services",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/wait_for.py",
+    "lines": "133-136",
+    "shape": "tasks"
+   },
+   "goal": "Go on only when an application listens on its port",
+   "ansible": "wait_for with port",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "audit-instead"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "svc-http-check",
+   "area": "services",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/uri.py",
+    "lines": "246-248",
+    "shape": "tasks"
+   },
+   "goal": "Check that a page answers with status 200",
+   "ansible": "uri",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "audit-instead"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "user-create",
+   "area": "users",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/user.py",
+    "lines": "338-343",
+    "shape": "tasks"
+   },
+   "goal": "Have an account with a fixed uid and primary group",
+   "ansible": "user with uid and group",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": "02-partial.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     1,
+     0
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "user-groups",
+   "area": "users",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/user.py",
+    "lines": "350-355",
+    "shape": "tasks"
+   },
+   "goal": "Add an account to more groups",
+   "ansible": "user with groups and append",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     1,
+     0
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": "Ansible also made the missing home directory of the existing account on Ubuntu; the goal does not ask for it",
+   "stricter": null
+  },
+  {
+   "id": "user-remove",
+   "area": "users",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/user.py",
+    "lines": "357-361",
+    "shape": "tasks"
+   },
+   "goal": "Remove an account with its home directory",
+   "ansible": "user absent with remove",
+   "sinter": "partly",
+   "class": "D",
+   "causes": [
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "failed",
+   "result": {
+    "before": [
+     0,
+     1,
+     0
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "not reached",
+   "note": "The account is removed, its home directory stays: Sinter removes no directory with content",
+   "stricter": null
+  },
+  {
+   "id": "user-ssh-keypair",
+   "area": "users",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/user.py",
+    "lines": "363-368",
+    "shape": "tasks"
+   },
+   "goal": "Give an account its own SSH key pair",
+   "ansible": "user with generate_ssh_key",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "key-generation"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "user-expiry",
+   "area": "users",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/user.py",
+    "lines": "370-375",
+    "shape": "tasks"
+   },
+   "goal": "Have an account end on a date",
+   "ansible": "user with expires",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "account-expiry"
+   ],
+   "status": "refused",
+   "regression": "19-expiry-selinux-download.yml",
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": "The date of the example is in 2015: a day that has passed is reported, a later one is converted",
+   "stricter": null,
+   "hand": {
+    "recipe": "examples/from-ansible/account-rules.yaml",
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "user-password-age",
+   "area": "users",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/user.py",
+    "lines": "382-385",
+    "shape": "tasks"
+   },
+   "goal": "Make a password expire after some days",
+   "ansible": "user with password_expire_max",
+   "sinter": "yes",
+   "class": "B",
+   "causes": [
+    "user-ageing"
+   ],
+   "status": "open",
+   "regression": "20-password-age.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": "Partial, because the module also makes a home directory only for a new account",
+   "stricter": null,
+   "hand": {
+    "recipe": "examples/from-ansible/account-rules.yaml",
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "user-group-gid",
+   "area": "users",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/group.py",
+    "lines": "103-107",
+    "shape": "tasks"
+   },
+   "goal": "Have a group with a fixed gid",
+   "ansible": "group with gid",
+   "sinter": "yes",
+   "class": null,
+   "causes": [],
+   "status": "converted",
+   "regression": "01-converted.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     1,
+     0,
+     0
+    ],
+    "now": [
+     1,
+     0,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "user-authorized-key",
+   "area": "users",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/authorized_key.py",
+    "lines": "88-92",
+    "shape": "tasks"
+   },
+   "goal": "Let a person log in with an SSH key",
+   "ansible": "authorized_key with a key read from a file",
+   "sinter": "yes",
+   "class": "B",
+   "causes": [
+    "key-lookup"
+   ],
+   "status": "proposed",
+   "regression": "12-templates-keys.yml",
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "user-authorized-key-options",
+   "area": "users",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/authorized_key.py",
+    "lines": "129-134",
+    "shape": "tasks"
+   },
+   "goal": "Allow a key only from some addresses",
+   "ansible": "authorized_key with key_options",
+   "sinter": "yes",
+   "class": "B",
+   "causes": [
+    "key-lookup"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "user-authorized-key-exclusive",
+   "area": "users",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/authorized_key.py",
+    "lines": "143-148",
+    "shape": "tasks"
+   },
+   "goal": "Allow one key and remove all others",
+   "ansible": "authorized_key with exclusive",
+   "sinter": "yes",
+   "class": "B",
+   "causes": [
+    "key-lookup"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": null,
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "user-sudo-rule",
+   "area": "users",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/sudoers.py",
+    "lines": "113-118",
+    "shape": "tasks"
+   },
+   "goal": "Let an account run one program with sudo",
+   "ansible": "sudoers with user and commands",
+   "sinter": "yes",
+   "class": null,
+   "causes": [
+    "sudoers-module"
+   ],
+   "status": "converted",
+   "regression": "17-task-forms.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     1,
+     0,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "user-sudo-group",
+   "area": "users",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/sudoers.py",
+    "lines": "169-176",
+    "shape": "tasks"
+   },
+   "goal": "Let the operators use sudo with their own password",
+   "ansible": "sudoers with group and defaults",
+   "sinter": "yes",
+   "class": null,
+   "causes": [
+    "sudoers-module"
+   ],
+   "status": "converted",
+   "regression": "17-task-forms.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     1,
+     0,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "user-limits",
+   "area": "users",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/pam_limits.py",
+    "lines": "107-112",
+    "shape": "tasks"
+   },
+   "goal": "Raise the limit of open files of an account",
+   "ansible": "pam_limits",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "drop-in-file"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": null,
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "user-known-hosts",
+   "area": "users",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/known_hosts.py",
+    "lines": "71-75",
+    "shape": "tasks",
+    "stubs": [
+     "files/pubkeys/foo.example.com"
+    ]
+   },
+   "goal": "Know the host key of a server beforehand",
+   "ansible": "known_hosts with a key from a file",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "drop-in-file"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": null,
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "user-ssh-client",
+   "area": "users",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/ssh_config.py",
+    "lines": "157-166",
+    "shape": "tasks"
+   },
+   "goal": "Set host, port and key of an SSH destination",
+   "ansible": "ssh_config",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "drop-in-file"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": null,
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "user-htpasswd",
+   "area": "users",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/htpasswd.py",
+    "lines": "79-86",
+    "shape": "tasks"
+   },
+   "goal": "Protect a web page with a password file",
+   "ansible": "htpasswd",
+   "sinter": "partly",
+   "class": "C",
+   "causes": [
+    "drop-in-file"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "user-git-config",
+   "area": "users",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/git_config.py",
+    "lines": "105-109",
+    "shape": "tasks"
+   },
+   "goal": "Set a git option for all users",
+   "ansible": "git_config with scope system",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "drop-in-file"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": null,
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "sto-mount-uuid",
+   "area": "storage",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/mount.py",
+    "lines": "167-173",
+    "shape": "tasks"
+   },
+   "goal": "Mount a disk by its UUID now and at boot",
+   "ansible": "mount with state present in fstab",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "mounts"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": "examples/from-ansible/data-disk.yaml",
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "sto-mount-nfs",
+   "area": "storage",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/mount.py",
+    "lines": "207-213",
+    "shape": "tasks"
+   },
+   "goal": "Mount an NFS share with options",
+   "ansible": "mount with fstype nfs",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "mounts"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "sto-mount-bind",
+   "area": "storage",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/mount.py",
+    "lines": "199-205",
+    "shape": "tasks"
+   },
+   "goal": "Show a directory at a second place",
+   "ansible": "mount with opts bind",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "mounts"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": null,
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "sto-unmount",
+   "area": "storage",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/mount.py",
+    "lines": "180-183",
+    "shape": "tasks"
+   },
+   "goal": "Unmount a volume and forget it",
+   "ansible": "mount with state absent",
+   "sinter": "partly",
+   "class": "C",
+   "causes": [
+    "mounts"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "sto-filesystem",
+   "area": "storage",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/filesystem.py",
+    "lines": "129-132",
+    "shape": "tasks"
+   },
+   "goal": "Make a file system on a new disk",
+   "ansible": "filesystem",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "block-storage"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "sto-vg",
+   "area": "storage",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/lvg.py",
+    "lines": "110-114",
+    "shape": "tasks"
+   },
+   "goal": "Make a volume group",
+   "ansible": "lvg",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "block-storage"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "sto-lv",
+   "area": "storage",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/lvol.py",
+    "lines": "133-137",
+    "shape": "tasks"
+   },
+   "goal": "Make a logical volume of a given size",
+   "ansible": "lvol",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "block-storage"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "sto-lv-extend",
+   "area": "storage",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/lvol.py",
+    "lines": "208-213",
+    "shape": "tasks"
+   },
+   "goal": "Give a logical volume all free space and grow its file system",
+   "ansible": "lvol with resizefs",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "block-storage"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "sto-partition",
+   "area": "storage",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/parted.py",
+    "lines": "204-210",
+    "shape": "tasks"
+   },
+   "goal": "Make a partition for LVM",
+   "ansible": "parted",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "block-storage"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "sto-crypttab",
+   "area": "storage",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/crypttab.py",
+    "lines": "74-80",
+    "shape": "tasks"
+   },
+   "goal": "Open an encrypted disk at boot",
+   "ansible": "crypttab",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "drop-in-file"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "sto-xfs-quota",
+   "area": "storage",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/xfs_quota.py",
+    "lines": "102-107",
+    "shape": "tasks"
+   },
+   "goal": "Limit the number of files of each account",
+   "ansible": "xfs_quota",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "block-storage"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "sto-zfs",
+   "area": "storage",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "language_features/zfs.yml",
+    "lines": "6-32",
+    "shape": "play",
+    "licence": "not stated for this file (no LICENSE in language_features)"
+   },
+   "goal": "Make ZFS file systems with a quota and snapshots",
+   "ansible": "zfs",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "block-storage"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     6
+    ],
+    "now": [
+     0,
+     0,
+     6
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "fw-service",
+   "area": "firewall",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/firewalld.py",
+    "lines": "156-162",
+    "shape": "tasks",
+    "plugin": true
+   },
+   "goal": "Let HTTPS through the firewall now and after a restart",
+   "ansible": "firewalld with service, permanent and immediate",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "firewalld-plugin",
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": "13-web.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "fw-port-closed",
+   "area": "firewall",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/firewalld.py",
+    "lines": "176-180",
+    "shape": "tasks",
+    "plugin": true
+   },
+   "goal": "Close one port",
+   "ansible": "firewalld with port and state disabled",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "firewalld-plugin",
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": "Sinter refuses to close a port while it cannot see how the host is managed; the run declared --management-path loopback",
+   "stricter": null
+  },
+  {
+   "id": "fw-port-range",
+   "area": "firewall",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/firewalld.py",
+    "lines": "182-186",
+    "shape": "tasks",
+    "plugin": true
+   },
+   "goal": "Open a range of UDP ports",
+   "ansible": "firewalld with a port range",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "firewalld-plugin",
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "fw-zone-service",
+   "area": "firewall",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/firewalld.py",
+    "lines": "188-193",
+    "shape": "tasks",
+    "plugin": true
+   },
+   "goal": "Open a service in one zone",
+   "ansible": "firewalld with zone and service",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "firewalld-plugin",
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "fw-rich-rule",
+   "area": "firewall",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/firewalld.py",
+    "lines": "195-199",
+    "shape": "tasks",
+    "plugin": true
+   },
+   "goal": "Limit the rate of new connections to a service",
+   "ansible": "firewalld with rich_rule",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "firewalld-rich"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "fw-source",
+   "area": "firewall",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/firewalld.py",
+    "lines": "201-205",
+    "shape": "tasks",
+    "plugin": true
+   },
+   "goal": "Treat a network as internal",
+   "ansible": "firewalld with source and zone",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "running-only",
+    "firewalld-plugin"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "fw-interface",
+   "area": "firewall",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/firewalld.py",
+    "lines": "207-212",
+    "shape": "tasks",
+    "plugin": true
+   },
+   "goal": "Trust the network of one interface",
+   "ansible": "firewalld with interface and zone",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "firewalld-plugin",
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "not reached",
+   "note": "Not run: the test hosts have no second interface",
+   "stricter": null
+  },
+  {
+   "id": "fw-masquerade",
+   "area": "firewall",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/firewalld.py",
+    "lines": "221-226",
+    "shape": "tasks",
+    "plugin": true
+   },
+   "goal": "Translate the addresses of outgoing traffic",
+   "ansible": "firewalld with masquerade",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "firewalld-rich"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "fw-new-zone",
+   "area": "firewall",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/firewalld.py",
+    "lines": "228-232",
+    "shape": "tasks",
+    "plugin": true
+   },
+   "goal": "Have a zone of our own",
+   "ansible": "firewalld with a zone only",
+   "sinter": "yes",
+   "class": null,
+   "causes": [
+    "firewalld-plugin"
+   ],
+   "status": "converted",
+   "regression": null,
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     1,
+     0,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "fw-protocol",
+   "area": "firewall",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/firewalld.py",
+    "lines": "170-174",
+    "shape": "tasks",
+    "plugin": true
+   },
+   "goal": "Let a routing protocol through the firewall",
+   "ansible": "firewalld with protocol",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "firewalld-plugin",
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "fw-forward",
+   "area": "firewall",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/firewalld.py",
+    "lines": "214-219",
+    "shape": "tasks",
+    "plugin": true
+   },
+   "goal": "Let the hosts of one zone reach each other through this host",
+   "ansible": "firewalld with forward",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "firewalld-rich"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "fw-icmp-block",
+   "area": "firewall",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/firewalld.py",
+    "lines": "241-246",
+    "shape": "tasks",
+    "plugin": true
+   },
+   "goal": "Do not answer ping in one zone",
+   "ansible": "firewalld with icmp_block",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "firewalld-rich"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "fw-zone-target",
+   "area": "firewall",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/firewalld.py",
+    "lines": "248-253",
+    "shape": "tasks",
+    "plugin": true
+   },
+   "goal": "Accept everything from a trusted zone",
+   "ansible": "firewalld with target",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "firewalld-rich"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "fw-port-redirect",
+   "area": "firewall",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/firewalld.py",
+    "lines": "255-261",
+    "shape": "tasks",
+    "plugin": true
+   },
+   "goal": "Send connections for one port to another port",
+   "ansible": "firewalld with a rich rule",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "firewalld-rich"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "fw-iptables-established",
+   "area": "firewall",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/iptables.py",
+    "lines": "422-427",
+    "shape": "tasks"
+   },
+   "goal": "Let answers to own connections in",
+   "ansible": "iptables with ctstate",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "packet-filter"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "fw-iptables-ssh",
+   "area": "firewall",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/iptables.py",
+    "lines": "429-437",
+    "shape": "tasks"
+   },
+   "goal": "Let new SSH connections in",
+   "ansible": "iptables with a port",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "packet-filter"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "fw-iptables-policy",
+   "area": "firewall",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/iptables.py",
+    "lines": "491-494",
+    "shape": "tasks"
+   },
+   "goal": "Refuse everything that is not allowed",
+   "ansible": "iptables with a chain policy",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "packet-filter"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": null,
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "fw-ufw-http",
+   "area": "firewall",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/ufw.py",
+    "lines": "216-220",
+    "shape": "tasks"
+   },
+   "goal": "Open the web port on Ubuntu",
+   "ansible": "ufw with rule allow",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "packet-filter"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "fw-ufw-networks",
+   "area": "firewall",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/ufw.py",
+    "lines": "222-229",
+    "shape": "tasks"
+   },
+   "goal": "Let private networks reach the host",
+   "ansible": "ufw with rule allow for each network",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "packet-filter"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "krn-swappiness",
+   "area": "kernel",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/sysctl.py",
+    "lines": "79-82",
+    "shape": "tasks"
+   },
+   "goal": "Make the kernel swap less",
+   "ansible": "sysctl",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": "16-sysctl.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     1,
+     0
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "krn-ip-forward",
+   "area": "kernel",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/sysctl.py",
+    "lines": "111-116",
+    "shape": "tasks"
+   },
+   "goal": "Let the host forward packets, now and after a boot",
+   "ansible": "sysctl with sysctl_set",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": "16-sysctl.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     1,
+     0
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "krn-sysctl-remove",
+   "area": "kernel",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/sysctl.py",
+    "lines": "85-88",
+    "shape": "tasks"
+   },
+   "goal": "Remove an own kernel setting",
+   "ansible": "sysctl with state absent",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "failed",
+   "result": {
+    "before": [
+     0,
+     1,
+     0
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "not reached",
+   "note": "Sinter removes only its own file; the line in /etc/sysctl.conf stays and counts at the next boot. file_merge removes it",
+   "stricter": null
+  },
+  {
+   "id": "krn-module-now",
+   "area": "kernel",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/modprobe.py",
+    "lines": "68-72",
+    "shape": "tasks"
+   },
+   "goal": "Load a kernel module with a parameter",
+   "ansible": "modprobe with params",
+   "sinter": "partly",
+   "class": "D",
+   "causes": [
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "krn-module-boot",
+   "area": "kernel",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/modprobe.py",
+    "lines": "74-79",
+    "shape": "tasks"
+   },
+   "goal": "Load a kernel module with a parameter also after a boot",
+   "ansible": "modprobe with params and persistent",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "krn-blacklist",
+   "area": "kernel",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/kernel_blacklist.py",
+    "lines": "44-47",
+    "shape": "tasks"
+   },
+   "goal": "Keep a driver from being loaded",
+   "ansible": "kernel_blacklist",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": "02-partial.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     1,
+     0
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "sel-enforcing",
+   "area": "selinux",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/selinux.py",
+    "lines": "50-53",
+    "shape": "tasks"
+   },
+   "goal": "Have SELinux enforcing now and after a boot",
+   "ansible": "selinux with policy and state",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "selinux-policy"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "sel-boolean",
+   "area": "selinux",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/seboolean.py",
+    "lines": "49-53",
+    "shape": "tasks"
+   },
+   "goal": "Let the web server open network connections",
+   "ansible": "seboolean with persistent",
+   "sinter": "yes",
+   "class": null,
+   "causes": [],
+   "status": "converted",
+   "regression": "01-converted.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     1,
+     0,
+     0
+    ],
+    "now": [
+     1,
+     0,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "sel-fcontext",
+   "area": "selinux",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/sefcontext.py",
+    "lines": "109-113",
+    "shape": "tasks"
+   },
+   "goal": "Label a directory of our own for the web server",
+   "ansible": "sefcontext, then restorecon",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "selinux-rules"
+   ],
+   "status": "refused",
+   "regression": "19-expiry-selinux-download.yml",
+   "linux": "failed",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "not reached",
+   "note": "Partial, for a target that covers rules of the policy is refused. The rule alone labels no file that exists, with both tools; restorecon after it, or relabel: true, does. New files get the type since R2, because the engine sets it",
+   "stricter": null,
+   "hand": {
+    "recipe": "examples/from-ansible/web-directory-selinux.yaml",
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "sel-port",
+   "area": "selinux",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/seport.py",
+    "lines": "74-79",
+    "shape": "tasks"
+   },
+   "goal": "Let the web server use another port under SELinux",
+   "ansible": "seport",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "selinux-rules"
+   ],
+   "status": "refused",
+   "regression": "19-expiry-selinux-download.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": "Partial because a port that the policy gives to another type is refused; 8888 is not such a port",
+   "stricter": null,
+   "hand": {
+    "recipe": "examples/from-ansible/web-directory-selinux.yaml",
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "net-static-ip",
+   "area": "network",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/nmcli.py",
+    "lines": "1225-1232",
+    "shape": "tasks"
+   },
+   "goal": "Give an interface a fixed address and gateway",
+   "ansible": "nmcli with type ethernet",
+   "sinter": "yes",
+   "class": "B",
+   "causes": [
+    "nmcli-mapping"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "net-dns",
+   "area": "network",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/nmcli.py",
+    "lines": "1245-1252",
+    "shape": "tasks"
+   },
+   "goal": "Set the DNS servers of a connection",
+   "ansible": "nmcli with dns4",
+   "sinter": "yes",
+   "class": "B",
+   "causes": [
+    "nmcli-mapping"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": null,
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "net-mtu",
+   "area": "network",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/nmcli.py",
+    "lines": "1261-1266",
+    "shape": "tasks"
+   },
+   "goal": "Set the MTU of a connection",
+   "ansible": "nmcli with mtu",
+   "sinter": "yes",
+   "class": "B",
+   "causes": [
+    "nmcli-mapping"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "net-bond",
+   "area": "network",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/nmcli.py",
+    "lines": "1340-1348",
+    "shape": "tasks"
+   },
+   "goal": "Join two network cards",
+   "ansible": "nmcli with type bond",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "network-types"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "net-bridge",
+   "area": "network",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/nmcli.py",
+    "lines": "1480-1486",
+    "shape": "tasks"
+   },
+   "goal": "Have a bridge for virtual machines",
+   "ansible": "nmcli with type bridge",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "network-types"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "net-hostname",
+   "area": "network",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/hostname.py",
+    "lines": "57-59",
+    "shape": "tasks"
+   },
+   "goal": "Set the host name",
+   "ansible": "hostname",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "documented-difference"
+   ],
+   "status": "refused",
+   "regression": "02-partial.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     0,
+     1,
+     0
+    ],
+    "now": [
+     0,
+     1,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "sys-timezone",
+   "area": "system",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/timezone.py",
+    "lines": "63-66",
+    "shape": "tasks"
+   },
+   "goal": "Set the time zone",
+   "ansible": "timezone",
+   "sinter": "yes",
+   "class": null,
+   "causes": [],
+   "status": "converted",
+   "regression": "01-converted.yml",
+   "linux": "passed",
+   "result": {
+    "before": [
+     1,
+     0,
+     0
+    ],
+    "now": [
+     1,
+     0,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "sys-hwclock",
+   "area": "system",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/timezone.py",
+    "lines": "68-71",
+    "shape": "tasks"
+   },
+   "goal": "Set the zone and keep the hardware clock in UTC",
+   "ansible": "timezone with hwclock",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "hardware-clock"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "sys-locale",
+   "area": "system",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/locale_gen.py",
+    "lines": "49-52",
+    "shape": "tasks"
+   },
+   "goal": "Have a language available",
+   "ansible": "locale_gen",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "locale-generation"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "cron-hours",
+   "area": "scheduled work",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/cron.py",
+    "lines": "171-176",
+    "shape": "tasks"
+   },
+   "goal": "Run a job at two hours of the day",
+   "ansible": "cron in the crontab of root",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "timer-instead"
+   ],
+   "status": "open",
+   "regression": "03-unconverted.yml",
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": null,
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "cron-reboot",
+   "area": "scheduled work",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/cron.py",
+    "lines": "183-187",
+    "shape": "tasks"
+   },
+   "goal": "Run a job after every boot",
+   "ansible": "cron with special_time reboot",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "timer-instead"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "cron-file",
+   "area": "scheduled work",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/cron.py",
+    "lines": "202-210",
+    "shape": "tasks"
+   },
+   "goal": "Run a job as another account at given hours",
+   "ansible": "cron with cron_file",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "timer-instead"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": null,
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "cron-var",
+   "area": "scheduled work",
+   "source": {
+    "repo": "ansible",
+    "path": "lib/ansible/modules/cron.py",
+    "lines": "189-193",
+    "shape": "tasks"
+   },
+   "goal": "Set the search path of the jobs",
+   "ansible": "cron with env",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "timer-instead"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "cron-at",
+   "area": "scheduled work",
+   "source": {
+    "repo": "ansible.posix",
+    "path": "plugins/modules/at.py",
+    "lines": "55-59",
+    "shape": "tasks"
+   },
+   "goal": "Run a command once in 20 minutes",
+   "ansible": "at",
+   "sinter": "no",
+   "class": "F",
+   "causes": [
+    "one-off-job"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "cron-logrotate",
+   "area": "scheduled work",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/logrotate.py",
+    "lines": "280-296",
+    "shape": "tasks"
+   },
+   "goal": "Rotate the logs of the web server every day",
+   "ansible": "logrotate",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "drop-in-file"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": null,
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "web-apache-module",
+   "area": "web servers",
+   "source": {
+    "repo": "community.general",
+    "path": "plugins/modules/apache2_module.py",
+    "lines": "68-71",
+    "shape": "tasks"
+   },
+   "goal": "Switch on a module of Apache on Debian",
+   "ansible": "apache2_module",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "apache-module"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     1
+    ],
+    "now": [
+     0,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": null,
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "web-doc-first-play",
+   "area": "web servers",
+   "source": {
+    "repo": "ansible-documentation",
+    "path": "docs/docsite/rst/playbook_guide/playbooks_intro.rst",
+    "lines": "43-56",
+    "shape": "play",
+    "local": [
+     "/srv/"
+    ],
+    "stubs": [
+     "templates/httpd.j2"
+    ]
+   },
+   "goal": "Web server with its configuration, and a database server in a second play",
+   "ansible": "dnf latest, template, service",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "package-update",
+    "roles-and-imports"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     1,
+     0,
+     1
+    ],
+    "now": [
+     1,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "web-doc-handlers",
+   "area": "web servers",
+   "source": {
+    "repo": "ansible-documentation",
+    "path": "docs/docsite/rst/playbook_guide/playbooks_handlers.rst",
+    "lines": "19-47",
+    "shape": "play",
+    "local": [
+     "/srv/"
+    ],
+    "stubs": [
+     "templates/httpd.j2"
+    ]
+   },
+   "goal": "Web server that restarts when its configuration changes",
+   "ansible": "dnf latest, template, service and a handler",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "package-update"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     3,
+     0,
+     1
+    ],
+    "now": [
+     3,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "web-doc-block",
+   "area": "web servers",
+   "source": {
+    "repo": "ansible-documentation",
+    "path": "docs/docsite/rst/playbook_guide/playbooks_blocks.rst",
+    "lines": "21-44",
+    "shape": "fragment",
+    "stubs": [
+     "templates/src.j2"
+    ]
+   },
+   "goal": "Install and start a web server on one distribution only",
+   "ansible": "A block with a condition and ignore_errors",
+   "sinter": "yes",
+   "class": "E",
+   "causes": [
+    "run-control",
+    "plain-block",
+    "os-condition"
+   ],
+   "status": "refused",
+   "regression": "17-task-forms.yml",
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     4
+    ],
+    "now": [
+     0,
+     0,
+     4
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "web-doc-unit-loop",
+   "area": "web servers",
+   "source": {
+    "repo": "ansible-documentation",
+    "path": "docs/docsite/rst/playbook_guide/playbooks_handlers.rst",
+    "lines": "91-111",
+    "shape": "fragment",
+    "stubs": [
+     "templates/memcached.j2",
+     "templates/apache.j2"
+    ]
+   },
+   "goal": "Unit files for two services, each restarted when changed",
+   "ansible": "template in a loop with notify of the item",
+   "sinter": "yes",
+   "class": null,
+   "causes": [
+    "handler-forms"
+   ],
+   "status": "converted",
+   "regression": null,
+   "linux": "passed",
+   "result": {
+    "before": [
+     2,
+     0,
+     1
+    ],
+    "now": [
+     3,
+     0,
+     0
+    ]
+   },
+   "purpose": "reached",
+   "note": "Seen with stand-ins for the two unit files, which the example does not contain",
+   "stricter": null
+  },
+  {
+   "id": "web-doc-listen",
+   "area": "web servers",
+   "source": {
+    "repo": "ansible-documentation",
+    "path": "docs/docsite/rst/playbook_guide/playbooks_handlers.rst",
+    "lines": "125-141",
+    "shape": "fragment"
+   },
+   "goal": "Restart two services with one signal",
+   "ansible": "Two handlers with listen",
+   "sinter": "yes",
+   "class": "E",
+   "causes": [
+    "commands",
+    "handler-forms"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     3
+    ],
+    "now": [
+     2,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "web-intro-example",
+   "area": "web servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "language_features/intro_example.yml",
+    "lines": "10-75",
+    "shape": "play",
+    "stubs": [
+     "templates/foo.j2"
+    ],
+    "licence": "not stated for this file (no LICENSE in language_features)"
+   },
+   "goal": "Web server with a configuration file, in the oldest style",
+   "ansible": "key=value arguments, an async command, a handler",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "package-update",
+    "commands",
+    "run-control",
+    "package-aliases",
+    "key-value-arguments"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     5
+    ],
+    "now": [
+     2,
+     0,
+     3
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "web-lamp-httpd",
+   "area": "web servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "lamp_simple/roles/web/tasks/install_httpd.yml",
+    "lines": "4-37",
+    "shape": "tasks",
+    "role": "lamp_simple/roles/web",
+    "vars": [
+     "lamp_simple/group_vars/all"
+    ]
+   },
+   "goal": "Web server with PHP that may reach a database, and its port opened",
+   "ansible": "yum in a loop, lineinfile on the iptables file, seboolean",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "declare-content",
+    "task-results"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     3,
+     0,
+     2
+    ],
+    "now": [
+     3,
+     0,
+     2
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "web-lamp7-httpd",
+   "area": "web servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "lamp_simple_rhel7/roles/web/tasks/install_httpd.yml",
+    "lines": "4-26",
+    "shape": "tasks",
+    "vars": [
+     "lamp_simple_rhel7/group_vars/all"
+    ],
+    "plugin": true
+   },
+   "goal": "The same with firewalld",
+   "ansible": "yum, service, firewalld, seboolean",
+   "sinter": "yes",
+   "class": "D",
+   "causes": [
+    "firewalld-plugin",
+    "documented-difference",
+    "key-value-arguments"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "failed",
+   "result": {
+    "before": [
+     0,
+     0,
+     6
+    ],
+    "now": [
+     5,
+     1,
+     0
+    ]
+   },
+   "purpose": "not reached",
+   "note": "EL 9 has no package php-mysql, so both tools stop there; the other packages are installed",
+   "stricter": null
+  },
+  {
+   "id": "web-wp7-nginx",
+   "area": "web servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "wordpress-nginx_rhel7/roles/nginx/tasks/main.yml",
+    "lines": "2-14",
+    "shape": "tasks",
+    "role": "wordpress-nginx_rhel7/roles/nginx",
+    "vars": [
+     "wordpress-nginx_rhel7/group_vars/all"
+    ],
+    "plugin": true
+   },
+   "goal": "nginx with the site of an application and an open port",
+   "ansible": "yum, template, firewalld, service",
+   "sinter": "yes",
+   "class": "B",
+   "causes": [
+    "firewalld-plugin",
+    "run-control",
+    "handler-forms",
+    "key-value-arguments"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     5
+    ],
+    "now": [
+     2,
+     1,
+     2
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "web-wp7-php",
+   "area": "web servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "wordpress-nginx_rhel7/roles/php-fpm/tasks/main.yml",
+    "lines": "2-22",
+    "shape": "tasks",
+    "role": "wordpress-nginx_rhel7/roles/php-fpm",
+    "vars": [
+     "wordpress-nginx_rhel7/group_vars/all"
+    ]
+   },
+   "goal": "PHP application server without its default pool",
+   "ansible": "yum in a loop, a command that renames a file, template",
+   "sinter": "yes",
+   "class": "E",
+   "causes": [
+    "commands",
+    "key-value-arguments",
+    "directory-destination"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     4
+    ],
+    "now": [
+     3,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "web-wp7-app",
+   "area": "web servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "wordpress-nginx_rhel7/roles/wordpress/tasks/main.yml",
+    "lines": "2-60",
+    "shape": "tasks",
+    "role": "wordpress-nginx_rhel7/roles/wordpress",
+    "vars": [
+     "wordpress-nginx_rhel7/group_vars/all"
+    ]
+   },
+   "goal": "WordPress from an archive with database, own account and SELinux labels",
+   "ansible": "get_url, command tar, mysql_db, mysql_user, template, file recurse, sefcontext",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "unpack",
+    "download",
+    "databases",
+    "tree",
+    "selinux-rules",
+    "template-expressions",
+    "commands",
+    "run-control"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     19
+    ],
+    "now": [
+     3,
+     0,
+     16
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "web-tomcat",
+   "area": "web servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "tomcat-standalone/roles/tomcat/tasks/main.yml",
+    "lines": "2-53",
+    "shape": "tasks",
+    "role": "tomcat-standalone/roles/tomcat",
+    "vars": [
+     "tomcat-standalone/group_vars/tomcat-servers"
+    ],
+    "plugin": true
+   },
+   "goal": "Tomcat from an archive with own account, configuration and open ports",
+   "ansible": "get_url, command tar, file recurse, template, firewalld",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "unpack",
+    "download",
+    "tree",
+    "template-expressions",
+    "firewalld-plugin",
+    "audit-instead",
+    "key-value-arguments",
+    "os-condition"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     17
+    ],
+    "now": [
+     8,
+     2,
+     7
+    ]
+   },
+   "purpose": "not reached",
+   "note": "By hand: a directory per version, settings and data outside it, a systemd unit; the program belongs to root, so no recursive owner. Seen on hosts without opening the port, which the firewalld plugin does, so not counted as seen",
+   "stricter": null,
+   "hand": {
+    "recipe": "examples/from-ansible/tomcat.yaml",
+    "linux": "not run"
+   }
+  },
+  {
+   "id": "web-jboss",
+   "area": "web servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "jboss-standalone/roles/jboss-standalone/tasks/main.yml",
+    "lines": "2-99",
+    "shape": "tasks",
+    "role": "jboss-standalone/roles/jboss-standalone",
+    "vars": [
+     "jboss-standalone/group_vars/all"
+    ],
+    "plugin": true
+   },
+   "goal": "JBoss from an archive with own account and start script",
+   "ansible": "get_url, unarchive, file recurse, copy, firewalld",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "unpack",
+    "download",
+    "tree",
+    "template-expressions",
+    "firewalld-plugin",
+    "commands"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     6,
+     1,
+     10
+    ],
+    "now": [
+     8,
+     2,
+     7
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "web-haproxy",
+   "area": "web servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "lamp_haproxy/roles/haproxy/tasks/main.yml",
+    "lines": "4-12",
+    "shape": "tasks",
+    "role": "lamp_haproxy/roles/haproxy",
+    "vars": [
+     "lamp_haproxy/group_vars/all",
+     "lamp_haproxy/group_vars/lbservers"
+    ]
+   },
+   "goal": "Load balancer for a group of web servers",
+   "ansible": "yum, template with a loop over a host group, service",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "template-expressions",
+    "key-value-arguments"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     5
+    ],
+    "now": [
+     4,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null,
+   "hand": {
+    "recipe": "examples/from-ansible/load-balancer.yaml",
+    "linux": "passed"
+   }
+  },
+  {
+   "id": "web-app-checkout",
+   "area": "web servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "lamp_simple/roles/web/tasks/copy_code.yml",
+    "lines": "5-13",
+    "shape": "tasks",
+    "role": "lamp_simple/roles/web",
+    "vars": [
+     "lamp_simple/group_vars/all"
+    ]
+   },
+   "goal": "Application code from git and a start page",
+   "ansible": "git and template",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "version-control",
+    "template-expressions"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     1,
+     0,
+     2
+    ],
+    "now": [
+     1,
+     0,
+     2
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "web-site-roles",
+   "area": "web servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "lamp_simple/site.yml",
+    "lines": "1-end",
+    "shape": "play"
+   },
+   "goal": "A whole site of three groups of hosts",
+   "ansible": "Three plays that only name roles",
+   "sinter": "yes",
+   "class": "B",
+   "causes": [
+    "roles-and-imports"
+   ],
+   "status": "proposed",
+   "regression": "04-constructs.yml",
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     3
+    ],
+    "now": [
+     0,
+     0,
+     3
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "db-lamp-mysql",
+   "area": "database servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "lamp_simple/roles/db/tasks/main.yml",
+    "lines": "4-54",
+    "shape": "tasks",
+    "role": "lamp_simple/roles/db",
+    "vars": [
+     "lamp_simple/group_vars/all",
+     "lamp_simple/group_vars/dbservers"
+    ]
+   },
+   "goal": "MySQL with a database and an account for the application",
+   "ansible": "yum, seboolean, template, service, mysql_db, mysql_user",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "databases",
+    "declare-content",
+    "task-results"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     5,
+     0,
+     4
+    ],
+    "now": [
+     5,
+     0,
+     4
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "db-lamp7-mariadb",
+   "area": "database servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "lamp_simple_rhel7/roles/db/tasks/main.yml",
+    "lines": "4-37",
+    "shape": "tasks",
+    "role": "lamp_simple_rhel7/roles/db",
+    "vars": [
+     "lamp_simple_rhel7/group_vars/all",
+     "lamp_simple_rhel7/group_vars/dbservers"
+    ],
+    "plugin": true
+   },
+   "goal": "The same with MariaDB and firewalld",
+   "ansible": "yum, file, template, service, mysql_db, mysql_user",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "databases",
+    "firewalld-plugin",
+    "documented-difference",
+    "key-value-arguments"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     11
+    ],
+    "now": [
+     7,
+     2,
+     2
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "db-wp7-mariadb",
+   "area": "database servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "wordpress-nginx_rhel7/roles/mariadb/tasks/main.yml",
+    "lines": "4-28",
+    "shape": "tasks",
+    "role": "wordpress-nginx_rhel7/roles/mariadb",
+    "vars": [
+     "wordpress-nginx_rhel7/group_vars/all"
+    ],
+    "plugin": true
+   },
+   "goal": "MariaDB with its configuration, log file and open port",
+   "ansible": "yum, seboolean, template, file, service, firewalld",
+   "sinter": "yes",
+   "class": "B",
+   "causes": [
+    "firewalld-plugin",
+    "run-control",
+    "documented-difference",
+    "key-value-arguments"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     7
+    ],
+    "now": [
+     5,
+     1,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "db-postgresql",
+   "area": "database servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "language_features/postgresql.yml",
+    "lines": "9-44",
+    "shape": "play",
+    "licence": "not stated for this file (no LICENSE in language_features)"
+   },
+   "goal": "PostgreSQL with a database and an account with few rights",
+   "ansible": "apt, postgresql_db, postgresql_user, postgresql_privs",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "databases",
+    "roles-and-imports",
+    "key-value-arguments"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     6
+    ],
+    "now": [
+     1,
+     0,
+     5
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "db-mysql",
+   "area": "database servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "language_features/mysql.yml",
+    "lines": "6-18",
+    "shape": "play",
+    "licence": "not stated for this file (no LICENSE in language_features)"
+   },
+   "goal": "Database and accounts of MySQL",
+   "ansible": "mysql_user, mysql_db",
+   "sinter": "no",
+   "class": "A",
+   "causes": [
+    "databases"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     3
+    ],
+    "now": [
+     0,
+     0,
+     3
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "db-mongod",
+   "area": "database servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "mongodb/roles/mongod/tasks/main.yml",
+    "lines": "4-42",
+    "shape": "tasks",
+    "role": "mongodb/roles/mongod",
+    "vars": [
+     "mongodb/group_vars/all"
+    ]
+   },
+   "goal": "MongoDB with a data directory, key and replica set",
+   "ansible": "file, template, copy, command, shell",
+   "sinter": "partly",
+   "class": "C",
+   "causes": [
+    "template-expressions",
+    "commands",
+    "task-results"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     10
+    ],
+    "now": [
+     2,
+     0,
+     8
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "db-memcached",
+   "area": "database servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "tomcat-memcached-failover/roles/memcached/tasks/main.yml",
+    "lines": "2-14",
+    "shape": "tasks",
+    "role": "tomcat-memcached-failover/roles/memcached",
+    "vars": [
+     "tomcat-memcached-failover/group_vars/all"
+    ],
+    "licence": "MIT (LICENSE.md of the example)"
+   },
+   "goal": "Cache server with its own start script",
+   "ansible": "yum, template, service",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "template-expressions",
+    "documented-difference",
+    "key-value-arguments"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     5
+    ],
+    "now": [
+     4,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "db-rabbitmq",
+   "area": "database servers",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "language_features/rabbitmq.yml",
+    "lines": "2-42",
+    "shape": "play",
+    "licence": "not stated for this file (no LICENSE in language_features)"
+   },
+   "goal": "Message broker from the vendor's repository with accounts",
+   "ansible": "apt_repository, apt_key, apt, rabbitmq_user",
+   "sinter": "partly",
+   "class": "A",
+   "causes": [
+    "databases",
+    "apt-sources",
+    "download",
+    "key-value-arguments"
+   ],
+   "status": "proposed",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     9
+    ],
+    "now": [
+     2,
+     1,
+     6
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "base-ntp",
+   "area": "base configuration",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "lamp_simple/roles/common/tasks/main.yml",
+    "lines": "4-22",
+    "shape": "tasks",
+    "role": "lamp_simple/roles/common",
+    "vars": [
+     "lamp_simple/group_vars/all"
+    ]
+   },
+   "goal": "Time service with our own server",
+   "ansible": "yum, template with one variable, service and a handler",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "retired-package",
+    "address-literal"
+   ],
+   "status": "open",
+   "regression": "17-task-forms.yml",
+   "linux": "failed",
+   "result": {
+    "before": [
+     3,
+     0,
+     1
+    ],
+    "now": [
+     4,
+     0,
+     0
+    ]
+   },
+   "purpose": "not reached",
+   "note": "EL 9 has no package ntp, so both tools stop at the first task; chrony replaces it (own playbook 14)",
+   "stricter": null
+  },
+  {
+   "id": "base-ntp-doc",
+   "area": "base configuration",
+   "source": {
+    "repo": "ansible-documentation",
+    "path": "docs/docsite/rst/tips_tricks/sample_setup.rst",
+    "lines": "176-195",
+    "shape": "tasks",
+    "handlers": "docs/docsite/rst/tips_tricks/sample_setup.rst:203-206",
+    "stubs": [
+     "templates/ntp.conf.j2"
+    ]
+   },
+   "goal": "Time service, as the sample of the documentation shows",
+   "ansible": "yum, template, service and a handler, with tags",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "retired-package"
+   ],
+   "status": "open",
+   "regression": "14-chrony.yml",
+   "linux": "failed",
+   "result": {
+    "before": [
+     4,
+     0,
+     0
+    ],
+    "now": [
+     4,
+     0,
+     0
+    ]
+   },
+   "purpose": "not reached",
+   "note": "EL 9 has no package ntp, so both tools stop at the first task; chrony replaces it (own playbook 14)",
+   "stricter": null
+  },
+  {
+   "id": "base-repos",
+   "area": "base configuration",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "wordpress-nginx_rhel7/roles/common/tasks/main.yml",
+    "lines": "2-24",
+    "shape": "tasks",
+    "role": "wordpress-nginx_rhel7/roles/common",
+    "vars": [
+     "wordpress-nginx_rhel7/group_vars/all"
+    ]
+   },
+   "goal": "Vendor repositories, their keys and firewalld",
+   "ansible": "copy into directories, yum, service",
+   "sinter": "yes",
+   "class": "E",
+   "causes": [
+    "same-object-twice",
+    "directory-destination",
+    "key-value-arguments"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     8
+    ],
+    "now": [
+     5,
+     0,
+     3
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "base-monitoring",
+   "area": "base configuration",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "lamp_haproxy/roles/nagios/tasks/main.yml",
+    "lines": "4-41",
+    "shape": "tasks",
+    "role": "lamp_haproxy/roles/nagios",
+    "vars": [
+     "lamp_haproxy/group_vars/all"
+    ]
+   },
+   "goal": "Monitoring server with its object files",
+   "ansible": "yum in a loop, copy, template in a loop, service",
+   "sinter": "yes",
+   "class": "C",
+   "causes": [
+    "template-expressions",
+    "directory-destination",
+    "key-value-arguments"
+   ],
+   "status": "open",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     9
+    ],
+    "now": [
+     8,
+     0,
+     1
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  },
+  {
+   "id": "base-user-doc",
+   "area": "base configuration",
+   "source": {
+    "repo": "ansible-examples",
+    "path": "language_features/user_commands.yml",
+    "lines": "5-38",
+    "shape": "play",
+    "licence": "not stated for this file (no LICENSE in language_features)"
+   },
+   "goal": "Make, change and remove an account",
+   "ansible": "user, seven times for the same account",
+   "sinter": "yes",
+   "class": "E",
+   "causes": [
+    "same-object-twice",
+    "key-value-arguments"
+   ],
+   "status": "refused",
+   "regression": null,
+   "linux": "not run",
+   "result": {
+    "before": [
+     0,
+     0,
+     7
+    ],
+    "now": [
+     0,
+     0,
+     7
+    ]
+   },
+   "purpose": "not reached",
+   "note": null,
+   "stricter": null
+  }
+ ]
+}

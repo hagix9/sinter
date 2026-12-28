@@ -51,6 +51,8 @@ them (findings F-1 and A-1, re-checks S-1 to S-5):
 - the `selinux_boolean` type (new in v1.22.0: a boolean can weaken
   SELinux confinement, and the type has not been reviewed for the approval
   path);
+- the `selinux_fcontext` and `selinux_port` types (new in v1.25.0, for the
+  same reason);
 - a `path` built from variables whose value, once the variables are applied,
   is an always-refused path (such as a `.ssh` directory) or lies outside the
   path allow-list: v1.17.0 checked the path as written, with `{{ … }}`, so a
@@ -218,7 +220,17 @@ limited to an nginx configuration. Try it in a test VM first.
 
 7. **Publish a recipe**: put it in `/etc/sinter/recipes` (owned by root, not
    writable by others). Only published recipes can be requested; MCP
-   cannot send recipe text of its own.
+   cannot send recipe text of its own. The client can read the text of a
+   published file (`sinter_get_recipe`), so put no secret in one. A file that
+   declares anything `sensitive`, or that cannot be parsed, is not returned
+   at all.
+
+   :::caution
+   Sinter cannot recognize a plain secret that has no `sensitive` mark. A
+   password written as an ordinary value in a published recipe or variables
+   file is returned to the client, and through the tunnel to ChatGPT, like any
+   other text. Read a file for such values before you publish it.
+   :::
 
 8. **Start the runner**: `sudo systemctl enable --now sinter-runner`.
 
@@ -327,7 +339,8 @@ refuses to run on any deviation.
 - Before approval, the client can withdraw its request
   (`sinter_withdraw_request`).
 - `sinter_request_cancel` only records a wish; you see it in
-  `sinter approve --list`. It stops nothing.
+  `sinter approve --list`. It stops nothing. At most 100 wishes for runs that
+  do not exist (yet) are kept; after that, new ones are refused.
 - You stop approved work with a signed cancellation:
 
   ```sh
@@ -408,8 +421,10 @@ sudo sh -c 'grep -HE "^ *(\[targets\.|host *=|port *=|host_key_sha256 *=)" /var/
 ssh-keyscan -t ed25519 web01.example.com 192.0.2.10
 ```
 
-`sinter apply` on the terminal takes no host lock at all: do not run it against a host
-that a runner may be changing.
+From v1.25.0 the runner and `sinter apply` also take a
+[lock on the machine itself](/en/reference/cli/#the-host-lock-of-apply), which covers this case
+too when both work as root: the second one is refused with `host_lock_busy`, and its approval is spent. It is not
+complete mutual exclusion; see there what it does not hold back.
 :::
 
 ## When a run is indeterminate

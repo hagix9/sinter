@@ -1,0 +1,45 @@
+# An application from a tar archive on a web server, checked by its SHA-256
+# (needs Sinter v1.25.0 or later). REPLACE the addresses and both digests: the
+# ones here are examples and nothing is there.
+#
+# The managed host downloads the archive with curl, over https only. It is
+# kept only when it has the digest; a failed download leaves what was there.
+# The archive is unpacked into a new directory. Links that lead out, unsafe
+# names and setuid files are refused before anything is at the path.
+#
+# A new version gets a new directory and a new digest, so the old
+# version stays until you remove it. Point the service (or a link) at the new one
+# in a step of its own.
+# plan and audit download nothing.
+#
+#   sinter apply examples/recipes/app-from-archive.yaml --host <host> --sudo
+version: 1
+
+resources:
+  - id: dist
+    type: directory
+    with:
+      path: /opt/dist
+      owner: root
+      group: root
+      mode: "0755"
+
+  - id: app_archive
+    type: file
+    depends_on: [dist]
+    with:
+      path: /opt/dist/app-1.4.tar.gz
+      url: https://dl.example.com/app-1.4.tar.gz
+      sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+      owner: root
+      group: root
+      mode: "0644"
+
+  - id: app
+    type: directory
+    depends_on: [app_archive]
+    with:
+      path: /opt/app-1.4
+      archive: /opt/dist/app-1.4.tar.gz
+      sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+      strip_top: true

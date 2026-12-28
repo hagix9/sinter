@@ -189,13 +189,39 @@ pub(crate) fn choose(
 }
 
 /// What [`load_one`] found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
+#[cfg_attr(not(feature = "api"), allow(dead_code))]
 pub(crate) enum Loaded {
     /// A format-1 plugin, now in the set.
     Programs,
     /// A valid API plugin (format 2, `transport = "https"`), not in the set:
-    /// this Sinter cannot run it.
-    Api,
+    /// only `--api` uses it. With the digest of its catalog file.
+    Api(Box<super::api::ApiPlugin>, String),
+}
+
+/// Read and check one installed API plugin for a run with `--api`: the same
+/// stores, pins and rules as [`load_one`], and nothing else is loaded.
+#[cfg(feature = "api")]
+pub(crate) fn load_api(
+    root: &TrustedDir,
+    r: &PluginRef,
+    dev: bool,
+) -> Result<(super::api::ApiPlugin, String)> {
+    let stores = Stores::open(root, dev, &mut |_| {})?;
+    let trust = super::read_trust(root, stores.any(), &mut |_| {})?;
+    let kind = choose(r, &trust, &stores, super::FIRST_PARTY_CATALOGS)?;
+    let mut set = PluginSet::default();
+    let loaded = match kind {
+        Some(k) => load_one(root, &stores, k, r, &mut set, &mut |_| {})?,
+        None => Loaded::Programs,
+    };
+    match loaded {
+        Loaded::Api(p, sha256) => Ok((*p, sha256)),
+        Loaded::Programs => Err(refuse(format!(
+            "{}@{} is not an external API plugin, so --api cannot use it",
+            r.id, r.version
+        ))),
+    }
 }
 
 /// Load one store plugin into `set` (Δ §2.3 steps 1-5).
@@ -247,7 +273,7 @@ pub(crate) fn load_one(
             )));
         }
         tpstore::check_api_records(&adm)?;
-        super::api::verify::check_one(&super::api::ApiFiles {
+        let api = super::api::verify::check_one(&super::api::ApiFiles {
             catalog: &c.bytes,
             catalog_shown: &cshown,
             plugin: &p.bytes,
@@ -255,7 +281,7 @@ pub(crate) fn load_one(
             id: &pin.id,
             version: &pin.version,
         })?;
-        return Ok(Loaded::Api);
+        return Ok(Loaded::Api(Box::new(api), c.sha256));
     }
     if v2::header_format(&p.bytes, &pshown)? != 1 {
         return Err(refuse(format!(

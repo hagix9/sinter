@@ -3,7 +3,7 @@
 # `sinter plan` against a test host, before any apply.
 # Source: 10-new-features.yml (sha256 6e7b25c03aac053f8c2aaf8d82890403c1218369164edd7a880835757325552a)
 # Report: 10-new-features.report.json
-# Result: INCOMPLETE: 17 converted, 0 partial, 24 unconverted of 41 items. This recipe does NOT do everything the playbook does.
+# Result: INCOMPLETE: 15 converted, 2 partial, 24 unconverted of 41 items. This recipe does NOT do everything the playbook does.
 # Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
 # Play 1: The play uses become: run sinter plan, apply and audit with --sudo.
 version: 1
@@ -28,7 +28,7 @@ resources:
       name: "vim-enhanced"
       state: "present"
       install_weak_deps: true
-  # [3] 10-new-features.yml:18 task "Weak dependencies on removal" (dnf) CONVERTED
+  # [3] 10-new-features.yml:18 task "Weak dependencies on removal" (dnf) PARTIAL: package_dependents_not_removed (Ansible's package manager also removes what depends on the package; Sinter removes exactly this package and stops with an error when an installed package depends on it. Add those packages, each with state: absent, before it)
   - id: "pkg-cockpit"
     type: package
     with:
@@ -43,7 +43,7 @@ resources:
       name: "nginx"
       state: "present"
       install_recommends: false
-  # [7] 10-new-features.yml:37 task "Recommends on removal" (apt) CONVERTED
+  # [7] 10-new-features.yml:37 task "Recommends on removal" (apt) PARTIAL: package_dependents_not_removed (Ansible's package manager also removes what depends on the package; Sinter removes exactly this package and stops with an error when an installed package depends on it. Add those packages, each with state: absent, before it)
   - id: "pkg-apache2"
     type: package
     with:
@@ -58,6 +58,7 @@ resources:
     with:
       name: "debug-shell"
       masked: true
+    depends_on: ["pkg-httpd", "pkg-tmux", "pkg-vim-enhanced", "pkg-nginx"]
   # [12] 10-new-features.yml:59 task "Stop, disable and mask cups" (systemd_service) CONVERTED
   - id: "svc-cups-service"
     type: service
@@ -66,6 +67,7 @@ resources:
       state: "stopped"
       enabled: false
       masked: true
+    depends_on: ["pkg-httpd", "pkg-tmux", "pkg-vim-enhanced", "pkg-nginx"]
   # [13] 10-new-features.yml:65 task "Unmask and start postfix" (systemd) CONVERTED
   - id: "svc-postfix"
     type: service
@@ -74,6 +76,7 @@ resources:
       state: "running"
       enabled: true
       masked: false
+    depends_on: ["pkg-httpd", "pkg-tmux", "pkg-vim-enhanced", "pkg-nginx"]
   # [14] 10-new-features.yml:71 task "Mask and start" (systemd) UNCONVERTED: masked_conflict (masked: true with state: started; a masked unit cannot be started)
   # [15] 10-new-features.yml:76 task "Mask and enable" (systemd) UNCONVERTED: masked_conflict (masked: true with enabled: true; a masked unit cannot be enabled)
   # [16] 10-new-features.yml:81 task "Mask the SSH server" (systemd) UNCONVERTED: masked_ssh_unit (Sinter refuses to mask the SSH server unit: it would cut remote management at the next restart or boot)
@@ -84,6 +87,7 @@ resources:
     with:
       name: "ssh.service"
       masked: false
+    depends_on: ["pkg-httpd", "pkg-tmux", "pkg-vim-enhanced", "pkg-nginx"]
   # [19] 10-new-features.yml:93 task "Mask a unit with a bad name" (systemd) UNCONVERTED: masked_unit_name (masked needs a plain unit file name: [A-Za-z0-9:_.@-], not starting with . or -)
   # [20] 10-new-features.yml:97 task "Masked through the service module" (service) UNCONVERTED: unsupported_argument (masked), nothing_to_declare
   # [21] 10-new-features.yml:101 task "Mask as text" (systemd) UNCONVERTED: unsupported_value (masked)

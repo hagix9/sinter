@@ -280,6 +280,44 @@ fn another_boot_or_hostname_stops_the_apply_before_any_change() {
     }
 }
 
+/// The apply of an approval takes the lock of the host once the host is
+/// known to be that of the re-plan, and before it changes anything.
+#[test]
+fn an_approved_apply_takes_the_lock_of_the_right_host_only() {
+    use sinter::applylock::{Request, BUSY};
+    let d = tempfile::tempdir().unwrap();
+    let model = load_model(&controller_recipe(d.path())).unwrap();
+    let locked = |t: &FakeTarget, a: Approved| {
+        Engine::new_approved_apply_locked(
+            model.clone(),
+            opts(Mode::Apply, t.clone()),
+            Arc::new(NoopSink),
+            a.snap,
+            a.plan,
+            Request::new("run-a"),
+        )?
+        .run()
+    };
+    let mut renamed = target();
+    renamed.hostname = "other.test".into();
+    let e = locked(&renamed, replan(&model, target()).1).err().unwrap();
+    assert!(
+        e.message.starts_with("snapshot_host_changed"),
+        "{}",
+        e.message
+    );
+    assert!(renamed.host_lock.state().marks.is_empty());
+    assert_eq!(renamed.host_lock.state().taken, 0);
+    let t = target();
+    t.host_lock.state().holder = Some("run-x".into());
+    let e = locked(&t, replan(&model, t.clone()).1).err().unwrap();
+    assert_eq!(e.code, Some(BUSY));
+    t.host_lock.state().holder = None;
+    let r = locked(&t, replan(&model, t.clone()).1).unwrap();
+    assert!(file_on(&r, "/etc/app/app.conf").is_some());
+    assert_eq!(t.host_lock.state().taken, 1);
+}
+
 /// AUDIT-F1F4 D-2: the re-plan of an approval path always reads `boot.id`
 /// (whatever the recipe references) and fails closed without it.
 #[test]

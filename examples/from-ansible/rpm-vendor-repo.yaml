@@ -1,0 +1,37 @@
+# A vendor's RPM repository and its signing key, then a package from it.
+# For playbooks with rpm_key and yum_repository.
+#
+# The key is downloaded once and kept only when it has the digest you checked;
+# dnf imports it when it installs the first package of this repository and
+# refuses a package that another key signed. rpm_key would trust the key for
+# every package of the host at once.
+#
+# REPLACE the addresses, the digest and the name of the package.
+version: 1
+
+resources:
+  - id: vendor_key
+    type: file
+    with:
+      path: /etc/pki/rpm-gpg/RPM-GPG-KEY-vendor
+      url: https://dl.example.com/RPM-GPG-KEY-vendor
+      sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+      owner: root
+      group: root
+      mode: "0644"
+
+  - id: vendor_repo
+    type: dnf_repository
+    depends_on: [vendor_key]
+    with:
+      name: vendor
+      description: Packages of the vendor
+      baseurl: https://dl.example.com/rpm/
+      enabled: true
+      gpgcheck: true
+      gpgkey: file:///etc/pki/rpm-gpg/RPM-GPG-KEY-vendor
+
+  - id: vendor_package
+    type: package
+    depends_on: [vendor_repo]
+    with: { name: vendor-tool, state: present }

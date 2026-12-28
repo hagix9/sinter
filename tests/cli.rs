@@ -109,7 +109,7 @@ fn apply_failure_exits_five() {
         "version: 1\nresources:\n  - id: c\n    type: command\n    with:\n      program: /bin/false\n",
     );
     let out = Command::new(bin())
-        .args(["apply", recipe.to_str().unwrap()])
+        .args(["apply", recipe.to_str().unwrap(), "--host-lock-wait", "120"])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(5));
@@ -183,9 +183,22 @@ resources:
         vec!["plan", recipe.to_str().unwrap()],
         vec!["plan", recipe.to_str().unwrap(), "--verbose"],
         vec!["plan", recipe.to_str().unwrap(), "--format", "json"],
-        vec!["apply", recipe.to_str().unwrap()],
-        vec!["apply", recipe.to_str().unwrap(), "--verbose"],
-        vec!["apply", recipe.to_str().unwrap(), "--format", "json"],
+        vec!["apply", recipe.to_str().unwrap(), "--host-lock-wait", "120"],
+        vec![
+            "apply",
+            recipe.to_str().unwrap(),
+            "--verbose",
+            "--host-lock-wait",
+            "120",
+        ],
+        vec![
+            "apply",
+            recipe.to_str().unwrap(),
+            "--format",
+            "json",
+            "--host-lock-wait",
+            "120",
+        ],
     ] {
         let out = Command::new(bin()).args(&args).output().unwrap();
         let combined = format!(
@@ -214,7 +227,7 @@ fn apply_indeterminate_exits_six() {
         "version: 1\nresources:\n  - id: c\n    type: command\n    with:\n      program: /bin/sleep\n      args: [\"30\"]\n      timeout_seconds: 1\n",
     );
     let out = Command::new(bin())
-        .args(["apply", recipe.to_str().unwrap()])
+        .args(["apply", recipe.to_str().unwrap(), "--host-lock-wait", "120"])
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(6), "{:?}", out);

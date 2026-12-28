@@ -1,0 +1,81 @@
+# Synthetic playbook written for the Sinter converter tests: the other ways
+# to write a task that v1.25.0 reads.
+- name: Task forms
+  hosts: all
+  become: true
+  vars:
+    ntp_server: 192.0.2.10
+    app_dir: /srv/app
+  tasks:
+    # key=value arguments
+    - name: Install packages
+      yum: name={{ item }} state=present
+      with_items: [httpd, mod_ssl]
+    - name: Application directory
+      file: path={{ app_dir }} state=directory owner=root group=root mode=755
+    - name: Message of the day
+      copy: content="managed by hand = no" dest='/etc/motd' mode=0644
+    - name: Start httpd
+      service: >
+        name=httpd state=started
+        enabled=yes
+      notify: restart httpd
+
+    # An address without quotes, a destination directory
+    - name: Time servers
+      template:
+        src: 17-time.conf.j2
+        dest: /etc/chrony.d/
+        mode: u=rw,g=r,o=r
+    - name: Host names
+      blockinfile:
+        path: /etc/hosts
+        marker: "# {mark} SINTER MANAGED BLOCK {{ item.name }}"
+        block: "{{ item.ip }} {{ item.name }}"
+      loop:
+        - { name: host1, ip: 192.0.2.21 }
+        - { name: host2, ip: 192.0.2.22 }
+
+    # Blocks that only group tasks
+    - name: Rocky and RHEL
+      when: ansible_distribution == 'Rocky' or ansible_distribution == 'RedHat'
+      tags: [el]
+      block:
+        - name: Repository tools
+          dnf: { name: dnf-utils }
+        - name: Newer releases
+          when: ansible_facts['distribution_major_version'] | int >= 9
+          block:
+            - name: Crypto tools
+              dnf: { name: crypto-policies-scripts }
+              when: ansible_facts['os_family'] == 'RedHat'
+
+    # sudo rules
+    - name: Backup may run its script
+      community.general.sudoers:
+        name: allow-backup
+        user: backup
+        commands: /usr/local/bin/backup
+    - name: Operators with their own password
+      community.general.sudoers:
+        name: operators
+        group: operators
+        host: web01
+        runas: www
+        nopassword: false
+        noexec: true
+        setenv: true
+        validation: required
+        defaults: ["!requiretty"]
+        commands: [/usr/bin/systemctl reload httpd, /usr/bin/journalctl]
+    - name: Old rule
+      community.general.sudoers: { name: old-rule, state: absent }
+
+    # Partial: the key also matches lines with blanks
+    - name: SELinux at boot
+      lineinfile: { path: /etc/selinux/config, regexp: '^SELINUX=', line: SELINUX=enforcing }
+    - name: Listen address
+      lineinfile: { path: /etc/app.conf, regexp: '^Listen ', line: Listen 8080 }
+  handlers:
+    - name: restart httpd
+      service: name=httpd state=restarted

@@ -104,7 +104,7 @@ fn exited(code: i32, stdout: &str, stderr: &str) -> Output {
     }
 }
 
-const STAGED: &str = ".sinter-stage.AbCd1234 3000000001 2049:50 2049:51\n";
+const STAGED: &str = ".sinter-stage.AbCd1234 3000000001 2049:50 2049:51 -\n";
 
 // ---------------------------------------------------------------------------
 // the script is a constant; values are arguments
@@ -590,7 +590,9 @@ fn a_stage_answer_that_is_not_understood_writes_nothing_more() {
         "",
         "garbage\n",
         ".sinter-stage.AbCd1234 - 2049:1\n",
-        ".sinter-stage.A/b - 2049:1 2049:2\n",
+        ".sinter-stage.A/b - 2049:1 2049:2 -\n",
+        ".sinter-stage.AbCd1234 - 2049:1 2049:2\n",
+        ".sinter-stage.AbCd1234 - 2049:1 2049:2 perhaps\n",
     ] {
         let t = base().with_observations("sh", vec![exited(0, bad, "")]);
         let r = apply(&file_body("/tmp/example.conf"), t);

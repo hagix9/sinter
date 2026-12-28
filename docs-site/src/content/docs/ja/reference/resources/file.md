@@ -27,6 +27,10 @@ description: 通常ファイルの内容とメタデータを管理する。
 | `state` | いいえ | string | `present` | `present` または `absent`。 |
 | `content` | いいえ | string、または `{ secret: <path> }` | — | リテラルな内容、または暗号化されたシークレット（[sinter secrets](/ja/reference/secrets/#レシピでシークレットを使う) を参照）。`source` とは排他。 |
 | `source` | いいえ | string | — | `path` にコピーするコントローラ側ファイル。相対パスはレシピファイルのディレクトリから解決されます。`content` とは排他。v1.18.0 から、実行が最初に必要としたときに読み込みごとに一度だけ読みます。上限は 16 MiB（一回の読み込みの controller ファイル全体で 64 MiB）で、切り詰めず、読み取り中に変わったものは拒否します。承認経路（`--approval`）はシンボリックリンクも拒否します。 |
+| `url` | いいえ | string | — | v1.25.0 から: 管理対象ホストが内容をダウンロードする `https` のアドレス。`sha256` が必要。`content`、`source` とは排他。[ダウンロード](#ダウンロードurl)を参照。 |
+| `sha256` | `url` と一緒に必須 | 引用符付き string | — | 内容の SHA-256。16 進 64 桁。 |
+| `max_bytes` | いいえ | integer | `104857600`（100 MiB） | `url` と一緒のときだけ: 受け入れる最大の大きさ。上限 8 GiB。 |
+| `timeout_seconds` | いいえ | integer | `300` | `url` と一緒のときだけ: ダウンロードの時間制限。1〜3600。 |
 | `owner` | いいえ | string | — | 所有者名。 |
 | `group` | いいえ | string | — | グループ名。 |
 | `mode` | いいえ | string | — | 引用符付きの 4 桁 8 進数。例: `"0644"`。 v1.20.0 からは `item` と変数の式も可（[共通の規則](/ja/reference/resources/#共通の規約)）。 |
@@ -98,6 +102,31 @@ drop-in（`sshd_config.d/*.conf`、`rsyslog.d/*.conf`）では、drop-in が解�
   `/etc/sudoers.d` のファイルは、その場合も `/usr/sbin/visudo -cf` で検査します。先に sudo を
   インストールしてください。
 
+### Ubuntu 26.04 の sudoers（sudo-rs）
+
+Ubuntu 26.04 は sudo-rs を使います。その `visudo` は、従来の sudo が受け付ける内容の一部を
+拒否します。通常の規則は使えます。ユーザーとグループ、特定のコマンドへの `NOPASSWD:`、別名、
+`secure_path`、`env_keep`、`use_pty`、`timestamp_timeout` などの設定です。次の内容は拒否され、
+何も書き込みません。
+
+- 最後の行の末尾に改行がない（`content` を `|` で書くか、`\n` で終える）
+- sudo-rs が知らない設定（`logfile`、`log_output`、`requiretty`、`syslog`、`mailto` など）
+- 正規表現、コマンドの引数のワイルドカード（最後の引数が `*` だけの場合を除く）、コマンドの
+  ダイジェスト、netgroup、アドレスで指定したホスト
+- `LOG_OUTPUT:`、`MAIL:` などのタグ、`TIMEOUT=`、`NOTBEFORE=`、`INTERCEPT:`、`ROLE=`
+- Windows の改行、UTF-8 ではない文字
+
+v1.25.0 からは、このような原因と、検査したのが sudo-rs であることをメッセージで示します。従来の
+sudo だけが知る内容を使い続けるには、Ubuntu が代替として用意している従来の sudo に切り替えて、
+もう一度 apply します。
+
+```bash
+sudo update-alternatives --set sudo /usr/bin/sudo.ws
+```
+
+切り替える間は、root のセッションを開いたままにしてください。`/etc/sudoers-rs` があると、sudo-rs は
+`/etc/sudoers` の代わりにそれを読みます。Sinter はこのファイルを sudoers として管理・検査しません。
+
 ### staging ファイルを引数の中に置く（`{{ staged }}`）
 
 `{{ staged }}` は v1.5.1 で追加されました。それより前の版は
@@ -126,6 +155,46 @@ staging ファイルのパスを置きたい場所に `{{ staged }}`（中括弧
 |--------------|-----------|
 | PostgreSQL（`postgresql.conf` または `conf.d` の drop-in） | `program: /usr/bin/postgres`, `args: ["-C", "port", "-D", "<データディレクトリ>", "--config-file={{ staged }}"]`（PGDG は `/usr/pgsql-17/bin/postgres`） |
 | Apache httpd（`conf.d` のファイルを、設定全体と合わせて検証） | `program: /usr/sbin/httpd`, `args: ["-t", "-c", "Include {{ staged }}"]` |
+
+## ダウンロード（`url`）
+
+v1.25.0 から。管理対象ホスト自身がファイルをダウンロードし、SHA-256 がレシピの値と一致した
+ときだけ受け入れます。
+
+```yaml
+- id: exporter_archive
+  type: file
+  with:
+    path: /opt/dist/node_exporter-1.9.1.tar.gz
+    url: https://dl.example.com/node_exporter-1.9.1.linux-amd64.tar.gz
+    sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    max_bytes: 52428800
+    owner: root
+    group: root
+    mode: "0644"
+```
+
+- **今あるファイルの SHA-256 が同じなら、何もダウンロードしません。** サーバーにも接続しません。
+  別の版を入れるときは `url` と `sha256` を一緒に変えます。
+- **`plan` と `audit` はダウンロードしません。** 今あるファイルを `sha256` と比べます。`plan` は
+  アドレス、ダイジェスト、上限を示します。サーバーにファイルがあるかは `apply` で初めて分かります。
+- **失敗しても何も変わりません。** 内容が違う、大きすぎる、エラーの状態コード、切断、時間切れの
+  どれでも今あるファイルは残り、理由が示されます。内容は配置先の隣の専用ディレクトリに書かれ、
+  所有者とモードが付いた状態で一度に置き換わります。`validate`、`on_conflict`、バックアップは
+  ほかのファイルと同じです。両方のファイルが入る空き容量が必要です。
+- **`https` だけです。** リダイレクト（最大 5 回）の先も同じで、TLS 1.2 以降を使います。証明書は
+  管理対象ホストの信頼ストアで検証し、無効にはできません。私設 CA の証明書は先にそこへ入れます。
+- **管理対象ホストに `/usr/bin/curl`**（パッケージ `curl`）と、サーバーへの直接の経路が必要です。
+  ホストのプロキシ変数と `.curlrc` は無視します。プロキシには対応していません。root で実行する
+  場合、`curl` は権限のないアカウントで動きます。試行は 1 回です。ホストからサーバーに届かない
+  ときは、コントローラでダウンロードして `source` を使います。
+- **認証情報は使えません。** URL はホストのプロセス一覧と出力に見えるため、ユーザー名、パスワード、
+  クエリ（`?`）、フラグメントを含むもの、`sensitive` な値から作ったものは拒否します。URL のパスに
+  含まれる秘密は Sinter には見分けられません。そのようなアドレスは使わないでください。
+- **パッケージマネージャの設定には使えません**（`/etc/yum.repos.d`、`/etc/apt` など、信頼する
+  パッケージを決めるもの）。内容が `plan` の時点で分かっている必要があるためです。MCP と
+  トンネルでも使えません。
+- `url` と `sha256` には変数と facts を使えます（版やアーキテクチャなど）。
 
 ## シークレットの内容
 
@@ -180,12 +249,18 @@ staging ファイルのパスを置きたい場所に `{{ staged }}`（中括弧
 - 安全でない親パスや予期しないシンボリックリンク → 変更前に失敗。
 - Sinter が保持できない非対応のセキュリティメタデータ（ACL/xattr/
   SELinux コンテキスト）は、暗黙の喪失ではなく拒否となります。
-- **新しく**作るファイルやディレクトリ（`directory`、`template`、`file_merge` が作るものも
-  含む）の SELinux ラベルは、その場所でカーネルが付けるものです。通常は親ディレクトリの type で、
-  手作業で作った場合と同じです。**既にある**ものは、ラベルを保ちます。Sinter は `restorecon` を
-  実行しないので、ポリシーがそのパスに専用の type を定めている場合は、違うことがあります。
-  Enterprise Linux 10 では、`/etc/systemd/journald.conf.d` は `etc_t` になり、ポリシーの既定は
-  `systemd_conf_t` です。この違いは [`selinux_relabel`](#パラメータ) で報告できます。
+- **SELinux のタイプ**（*v1.25.0 から*。以前の版では親ディレクトリのタイプのまま）。
+  **新しく**作るファイル、ディレクトリ、リンクは、どのリソース型が作るものも、ホストの
+  ポリシーがそのパスに定めたタイプになります。`semanage fcontext` のローカルの規則も含みます。
+  ファイルは、そのパスに現れる前に正しいタイプになっています。宣言は不要で、SELinux のない
+  ホストでは何も変わりません。**既にある**ものは、`chcon` で付けたものも含めてラベルを
+  保ちます。Sinter は `restorecon` を実行しません。タイプが分からない、または付けられない
+  ときは、結果に注記が出ます。`audit` は、管理するパスのタイプがポリシーと違うものを
+  すべて示します（[`selinux_type`](/ja/reference/cli/#selinux_type)）。
+- **停電**（*v1.25.0 から*）: 新しいファイルがその名前になる前に、内容をディスクに書き終えます。
+  そのため、既にあったファイルの内容は、停電の後も古いものか新しいもののどちらかで、空や途中までには
+  なりません。どちらになるかは約束しません。直前の数秒の変更は、Sinter が完了と報告したものでも
+  失われることがあります。停電の後は、もう一度 `apply` してください。
 - diff 出力は内容の変更を表示しますが、リソースまたは内容が
   sensitive の場合は `redacted` と表示されます。
 - 鍵が使えない `content: { secret: … }` は、変更前に失敗します

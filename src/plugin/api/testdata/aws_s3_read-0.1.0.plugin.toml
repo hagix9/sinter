@@ -1,0 +1,23 @@
+# aws_s3_read 0.1.0: an S3 bucket compared with a declaration. Nothing here
+# can change one.
+format = 2
+transport = "https"
+id = "aws_s3_read"
+version = "0.1.0"
+requires_core = ["api.https@1", "api.auth.aws_sigv4@1", "api.body.xml@1", "api.read_only@1"]
+catalog = { id = "aws_s3_read", version = "0.1.0" }
+
+[[type]]
+name = "aws_s3_read.bucket"
+read_only = true
+fields = { bucket = { kind = "name", max_len = 63 }, versioning = { kind = "enum", values = ["enabled", "suspended"] } }
+
+[[type.facet]]
+name = "exists"
+observe = "s3_bucket_exists"
+want = "present"
+
+[[type.facet]]
+name = "versioning"
+observe = "s3_bucket_versioning"
+want = "field:versioning"

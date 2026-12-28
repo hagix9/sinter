@@ -8,7 +8,8 @@
 //!
 //! This is a deliberate, limited exception to the argv-only command contract
 //! (DESIGN §20): the script is the constant [`SCRIPT`], never built at run
-//! time, never extended, and used for these three operations only. Every
+//! time, never extended, and used for these operations only: staging
+//! (also of a download), publication and discard. Every
 //! varying value is an argument (`sh -c <script> sh <op> <args…>`), so no
 //! value can become shell syntax. A test pins the script's SHA-256.
 
@@ -18,11 +19,15 @@ use crate::executor::Output;
 pub const PROGRAM: &str = "/bin/sh";
 
 /// The script text (a constant of the binary).
-pub const SCRIPT: &str = include_str!("fsstage.sh");
+pub const SCRIPT: &str = concat!(include_str!("fslabel.sh"), include_str!("fsstage.sh"));
+
+/// Exit code of `fetch`: nothing was downloaded, or not what was asked for. The `FETCH:` line
+/// says why; nothing was published.
+pub const EXIT_NOT_FETCHED: i32 = 6;
 
 /// SHA-256 of [`SCRIPT`]. A change to the script is a change to this value, which a
 /// test pins: the script is reviewed as a whole, never edited in passing.
-pub const SCRIPT_SHA256: &str = "5e92ff33686381371d5b684a90084a9aea5ac3c6b7217248c54f88fb73994f02";
+pub const SCRIPT_SHA256: &str = "4679d0a6e87dfcdcc423df298a6d8d6871a3dbbddf12fa8914f342dce1a8363f";
 
 /// Exit code: identity not proven. No existing entry was changed or removed and nothing was
 /// published; a stage refused after its directory was made leaves that empty directory.
@@ -56,7 +61,13 @@ pub fn loggable_args(args: &[String]) -> Vec<String> {
                 named
             } else if let Some(named) = crate::fsaccess::loggable_arg(a) {
                 named
+            } else if a == crate::applylock::SCRIPT {
+                format!("[applylock.sh sha256:{}]", crate::applylock::SCRIPT_SHA256)
             } else if let Some(named) = crate::fsvtree::loggable_arg(a) {
+                named
+            } else if let Some(named) = crate::owed::loggable_arg(a) {
+                named
+            } else if let Some(named) = crate::unpack::loggable_arg(a) {
                 named
             } else {
                 a.clone()
@@ -132,6 +143,16 @@ impl Cleanup {
     }
 }
 
+/// Why a `fetch` ended with [`EXIT_NOT_FETCHED`]: its one `FETCH:` line.
+pub fn not_fetched(out: &Output) -> String {
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines().filter_map(|l| l.strip_prefix("FETCH:"));
+    match (lines.next(), lines.next()) {
+        (Some(why), None) if !out.stdout_truncated => why.to_string(),
+        _ => String::new(),
+    }
+}
+
 /// The cleanup line of an answer: the last non-empty stdout line, which must be
 /// the only line that starts with `CLEANUP:` (a second one is a forged or
 /// damaged answer). Anything that is not exactly one of the four forms is
@@ -196,6 +217,8 @@ pub struct Staged {
     pub dir_id: String,
     /// `device:inode` of the payload.
     pub payload_id: String,
+    /// What was done about its SELinux label.
+    pub label: crate::fslabel::Label,
 }
 
 fn is_dev_ino(s: &str) -> bool {
@@ -209,7 +232,7 @@ fn is_dev_ino(s: &str) -> bool {
         && b.bytes().all(|c| c.is_ascii_digit())
 }
 
-/// The answer of `stage` / `stagelink`: exactly one line of four well-formed
+/// The answer of `stage` / `stagelink`: exactly one line of five well-formed
 /// fields; anything else is not accepted.
 pub fn parse_staged(out: &Output) -> Option<Staged> {
     if out.stdout_truncated {
@@ -221,7 +244,7 @@ pub fn parse_staged(out: &Output) -> Option<Staged> {
         return None;
     }
     let f: Vec<&str> = line.split(' ').collect();
-    if f.len() != 4 {
+    if f.len() != 5 {
         return None;
     }
     let name_ok = f[0]
@@ -231,11 +254,13 @@ pub fn parse_staged(out: &Output) -> Option<Staged> {
     if !(name_ok && group_ok && is_dev_ino(f[2]) && is_dev_ino(f[3])) {
         return None;
     }
+    let label = crate::fslabel::Label::parse(f[4])?;
     Some(Staged {
         name: f[0].to_string(),
         group: f[1].to_string(),
         dir_id: f[2].to_string(),
         payload_id: f[3].to_string(),
+        label,
     })
 }
 
@@ -272,7 +297,7 @@ mod tests {
         let hex: String = h.finalize().iter().map(|b| format!("{:02x}", b)).collect();
         assert_eq!(
             hex, SCRIPT_SHA256,
-            "src/fsstage.sh changed: it is reviewed as a whole; update SCRIPT_SHA256 only with that review"
+            "src/fsstage.sh or src/fslabel.sh changed: it is reviewed as a whole; update SCRIPT_SHA256 only with that review"
         );
     }
 
@@ -280,7 +305,8 @@ mod tests {
     fn the_script_is_a_constant_without_interpolation_points() {
         // No placeholder syntax of any template a caller could fill in.
         assert!(!SCRIPT.contains("{}") && !SCRIPT.contains("{0}") && !SCRIPT.contains("%s%s%s"));
-        assert!(SCRIPT.starts_with("# Sinter fixed staging script"));
+        assert!(SCRIPT.starts_with("# Sinter fixed label functions"));
+        assert!(SCRIPT.contains("\n# Sinter fixed staging script"));
         assert!(SCRIPT.ends_with("esac\n"));
     }
 
@@ -389,7 +415,7 @@ mod tests {
     #[test]
     fn staged_answers_are_parsed_strictly() {
         let ok = parse_staged(&out(
-            ".sinter-stage.AbCd1234 3000000001 2049:77 2049:78\n",
+            ".sinter-stage.AbCd1234 3000000001 2049:77 2049:78 -\n",
             "",
         ));
         assert_eq!(
@@ -399,28 +425,31 @@ mod tests {
                 group: "3000000001".into(),
                 dir_id: "2049:77".into(),
                 payload_id: "2049:78".into(),
+                label: crate::fslabel::Label::Done,
             })
         );
-        assert!(parse_staged(&out(".sinter-stage.AbCd1234 - 2049:77 2049:78\n", "")).is_some());
+        assert!(parse_staged(&out(".sinter-stage.AbCd1234 - 2049:77 2049:78 -\n", "")).is_some());
         for bad in [
             "",
+            ".sinter-stage.AbCd1234 - 2049:77 2049:78\n",
+            ".sinter-stage.AbCd1234 - 2049:77 2049:78 ok\n",
             "\n",
-            ".sinter-stage.AbCd1234 - 2049:77 2049:78",
+            ".sinter-stage.AbCd1234 - 2049:77 2049:78 -",
             ".sinter-stage.AbCd1234 - 2049:77\n",
-            ".sinter-stage.AbCd1234 - 2049:77 2049:78 x\n",
-            ".sinter-stage.AbCd1234 - 2049:77 2049:78\nextra\n",
-            "stage.AbCd1234 - 2049:77 2049:78\n",
-            ".sinter-stage. - 2049:77 2049:78\n",
-            ".sinter-stage.a/b - 2049:77 2049:78\n",
-            ".sinter-stage.*  - 2049:77 2049:78\n",
-            ".sinter-stage.AbCd1234 x 2049:77 2049:78\n",
-            ".sinter-stage.AbCd1234 - 2049 2049:78\n",
-            ".sinter-stage.AbCd1234 - 2049:7:7 2049:78\n",
-            ".sinter-stage.AbCd1234 - a:77 2049:78\n",
+            ".sinter-stage.AbCd1234 - 2049:77 2049:78 - x\n",
+            ".sinter-stage.AbCd1234 - 2049:77 2049:78 -\nextra\n",
+            "stage.AbCd1234 - 2049:77 2049:78 -\n",
+            ".sinter-stage. - 2049:77 2049:78 -\n",
+            ".sinter-stage.a/b - 2049:77 2049:78 -\n",
+            ".sinter-stage.*  - 2049:77 2049:78 -\n",
+            ".sinter-stage.AbCd1234 x 2049:77 2049:78 -\n",
+            ".sinter-stage.AbCd1234 - 2049 2049:78 -\n",
+            ".sinter-stage.AbCd1234 - 2049:7:7 2049:78 -\n",
+            ".sinter-stage.AbCd1234 - a:77 2049:78 -\n",
         ] {
             assert!(parse_staged(&out(bad, "")).is_none(), "{:?}", bad);
         }
-        let mut t = out(".sinter-stage.AbCd1234 - 2049:77 2049:78\n", "");
+        let mut t = out(".sinter-stage.AbCd1234 - 2049:77 2049:78 -\n", "");
         t.stdout_truncated = true;
         assert!(parse_staged(&t).is_none());
     }

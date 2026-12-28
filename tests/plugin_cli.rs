@@ -2280,6 +2280,19 @@ fn g_r10_tg13ab_two_processes_install_into_one_root() {
 // of `examples/plugin-starter-api/`.
 // ---------------------------------------------------------------------------
 
+/// What a Sinter with and without the feature `api` says of the starter
+/// package, and why a run without `--api` refuses it.
+const API_EXECUTION: &str = if cfg!(feature = "api") {
+    "read only"
+} else {
+    "not available"
+};
+const API_REFUSAL: &str = if cfg!(feature = "api") {
+    "This run has no HTTPS operations"
+} else {
+    "this Sinter has no HTTPS operations"
+};
+
 /// The starter packaged by `examples/plugin-starter/package.sh` and signed
 /// with `key`, for the version of this build.
 fn api_starter_package(work: &Path, version: &str, key: &Path) -> std::path::PathBuf {
@@ -2321,6 +2334,72 @@ fn api_starter_package(work: &Path, version: &str, key: &Path) -> std::path::Pat
     work.join(format!("example_api-{}.tar.gz", version))
 }
 
+/// The option `--api` for the installed starter. The host of the starter does
+/// not exist (`api.example.com`), and nothing here gets as far as a request.
+fn api_option(home: &Path, recipe: &str, catalog_sha256: &str) {
+    let go = |args: &[&str], code: i32, want: &str| {
+        let mut a = vec![args[0], recipe, "--api", "example"];
+        a.extend(&args[1..]);
+        let (o, calls) = sinter_recording_ssh(&a, home);
+        assert_eq!(o.status.code(), Some(code), "{:?}: {}", args, text(&o));
+        assert!(text(&o).contains(want), "{:?}: {}", args, text(&o));
+        assert_eq!(calls, 0);
+        o
+    };
+    go(&["apply"], 2, "Nothing was read and nothing was sent");
+    go(&["apply", "--format", "json"], 2, "nothing was sent");
+    if !cfg!(feature = "api") {
+        for phase in ["validate", "plan", "audit"] {
+            go(&[phase], 2, "built without the cargo feature `api`");
+        }
+        return;
+    }
+    let conf = home.join(".config/sinter");
+    let secrets = conf.join("secrets");
+    std::fs::create_dir_all(&secrets).unwrap();
+    go(&["validate"], 2, "api.toml");
+    let plain = home.join("token");
+    std::fs::write(&plain, "synthetic-token-0123456789\n").unwrap();
+    let id = home.join("id");
+    let keygen = |a: &[&str]| {
+        let o = sinter(a, home);
+        assert!(o.status.success(), "{}", text(&o));
+        String::from_utf8(o.stdout).unwrap().trim().to_string()
+    };
+    keygen(&["secrets", "keygen", "-o", id.to_str().unwrap()]);
+    let public = keygen(&["secrets", "keygen", "-y", id.to_str().unwrap()]);
+    let age = secrets.join("t.age");
+    let (age, plain) = (age.to_str().unwrap(), plain.to_str().unwrap());
+    keygen(&["secrets", "encrypt", "-r", &public, "-o", age, plain]);
+    let profile = |sha: &str| {
+        std::fs::write(
+            conf.join("api.toml"),
+            format!("[api.example]\nplugin = \"example_api\"\nattest_reads = \"{}\"\nhosts = [\"api.example.com\"]\nbind = {{ account_id = \"0123456789\" }}\nauth = {{ kind = \"bearer\", read = \"secrets/t.age\" }}\n", sha),
+        )
+        .unwrap();
+    };
+    profile("0");
+    let want = format!("attest_reads = \"{}\"", catalog_sha256);
+    go(&["plan"], 2, &want);
+    profile(catalog_sha256);
+    go(&["validate"], 0, "Nothing was contacted");
+    let j = json_of(&go(&["validate", "--format", "json"], 0, "valid"));
+    assert_eq!(j["api"]["profile"], "example");
+    // Without the age identity the token cannot be opened: nothing is asked
+    // (exit 5, as for every secret that is not available).
+    go(&["plan"], 5, "no identity found for this secret");
+    for (option, value) in [
+        ("--host", "192.0.2.1"),
+        ("--var", "a=b"),
+        ("--limit", "x"),
+        ("--config", "x.yaml"),
+        ("--skip-resource", "m"),
+    ] {
+        go(&["plan", option, value], 2, "--api takes the recipe");
+    }
+    go(&["audit", "--sudo"], 2, "--api takes the recipe");
+}
+
 #[test]
 fn an_external_api_plugin_is_installed_and_checked_but_never_run() {
     let Some(d) = trusted_home() else { return };
@@ -2354,7 +2433,7 @@ fn an_external_api_plugin_is_installed_and_checked_but_never_run() {
             0,
         ));
         assert_eq!(j["core_rules"], "ok");
-        assert_eq!(j["api"]["execution"], "not available");
+        assert_eq!(j["api"]["execution"], API_EXECUTION);
         assert_eq!(j["api"]["operations"][0]["read"]["read_only"], "declared");
         catalogs.push((p, j["digests"]["catalog"].as_str().unwrap().to_string()));
     }
@@ -2402,7 +2481,7 @@ fn an_external_api_plugin_is_installed_and_checked_but_never_run() {
         let rows = j["stores"]["plugins"].as_array().unwrap();
         let of = |id: &str| rows.iter().find(|p| p["id"] == id).unwrap();
         assert_eq!(of("example_api")["kind"], "api");
-        assert_eq!(of("example_api")["execution"], "not available");
+        assert_eq!(of("example_api")["execution"], API_EXECUTION);
         assert!(of("example_sebool").get("kind").is_none());
     }
     let o = run(
@@ -2431,14 +2510,12 @@ fn an_external_api_plugin_is_installed_and_checked_but_never_run() {
         }
         let (o, calls) = sinter_recording_ssh(&a, home);
         assert_eq!(o.status.code(), Some(2), "{}: {}", phase, text(&o));
-        assert!(
-            text(&o).contains("this Sinter has no HTTPS operations"),
-            "{}: {}",
-            phase,
-            text(&o)
-        );
+        assert!(text(&o).contains(API_REFUSAL), "{}: {}", phase, text(&o));
         assert_eq!((calls, listener.accepted()), (0, 0), "{}", phase);
     }
+    // `--api`: only with the feature, and never to change anything.
+    api_option(home, rs, c1);
+
     let sebool = home.join("s.yml");
     std::fs::write(&sebool, SEBOOL_RECIPE).unwrap();
     run(&["validate", sebool.to_str().unwrap()], 0);

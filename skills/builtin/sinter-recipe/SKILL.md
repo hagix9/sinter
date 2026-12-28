@@ -88,7 +88,7 @@ failed or indeterminate resource stops the run (fail-fast); the rest are
 
 Registers on every type (v1.18.0+):
 
-- `with.register` on all 22 built-in types (not plugin types or handlers).
+- `with.register` on all 26 built-in types (not plugin types or handlers).
   Fields: `status`, `changed`, `skipped`, `reason` (null or a code), and per
   type `observed.<f>` (before) / `result.<f>` (after): `file` / `template`
   `kind`, `sha256`; `directory` `kind`; `link` `kind`, `target`; `package`

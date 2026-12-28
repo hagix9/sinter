@@ -22,7 +22,8 @@ use crate::progress::ItemRef;
 use crate::result::Diff;
 use crate::result::*;
 use crate::targetfs::{
-    absent_stat, Cleanup, ObjKind, Observed, PublishKind, PublishStep, StageStep, Stat, Xattrs,
+    absent_stat, Cleanup, NotFetched, ObjKind, Observed, PublishKind, PublishStep, StageStep, Stat,
+    UnpackStep, Xattrs,
 };
 use crate::value::Value;
 use std::collections::BTreeMap;
@@ -57,6 +58,15 @@ pub(crate) fn template_syntax(with: &BTreeMap<String, Value>) -> std::result::Re
         Some(Value::Int(2)) => Ok(2),
         Some(_) => Err("template syntax must be the literal integer 1 or 2".to_string()),
     }
+}
+
+/// Mode, owner and group of an unpacked directory; `owner` only when the
+/// recipe names one.
+struct UnpackMeta {
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    owner: Option<u32>,
 }
 
 /// Metadata desired for a filesystem object.
@@ -477,6 +487,7 @@ impl Engine {
             &path,
             stat,
             content.bytes,
+            content.fetch.as_ref(),
             effective_content_sensitive,
             meta,
             &input,
@@ -800,6 +811,7 @@ impl Engine {
             path,
             stat,
             new_content.map(Zeroizing::new),
+            None,
             sensitive,
             meta,
             &input,
@@ -832,6 +844,8 @@ impl Engine {
                     r.notes.extend(self.plan_privilege_note(res, path));
                     return Ok(r);
                 }
+                // Before the last look: the permit may first record a handler.
+                let permit = self.fs.mutation_permit()?;
                 self.fs.check_trusted_parents(path)?;
                 self.fs.reject_final_symlink(path)?;
                 self.confirm_same_entry(res, path, &stat)?;
@@ -842,7 +856,6 @@ impl Engine {
                         res.id, path
                     )));
                 }
-                let permit = self.fs.mutation_permit()?;
                 self.fs.remove_file(&permit, path)?;
                 // The removal executed: recognized manager input is now stale
                 // in the manager until it is reloaded.
@@ -1006,6 +1019,7 @@ impl Engine {
             let secret = self.resource_secret(res)?;
             return Ok(ContentSpec {
                 bytes: Some(Zeroizing::new(secret.to_vec())),
+                fetch: None,
                 sensitive: true,
             });
         }
@@ -1014,6 +1028,7 @@ impl Engine {
         match (content, source) {
             (Some((c, sens)), None) => Ok(ContentSpec {
                 bytes: Some(Zeroizing::new(c.into_bytes())),
+                fetch: None,
                 sensitive: sens,
             }),
             (None, Some((s, sens))) => {
@@ -1041,11 +1056,13 @@ impl Engine {
                 })?;
                 Ok(ContentSpec {
                     bytes: Some(Zeroizing::new(bytes.to_vec())),
+                    fetch: None,
                     sensitive,
                 })
             }
             (None, None) => Ok(ContentSpec {
                 bytes: None,
+                fetch: crate::fetch::of_values(&res.id, vals)?,
                 sensitive: false,
             }),
             (Some(_), Some(_)) => Err(SinterError::schema(format!(
@@ -1636,6 +1653,9 @@ impl Engine {
         path: &str,
         stat: Stat,
         desired_content: Option<Zeroizing<Vec<u8>>>,
+        // The content is downloaded by the target (`desired_content` is then
+        // `None`): only its digest is known here.
+        fetch: Option<&crate::fetch::Fetch>,
         sensitive: bool,
         meta: MetaSpec,
         input: &Option<ManagerInput>,
@@ -1675,7 +1695,7 @@ impl Engine {
         let effective: Option<Zeroizing<Vec<u8>>> = match &desired_content {
             Some(c) => Some(c.clone()),
             None => {
-                if stat.kind == ObjKind::Absent {
+                if stat.kind == ObjKind::Absent && fetch.is_none() {
                     Some(Zeroizing::new(Vec::new()))
                 } else {
                     None // preserve existing content
@@ -1686,8 +1706,11 @@ impl Engine {
         // Compute current vs desired content change. Comparison uses remote
         // sha256 so arbitrarily large files can be compared without pulling
         // their full contents onto the controller.
-        let desired_sha = effective.as_ref().map(|b| sha256_hex(b));
-        let content_changed = match (&effective, stat.kind) {
+        let desired_sha = match fetch {
+            Some(f) => Some(f.sha256.clone()),
+            None => effective.as_ref().map(|b| sha256_hex(b)),
+        };
+        let content_changed = match (&desired_sha, stat.kind) {
             (Some(_), ObjKind::Absent) => true,
             // DESIGN §63.2: in plan, below a directory others can write to,
             // the digest of a partial edit is the digest of the one read the
@@ -1796,7 +1819,8 @@ impl Engine {
                 let desired = effective.clone().unwrap_or_default();
                 // Only fetch current bytes when a text diff is actually
                 // possible: non-sensitive and within the diff size bound.
-                let within = desired.len() <= crate::diff::MAX_DIFF_LINE_BYTES
+                let within = fetch.is_none()
+                    && desired.len() <= crate::diff::MAX_DIFF_LINE_BYTES
                     && stat.size as usize <= crate::diff::MAX_DIFF_LINE_BYTES;
                 // DESIGN §63.2: directly in a directory other accounts can
                 // write to, the existing file may be any file another account
@@ -1830,6 +1854,10 @@ impl Engine {
                         false,
                     ));
                 } else {
+                    let to_come = match fetch {
+                        Some(f) => f.describe(),
+                        None => crate::diff::format_bytes(Some(desired.as_slice())),
+                    };
                     let current = if withheld {
                         format!("{} bytes, content differs (not shown)", stat.size)
                     } else if stat.kind == ObjKind::File {
@@ -1840,7 +1868,7 @@ impl Engine {
                     r.diff = Some(Diff {
                         body: DiffBody::Summary {
                             current,
-                            desired: crate::diff::format_bytes(Some(desired.as_slice())),
+                            desired: to_come,
                         },
                     });
                 }
@@ -1897,8 +1925,21 @@ impl Engine {
                     }
                 }
             }
-            let _ = &desired_sha;
             r.notes.extend(note);
+            if content_changed
+                && fetch.is_some()
+                && !self.fs.executable_present(crate::fetch::CURL, sensitive)?
+            {
+                // Visible without --verbose: the apply needs it.
+                let missing = format!(
+                    "{} is not on the managed host now; the download needs it (package curl)",
+                    crate::fetch::CURL
+                );
+                r.reason = Some(match r.reason.take() {
+                    Some(said) => format!("{said}; {missing}"),
+                    None => missing,
+                });
+            }
             if stat.kind == ObjKind::Absent || content_changed {
                 // Creating or replacing a file writes its parent directory;
                 // a metadata-only change does not.
@@ -1969,6 +2010,7 @@ impl Engine {
                 res,
                 path,
                 &bytes,
+                fetch,
                 enforce_uid,
                 enforce_gid,
                 enforce_mode,
@@ -2030,7 +2072,7 @@ impl Engine {
                     match self.verify_file(
                         res,
                         path,
-                        Some(bytes.as_slice()),
+                        desired_sha.as_deref(),
                         enforce_uid,
                         enforce_gid,
                         enforce_mode,
@@ -2152,12 +2194,12 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     fn publish_file(
         &mut self,
         res: &FrozenResource,
         path: &str,
         bytes: &[u8],
+        fetch: Option<&crate::fetch::Fetch>,
         uid: u32,
         gid: u32,
         mode: u32,
@@ -2169,7 +2211,9 @@ impl Engine {
         let (dir, _name) = parent_and_name(path);
         // Revalidate the protected parent and final path before writing any
         // staging bytes, and confirm the final object still matches what was
-        // observed so that publication identity is established.
+        // observed so that publication identity is established. The permit
+        // comes first: it may have to record a handler.
+        let permit = self.fs.mutation_permit()?;
         self.fs.check_trusted_parents(path)?;
         // FS-2. A new entry in a shared directory is published exclusively
         // (`ln -T`): another account may create the name at any moment, and
@@ -2202,16 +2246,41 @@ impl Engine {
         // Sinter's own, and writes the content, owner, mode and extended
         // attributes into it. It is never reached again by a name that
         // another account could have swapped (DESIGN §23.4).
-        let permit = self.fs.mutation_permit()?;
         let stage_identity = self.fs.tree_identity().cloned();
         let pairs: Vec<(String, String)> = xattrs
             .preserved_attrs()
             .map(|(n, v)| (n.clone(), v.clone()))
             .collect();
-        let staged = match self
-            .fs
-            .stage_file(&permit, &dir, path, bytes, mode, uid, gid, &pairs)
-        {
+        let step = match fetch {
+            None => self
+                .fs
+                .stage_file(&permit, &dir, path, bytes, mode, uid, gid, &pairs),
+            Some(f) => {
+                match self
+                    .fs
+                    .stage_fetch(&permit, &dir, path, f, mode, uid, gid, &pairs)
+                {
+                    Ok(Ok(step)) => Ok(step),
+                    Ok(Err(NotFetched { why, cleanup })) => {
+                        let what = if sensitive {
+                            "the file was not changed: the download failed (details withheld: sensitive resource)".to_string()
+                        } else {
+                            format!(
+                                "{path} was not changed: the download of {} failed: {why}",
+                                f.url
+                            )
+                        };
+                        return Ok(PublishOutcome::FailedBeforePublish(format!(
+                            "{}: {what} ({})",
+                            res.id,
+                            cleanup_phrase(&cleanup)
+                        )));
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+        };
+        let staged = match step {
             Ok(StageStep::Staged(s)) => s,
             Ok(StageStep::Rejected(reason)) => {
                 return Ok(PublishOutcome::FailedBeforePublish(format!(
@@ -2478,8 +2547,12 @@ impl Engine {
                 } else if !spec.show_output {
                     Ok(ValidateOutcome::Rejected(format!(
                         "the validation command exited {}; its output is not shown, because it \
-                         may quote lines of the file this resource does not manage",
-                        c
+                         may quote lines of the file this resource does not manage{}",
+                        c,
+                        crate::fsaccess::sudo_rs_reason(&String::from_utf8_lossy(&out.stderr))
+                            .filter(|_| spec.program.ends_with("/visudo"))
+                            .map(|why| format!(" ({why})"))
+                            .unwrap_or_default()
                     )))
                 } else {
                     let detail = String::from_utf8_lossy(&out.stderr);
@@ -2516,7 +2589,7 @@ impl Engine {
         &mut self,
         res: &FrozenResource,
         path: &str,
-        desired: Option<&[u8]>,
+        desired_sha: Option<&str>,
         uid: u32,
         gid: u32,
         mode: u32,
@@ -2534,12 +2607,11 @@ impl Engine {
             r.reason = Some(format!("{} is not a regular file after publication", path));
             return Ok(r);
         }
-        if let Some(want) = desired {
+        if let Some(want_sha) = desired_sha {
             // Verify content with a remote digest so empty files and large files
             // are both checked correctly without a full transfer.
-            let want_sha = sha256_hex(want);
             let got_sha = self.fs.sha256(path)?;
-            if got_sha.as_deref() != Some(want_sha.as_str()) {
+            if got_sha.as_deref() != Some(want_sha) {
                 let mut r = changed_result(res);
                 r.verification = Verification::Failed;
                 r.reason = Some("published content does not match desired content".into());
@@ -2697,6 +2769,7 @@ impl Engine {
                         r.notes.extend(self.plan_privilege_note(res, &path));
                         return Ok(r);
                     }
+                    let permit = self.fs.mutation_permit()?;
                     self.fs.check_trusted_parents(&path)?;
                     self.confirm_same_entry(res, &path, &stat)?;
                     let re = self.fs.inspect(&path)?;
@@ -2707,7 +2780,6 @@ impl Engine {
                         )));
                     }
                     // Only empty directories may be removed.
-                    let permit = self.fs.mutation_permit()?;
                     match self.fs.rmdir(&permit, &path) {
                         Ok(()) => self.verify_absent(res, &path),
                         Err(e) => {
@@ -2740,6 +2812,9 @@ impl Engine {
         }
 
         // present
+        if let Some(u) = crate::unpack::of_values(&res.id, &vals)? {
+            return self.run_unpacked(res, &vals, &path, &stat, &u);
+        }
         let parents = matches!(res.with.get("parents"), Some(Value::Bool(true)));
         match stat.kind {
             ObjKind::Absent => {
@@ -3025,6 +3100,157 @@ impl Engine {
         }
     }
 
+    /// `directory` with `archive`: made once from the archive, compared with
+    /// its record afterwards, never replaced (`crate::unpack`).
+    fn run_unpacked(
+        &mut self,
+        res: &FrozenResource,
+        vals: &BTreeMap<String, EvalVal>,
+        path: &str,
+        stat: &Stat,
+        u: &crate::unpack::Unpack,
+    ) -> Result<ResourceResult> {
+        let differs = |what: &str| {
+            Err(SinterError::apply(format!(
+                "{}: {path} is not the unpacked archive: {what}. An existing directory is never replaced (nothing was changed; unpack into a new one, such as NAME-VERSION, or remove this one first)",
+                res.id
+            )))
+        };
+        match stat.kind {
+            ObjKind::Absent => {}
+            ObjKind::Dir => {
+                return match self.unpacked(res, vals, path, u)? {
+                    crate::unpack::Found::Same => {
+                        Ok(unchanged_result(res, "directory is the unpacked archive"))
+                    }
+                    crate::unpack::Found::Other(what) => differs(what),
+                };
+            }
+            other => return differs(other.describe()),
+        }
+        let plan = self.opts.mode == Mode::Plan;
+        let note = if plan {
+            self.plan_parent_check(res, path)?
+        } else {
+            self.fs.check_trusted_parents(path)?;
+            None
+        };
+        let UnpackMeta {
+            mode,
+            uid,
+            gid,
+            owner,
+        } = self.unpack_metadata(res, vals)?;
+        if let Some(e) = self.fs.tree_owner_conflict(path, owner, None) {
+            return Err(e);
+        }
+        if self.fs.shared_parent() {
+            return Err(SinterError::apply(format!(
+                "{}: an archive is not unpacked in a directory that other accounts can write to",
+                res.id
+            )));
+        }
+        if plan {
+            let mut r = changed_result(res);
+            r.diff = Some(Diff {
+                body: DiffBody::Summary {
+                    current: "absent".into(),
+                    desired: u.describe(),
+                },
+            });
+            r.notes.extend(note);
+            r.notes.push(
+                "whether the archive is there and can be unpacked safely is known only at apply"
+                    .to_string(),
+            );
+            r.notes.extend(self.plan_privilege_note(res, path));
+            return Ok(r);
+        }
+        let permit = self.fs.mutation_permit()?;
+        self.confirm_same_entry(res, path, stat)?;
+        if let UnpackStep::NotUnpacked(why) = self.fs.unpack(&permit, path, u, mode, uid, gid)? {
+            return Err(SinterError::apply(
+                if res.sensitive || res.derived_sensitive {
+                    format!(
+                        "{}: the archive was not unpacked (details withheld: sensitive resource)",
+                        res.id
+                    )
+                } else {
+                    format!("{}: {} was not unpacked: {why}", res.id, u.archive)
+                },
+            ));
+        }
+        let mut r = self.verify_directory(res, path, uid, gid, mode)?;
+        if r.verification == Verification::Verified {
+            match self.fs.unpacked(path, u, mode, uid, gid) {
+                Ok(crate::unpack::Found::Same) => {}
+                Ok(crate::unpack::Found::Other(what)) => {
+                    r.verification = Verification::Failed;
+                    r.reason = Some(format!("after unpacking the directory is {what}"));
+                }
+                Err(e) => return Ok(post_mutation_failure(res, e)),
+            }
+        }
+        if r.verification == Verification::Failed {
+            r.execution = Execution::Failed;
+        }
+        Ok(r)
+    }
+
+    /// Whether the directory at `path` is what `u` gives with this resource's
+    /// owner, group and mode. The parent is walked again: below a directory of
+    /// another account the comparison runs as that account, as the unpacking
+    /// did, and the default owner is that account.
+    pub(crate) fn unpacked(
+        &mut self,
+        res: &FrozenResource,
+        vals: &BTreeMap<String, EvalVal>,
+        path: &str,
+        u: &crate::unpack::Unpack,
+    ) -> Result<crate::unpack::Found> {
+        self.fs.check_trusted_parents(path)?;
+        let found = self.unpack_metadata(res, vals).and_then(|m| {
+            // Without `owner` nothing tells whose record it must be in a tree
+            // any account may have made in a shared directory (FS-3 C-1).
+            let conflict = match m.owner {
+                None => self.fs.tree_owner_conflict(path, None, None),
+                Some(_) => None,
+            };
+            match conflict {
+                Some(e) => Err(e),
+                None => self.fs.unpacked(path, u, m.mode, m.uid, m.gid),
+            }
+        });
+        // As after every observation, nothing later inherits the account.
+        self.fs.resume_identity(None);
+        found
+    }
+
+    /// Mode, owner and group of an unpacked directory: those of a new
+    /// directory with the same fields.
+    fn unpack_metadata(
+        &mut self,
+        res: &FrozenResource,
+        vals: &BTreeMap<String, EvalVal>,
+    ) -> Result<UnpackMeta> {
+        let meta = self.dir_meta(res, vals, ObjKind::Absent)?;
+        let (default_uid, default_gid) = self.fs.default_owner();
+        let uid = match meta.manage_owner {
+            true => meta.owner_uid.unwrap_or(default_uid),
+            false => default_uid,
+        };
+        let gid = match meta.manage_group || meta.manage_owner {
+            true => meta.group_gid.unwrap_or(default_gid),
+            false => default_gid,
+        };
+        Ok(UnpackMeta {
+            mode: meta.mode.unwrap_or(0o755),
+            uid,
+            gid,
+            owner: meta.manage_owner.then_some(uid),
+        })
+    }
+
     pub(crate) fn dir_meta(
         &mut self,
         res: &FrozenResource,
@@ -3180,9 +3406,9 @@ impl Engine {
                         r.notes.extend(self.plan_privilege_note(res, &path));
                         return Ok(r);
                     }
+                    let permit = self.fs.mutation_permit()?;
                     self.fs.check_trusted_parents(&path)?;
                     self.confirm_same_entry(res, &path, &stat)?;
-                    let permit = self.fs.mutation_permit()?;
                     self.fs.remove_symlink(&permit, &path)?;
                     self.record_manager_change(res, &input);
                     self.verify_absent(res, &path)
@@ -3229,12 +3455,13 @@ impl Engine {
                     });
                     return Ok(r);
                 }
-                self.fs.check_trusted_parents(&path)?;
                 let permit = self.fs.mutation_permit()?;
-                self.fs.symlink(&permit, &target_val, &path)?;
+                self.fs.check_trusted_parents(&path)?;
+                let left_note = self.fs.symlink_new(&permit, &target_val, &path)?;
                 self.record_manager_change(res, &input);
                 match self.verify_link(res, &path, &target_val, link_sensitive) {
-                    Ok(v) => {
+                    Ok(mut v) => {
+                        v.notes.extend(left_note);
                         // Required verification mismatch is a failed resource
                         // (DESIGN §17/§30). Mutation already occurred.
                         if v.verification == Verification::Failed {
@@ -3282,8 +3509,8 @@ impl Engine {
                     });
                     return Ok(r);
                 }
-                self.fs.check_trusted_parents(&path)?;
                 let permit = self.fs.mutation_permit()?;
+                self.fs.check_trusted_parents(&path)?;
                 let left_note = match self.fs.symlink_replace(&permit, &target_val, &path, &stat) {
                     Ok(note) => note,
                     Err(e) => {
@@ -3571,6 +3798,7 @@ impl Engine {
             &path,
             stat,
             Some(Zeroizing::new(rendered.0.into_bytes())),
+            None,
             sensitive,
             meta,
             &input,
@@ -6789,10 +7017,31 @@ impl Engine {
         }
 
         // Re-observe and verify every requested dimension.
-        let after = match self.observe_service_sensitive(&name, sensitive) {
+        let mut after = match self.observe_service_sensitive(&name, sensitive) {
             Ok(after) => after,
             Err(e) => return Ok(service_step_failure(res, e, mutated, sensitive)),
         };
+        // A unit that ran before `enable` can be `inactive` after it, while
+        // its process still runs: when `enable` links an alias whose name
+        // systemd already holds as not-found (`sshd.service` on Ubuntu), the
+        // reload can give the unit the state of that name. Whether it does is
+        // decided anew at each start of systemd. `start` puts it right.
+        let mut started_again = false;
+        if desired_state == "running"
+            && desired_enabled == Some(true)
+            && enabled_needs
+            && state_needs == Some(false)
+            && after.active_state == "inactive"
+        {
+            if let Err(e) = runit(self, "start") {
+                return Ok(service_step_failure(res, e, mutated, sensitive));
+            }
+            started_again = true;
+            after = match self.observe_service_sensitive(&name, sensitive) {
+                Ok(after) => after,
+                Err(e) => return Ok(service_step_failure(res, e, mutated, sensitive)),
+            };
+        }
         let mut ok = true;
         let mut detail = String::new();
         if let Some(want) = &want_state {
@@ -6822,6 +7071,12 @@ impl Engine {
         }
         let mut r = changed_result_sensitive(res, sensitive);
         r.change = Change::Changed;
+        if started_again {
+            r.notes.push(
+                "systemd reported the unit as inactive after it was enabled, so it was started"
+                    .to_string(),
+            );
+        }
         if ok {
             r.verification = Verification::Verified;
         } else {
@@ -9461,6 +9716,8 @@ fn parse_dnf_install_set(text: &str) -> Option<Vec<DnfInstallRow>> {
 #[derive(Clone)]
 pub(crate) struct ContentSpec {
     pub(crate) bytes: Option<Zeroizing<Vec<u8>>>,
+    /// The download the content comes from instead (`url`).
+    pub(crate) fetch: Option<crate::fetch::Fetch>,
     pub(crate) sensitive: bool,
 }
 
@@ -10461,6 +10718,7 @@ mod package_tests {
     fn a_content_spec_never_prints_its_bytes() {
         let spec = ContentSpec {
             bytes: Some(Zeroizing::new(b"CANARY-CONTENT-BYTES".to_vec())),
+            fetch: None,
             sensitive: true,
         };
         for text in [

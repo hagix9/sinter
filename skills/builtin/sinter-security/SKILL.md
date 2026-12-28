@@ -100,6 +100,11 @@ below. Use clearly marked placeholders (`<path-to-secret.age>`).
 - `sensitive: true` on a variable or resource redacts values in all output
   and diagnostics. It does **not** encrypt the recipe: a value written there
   is plaintext in the repository.
+- A plain secret without a `sensitive` mark cannot be recognized. MCP and the
+  tunnel return it like any other text (`sinter_get_recipe` returns the whole
+  published file). A published file that declares anything `sensitive` is
+  refused as a whole. If you see what looks like a secret in an answer, do not
+  repeat it; tell the user where it is and that it should be replaced.
 - Variables files (`--vars-file`) are plain text and cannot set sensitive
   variables. Neither can `--var` (v1.18.0+); command-line values end up in
   shell history and process lists, so never pass secrets with it.

@@ -2823,6 +2823,29 @@ fn mt_busy_host_is_retried_until_expiry_without_a_claim() {
     assert_eq!(e.applies(), 0);
 }
 
+/// A program started by another thread holds a copy of the lock descriptor
+/// until its `exec`: a dropped runner or host lock is free all the same.
+#[test]
+fn dropped_locks_are_free_while_a_child_still_has_the_descriptor() {
+    let e = env();
+    let r = e.runner();
+    let copy = r._lock.inherited_copy();
+    assert!(e.try_runner().is_err(), "held by a live runner");
+    drop(r);
+    // Without a retry: the copy is still open.
+    let r = e.try_runner().unwrap_or_else(|x| panic!("{}", x.message));
+    drop((r, copy));
+
+    let k = "3".repeat(64);
+    let d = super::hostlock::HostLockDir::open(&e.hostlocks, &e.acc).unwrap();
+    let g = d.try_lock_all(std::slice::from_ref(&k)).unwrap().unwrap();
+    let copy = g._files[0].inherited_copy();
+    assert!(d.try_lock_all(std::slice::from_ref(&k)).unwrap().is_none());
+    drop(g);
+    assert!(d.try_lock_all(std::slice::from_ref(&k)).unwrap().is_some());
+    drop(copy);
+}
+
 #[test]
 fn mt_host_locks_are_all_or_nothing_sorted_and_stale_files_are_fine() {
     let e = env();
@@ -7009,6 +7032,44 @@ fn f1f4_refusals_name_each_resource_and_fact_once() {
     );
 }
 
+/// The runner's apply holds the lock on the host (docs/design/v1.24.0/
+/// apply-lock.md): one that is busy, or has an unfinished run, or gives no
+/// lock, fails there before any change. The next request finds it free.
+#[test]
+fn the_runner_applies_under_the_lock_of_the_host() {
+    for (name, want) in [
+        ("busy", "host_lock_busy"),
+        ("cut", "host_lock_unfinished"),
+        ("no flock", "host_lock_unavailable"),
+    ] {
+        let e = env();
+        let d = e.sign(&e.request(), &e.key).unwrap();
+        let lock = e.write_fake.lock().unwrap().host_lock.clone();
+        match name {
+            "busy" => lock.state().holder = Some("run-x".into()),
+            "cut" => lock.state().record = Some("run-x".into()),
+            _ => lock.state().answer = Some("REFUSED missing-flock".into()),
+        }
+        let out = e.runner().process_once().unwrap();
+        assert_eq!(outcome_state(&out, &d), "failed", "{name}: {out:?}");
+        let t = e.result(&d).expect("a result").to_string();
+        assert!(t.contains(want) && t.contains("nothing was changed"), "{t}");
+        assert!(!t.contains("\"resources\""), "{name}: {t}");
+        assert_eq!(lock.state().taken, 0);
+    }
+    let e = env();
+    let d = e.sign(&e.request(), &e.key).unwrap();
+    let lock = e.write_fake.lock().unwrap().host_lock.clone();
+    let out = e.runner().process_once().unwrap();
+    assert_eq!(outcome_state(&out, &d), "succeeded", "{out:?}");
+    // The re-plan took none; the apply took one and released it.
+    let s = lock.state();
+    assert_eq!(
+        (s.taken, s.holder.as_ref(), s.record.as_ref()),
+        (1, None, None)
+    );
+}
+
 /// v1.18.0 SR1 (design §11.8, S2-5, S2-6): the runner's apply reuses the
 /// preflight re-plan's snapshot. A target that rebooted (another boot.id) or
 /// whose hostname differs between the re-plan and the apply fails before any
@@ -7510,6 +7571,44 @@ fn mig_restore_fields_are_classified_by_the_tunnel_policy() {
     assert!(
         r.iter()
             .any(|x| x.starts_with("hk: ") && x.contains("source_host")),
+        "{:?}",
+        r
+    );
+}
+
+/// v1.25.0: a caller of the tunnel must not choose which server a host contacts.
+#[test]
+fn a_download_is_refused_through_the_tunnel() {
+    let e = env();
+    let dir = e.base.join("cli-url");
+    std::fs::create_dir(&dir).unwrap();
+    let ctx = e.approver(super::now());
+    let tp = ctx.policy.policy.target("web01").unwrap();
+    let model = cli_model(
+        &dir,
+        "d.yaml",
+        &format!(
+            "version: 1\nresources:\n  - id: d\n    type: file\n    with:\n      path: /etc/app/app.conf\n      url: https://dl.example.com/x\n      sha256: \"{}\"\n",
+            "ab".repeat(32)
+        ),
+    );
+    let r = super::policy::refusals(&model, "web01", tp);
+    assert!(
+        r.iter().any(|x| x.starts_with("d: url is refused")),
+        "{:?}",
+        r
+    );
+    let model = cli_model(
+        &dir,
+        "u.yaml",
+        &format!(
+            "version: 1\nresources:\n  - id: u\n    type: directory\n    with:\n      path: /opt/app-1\n      archive: /opt/a.tar\n      sha256: \"{}\"\n",
+            "ab".repeat(32)
+        ),
+    );
+    let r = super::policy::refusals(&model, "web01", tp);
+    assert!(
+        r.iter().any(|x| x.starts_with("u: archive is refused")),
         "{:?}",
         r
     );
@@ -8481,6 +8580,7 @@ fn p2a04_comment_is_allowed_and_lock_aging_stay_refused() {
         "password_locked: true",
         "password_aging: { max_days: 90 }",
         "password_locked: false, password_aging: { expire_date: 20500 }",
+        "expires: never",
     ] {
         let model = cli_model(
             &dir,
@@ -8491,7 +8591,7 @@ fn p2a04_comment_is_allowed_and_lock_aging_stay_refused() {
             ),
         );
         let r = super::policy::refusals(&model, "web01", &tp);
-        for k in ["password_locked", "password_aging"] {
+        for k in ["password_locked", "password_aging", "expires"] {
             if with.contains(k) {
                 assert!(
                     r.iter().any(|x| x.starts_with("u: ")
@@ -8503,4 +8603,270 @@ fn p2a04_comment_is_allowed_and_lock_aging_stay_refused() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// v1.25.0: what the tunnel side may cause, learn or widen
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_tool_call_without_an_id_records_nothing() {
+    let e = env();
+    let st = e.mcp();
+    let note = json!({"jsonrpc": "2.0", "method": "tools/call", "params": {
+        "name": "sinter_request_apply",
+        "arguments": {"recipe": "app.yaml", "targets": ["web01"]}}});
+    for frame in [note.clone(), json!([note])] {
+        assert!(crate::mcp::process_frame(frame, &st).is_empty());
+    }
+    let n = std::fs::read_dir(e.file("requests")).unwrap().count();
+    assert_eq!(n, 0, "a message nobody gets an answer to made a request");
+    // The same call with an id is recorded.
+    e.request();
+}
+
+#[test]
+fn errors_of_the_operate_tools_name_no_directory_of_the_controller() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    let st = e.mcp();
+    let base = e.base.display().to_string();
+    let id = "0".repeat(32);
+    let clean = |v: &J| {
+        assert_eq!(v["_is_error"], true, "{v}");
+        let raw = v["_raw"].as_str().unwrap();
+        assert!(!raw.contains(&base), "{raw}");
+    };
+    // A published file with a wrong mode, and one that is a link.
+    let p = e.file("../recipes/app.yaml");
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o666)).unwrap();
+    std::os::unix::fs::symlink("/etc/hosts", e.file("../recipes/link.yaml")).unwrap();
+    for name in ["app.yaml", "link.yaml", "absent.yaml"] {
+        clean(&e.call(&st, "sinter_get_recipe", json!({"name": name})));
+        clean(&e.call(
+            &st,
+            "sinter_request_apply",
+            json!({"recipe": name, "targets": ["web01"]}),
+        ));
+    }
+    // Records that do not exist, and a store that lost its directories.
+    let calls = [
+        ("sinter_get_request", json!({"request_id": id})),
+        ("sinter_get_run", json!({"run_id": id})),
+        ("sinter_withdraw_request", json!({"request_id": id})),
+    ];
+    for (tool, args) in &calls {
+        clean(&e.call(&st, tool, args.clone()));
+    }
+    for d in ["requests", "runs"] {
+        std::fs::rename(e.file(d), e.file(&format!("{d}.gone"))).unwrap();
+    }
+    for (tool, args) in &calls {
+        clean(&e.call(&st, tool, args.clone()));
+    }
+    clean(&e.call(&st, "sinter_list_requests", json!({})));
+    clean(&e.call(&st, "sinter_list_runs", json!({})));
+}
+
+#[test]
+fn a_recipe_with_sensitive_values_is_not_returned() {
+    let e = env();
+    let st = e.mcp();
+    let put = |name: &str, text: &str| {
+        std::fs::write(e.file(&format!("../recipes/{name}")), text).unwrap();
+    };
+    put(
+        "var.yaml",
+        "version: 1\nvars:\n  token: { value: synthetic-marker-7, sensitive: true }\nresources: []\n",
+    );
+    put(
+        "res.toml",
+        "version = 1\n[[resources]]\nid = \"f\"\ntype = \"file\"\nsensitive = true\n[resources.with]\npath = \"/etc/app/s\"\ncontent = \"synthetic-marker-7\"\n",
+    );
+    put("broken.yaml", "vars: [synthetic-marker-7\n");
+    for name in ["var.yaml", "res.toml", "broken.yaml"] {
+        let v = e.call(&st, "sinter_get_recipe", json!({"name": name}));
+        assert_eq!(v["_is_error"], true, "{name}");
+        assert!(!v["_raw"].as_str().unwrap().contains("synthetic-marker"));
+    }
+    // An ordinary recipe, and one that says `sensitive: false`, are.
+    put(
+        "open.yaml",
+        "version: 1\nvars:\n  a: { value: x, sensitive: false }\nresources: []\n",
+    );
+    for name in ["app.yaml", "open.yaml"] {
+        let v = e.call(&st, "sinter_get_recipe", json!({"name": name}));
+        assert_eq!(v["_is_error"], false, "{name}: {v}");
+    }
+    // The documented limit: a plain secret nobody marked cannot be recognised.
+    put(
+        "plain.yaml",
+        "version: 1\nvars:\n  password: { value: synthetic-marker-7 }\nresources: []\n",
+    );
+    let v = e.call(&st, "sinter_get_recipe", json!({"name": "plain.yaml"}));
+    assert!(v["_raw"].as_str().unwrap().contains("synthetic-marker-7"));
+}
+
+#[test]
+fn cancel_wishes_for_unknown_runs_are_limited() {
+    let e = env();
+    let st = e.mcp();
+    let wish = |n: usize| {
+        e.call(
+            &st,
+            "sinter_request_cancel",
+            json!({"run_id": format!("{n:032x}")}),
+        )
+    };
+    for n in 0..100 {
+        assert_eq!(wish(n)["_is_error"], false, "{n}");
+    }
+    assert_eq!(wish(100)["_is_error"], true);
+    assert_eq!(std::fs::read_dir(e.file("requests")).unwrap().count(), 100);
+    // A repeated wish and a wish for a real run still work.
+    assert_eq!(wish(7)["_is_error"], false);
+    let id = e.request();
+    let d = e.sign(&id, &e.key).unwrap();
+    e.runner().process_once().unwrap();
+    let v = e.call(&st, "sinter_request_cancel", json!({"run_id": &d[..32]}));
+    assert_eq!(v["_is_error"], false, "{v}");
+}
+
+#[test]
+fn the_policy_and_the_request_tool_take_no_approval_mode() {
+    for key in ["mode = \"auto\"", "approval_mode = \"auto\""] {
+        let text = policy_text(Path::new("/srv/recipes"), true, "");
+        assert!(super::policy::Policy::parse(text.as_bytes()).is_ok());
+        for section in ["[approval]\n", "[operate]\n", "[targets.web01]\n"] {
+            let bad = text.replacen(section, &format!("{section}{key}\n"), 1);
+            assert_ne!(bad, text);
+            assert!(
+                super::policy::Policy::parse(bad.as_bytes()).is_err(),
+                "{section}{key}"
+            );
+        }
+    }
+    let e = env();
+    let st = e.mcp();
+    for (k, v) in [
+        ("mode", json!("auto")),
+        ("approval", json!({"mode": "auto"})),
+        ("approve", json!(true)),
+    ] {
+        let mut args = json!({"recipe": "app.yaml", "targets": ["web01"]});
+        args[k] = v;
+        let r = e.call(&st, "sinter_request_apply", args);
+        assert_eq!(r["_is_error"], true, "{k}: {r}");
+    }
+    assert_eq!(std::fs::read_dir(e.file("requests")).unwrap().count(), 0);
+}
+
+/// `approval.mode: auto` everywhere a local `sinter apply` would find it (the
+/// working directory, the user settings, the environment) approves nothing on
+/// the tunnel's path. The body runs in a child process of this test, because
+/// the working directory and the environment belong to a whole process.
+#[test]
+fn auto_mode_approves_nothing_on_the_tunnel_path() {
+    const CHILD: &str = "SINTER_TEST_AUTO_MODE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = d.path().join("config/sinter");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::write(cfg.join("config.toml"), "[approval]\nmode = \"auto\"\n").unwrap();
+        std::fs::write(
+            d.path().join("sinter.yaml"),
+            "version: 1\napproval:\n  mode: auto\n",
+        )
+        .unwrap();
+        let o = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "operate::tests::auto_mode_approves_nothing_on_the_tunnel_path",
+                "--nocapture",
+            ])
+            .current_dir(d.path())
+            .env(CHILD, "1")
+            .env("XDG_CONFIG_HOME", d.path().join("config"))
+            .env("SINTER_MODE", "auto")
+            .env("SINTER_APPROVAL_MODE", "auto")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(
+            o.status.success(),
+            "{out}{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        assert!(out.contains("1 passed"), "the child ran no test: {out}");
+        return;
+    }
+    // The setting is really in force here for the local command.
+    use crate::approval_mode as local;
+    let mode = local::effective(None, None, false).unwrap().mode;
+    assert_eq!(mode, local::Mode::Auto);
+    let e = env();
+    // A request alone never runs.
+    let id = e.request();
+    assert!(e.runner().process_once().unwrap().is_empty());
+    // The approver is asked, and "no" signs nothing.
+    let ctx = e.approver(super::now());
+    let p = approve::prepare(&ctx, &id, None).unwrap();
+    let mut asked = 0;
+    let r = approve::sign(&ctx, &p, &e.key, |_, _| {
+        asked += 1;
+        Ok(false)
+    });
+    assert!(r.is_err());
+    assert_eq!(asked, 1);
+    assert_eq!(std::fs::read_dir(e.file("approvals")).unwrap().count(), 0);
+    // An approval without a signature is refused.
+    let d = publish_raw(&e, &id, None, |_| {});
+    expect_refused(&e, &d, "refused", "no signature");
+}
+
+/// Only `sinter serve` depends on an outside service (the tunnel's own). The
+/// MCP server and Tunnel Apply name none, so neither needs one.
+#[test]
+fn the_mcp_server_and_tunnel_apply_name_no_outside_service() {
+    fn walk(p: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(p).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    walk(&src, &mut files);
+    let mut seen = 0;
+    for f in files {
+        let rel = f.strip_prefix(&src).unwrap().display().to_string();
+        if !(rel.starts_with("mcp") || rel.starts_with("operate/")) || rel.contains("tests") {
+            continue;
+        }
+        seen += 1;
+        let text = std::fs::read_to_string(&f).unwrap().to_lowercase();
+        // Product code only: a file's own test module, always its last item, may
+        // hold an example address (the test that a download is refused does).
+        let text = match text.split_once("\n#[cfg(test)]\nmod tests {") {
+            Some((product, tests)) => {
+                assert!(tests.trim_end().ends_with("\n}") && tests.matches("\n}\n").count() <= 1);
+                product
+            }
+            None => text.as_str(),
+        };
+        for word in [
+            "https://",
+            "http://",
+            "openai.com",
+            "tunnel-client",
+            "cloudflare",
+        ] {
+            assert!(!text.contains(word), "{rel}: {word}");
+        }
+    }
+    assert!(seen > 10, "{seen}");
 }

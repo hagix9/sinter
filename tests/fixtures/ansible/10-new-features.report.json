@@ -69,18 +69,20 @@
           "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
         },
         {
-          "code": "package_absent_exact",
-          "text": "Sinter removes exactly this package and refuses when installed packages depend on it; Ansible's package manager may remove dependents."
-        },
-        {
           "code": "package_install_option_on_removal",
           "text": "install_weak_deps / install_recommends affect an install only: Ansible does not use them for a removal and Sinter refuses them with state: absent, so the option was left out."
         }
       ],
       "play": 1,
-      "reasons": [],
+      "reasons": [
+        {
+          "code": "package_dependents_not_removed",
+          "detail": "Ansible's package manager also removes what depends on the package; Sinter removes exactly this package and stops with an error when an installed package depends on it. Add those packages, each with state: absent, before it",
+          "effect": "partial"
+        }
+      ],
       "section": "tasks",
-      "status": "converted"
+      "status": "partial"
     },
     {
       "ids": [],
@@ -164,18 +166,20 @@
           "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
         },
         {
-          "code": "package_absent_exact",
-          "text": "Sinter removes exactly this package and refuses when installed packages depend on it; Ansible's package manager may remove dependents."
-        },
-        {
           "code": "package_install_option_on_removal",
           "text": "install_weak_deps / install_recommends affect an install only: Ansible does not use them for a removal and Sinter refuses them with state: absent, so the option was left out."
         }
       ],
       "play": 1,
-      "reasons": [],
+      "reasons": [
+        {
+          "code": "package_dependents_not_removed",
+          "detail": "Ansible's package manager also removes what depends on the package; Sinter removes exactly this package and stops with an error when an installed package depends on it. Add those packages, each with state: absent, before it",
+          "effect": "partial"
+        }
+      ],
       "section": "tasks",
-      "status": "converted"
+      "status": "partial"
     },
     {
       "ids": [],
@@ -922,7 +926,7 @@
     }
   ],
   "recipe": "10-new-features.recipe.yaml",
-  "recipe_sha256": "2fd94e62d0990589b646032a5cd8a27e05372bb32a87f226c5717f64b1bd376f",
+  "recipe_sha256": "0433f8df4c51bce66a54a7c3cafdf47968d6295381d38fc48cb59295349edade",
   "schema": "sinter-ansible-convert-report/1",
   "semantic_notes": [
     {
@@ -931,7 +935,7 @@
     },
     {
       "code": "no_jinja2",
-      "text": "Jinja2 was never evaluated and no variable was resolved; any task that uses them is unconverted."
+      "text": "Jinja2 was never evaluated. Only a plain reference to a literal play variable or to the item of a literal loop was looked up in the playbook; a task with any other Jinja2 is unconverted."
     },
     {
       "code": "fail_fast",
@@ -939,11 +943,11 @@
     },
     {
       "code": "no_variable_precedence",
-      "text": "Ansible's variable precedence, inventories, group_vars and host_vars were not read."
+      "text": "Inventories, group_vars, host_vars, variable files and --extra-vars were not read. A play variable is used only when nothing in the playbook can override it."
     },
     {
       "code": "module_resolution",
-      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe and kernel_blacklist); a local library/ or collection override was not detected."
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe, kernel_blacklist, sefcontext and seport); a local library/ or collection override was not detected."
     }
   ],
   "source": {
@@ -951,7 +955,7 @@
     "sha256": "6e7b25c03aac053f8c2aaf8d82890403c1218369164edd7a880835757325552a"
   },
   "summary": {
-    "converted": 17,
+    "converted": 15,
     "items": 41,
     "kinds": {
       "block": 0,
@@ -961,7 +965,13 @@
       "role": 0,
       "task": 41
     },
-    "partial": 0,
+    "levels": {
+      "confirmed_on_host": "not_checked",
+      "purpose_reached": "not_checked",
+      "same_meaning": 15,
+      "written": 17
+    },
+    "partial": 2,
     "unconverted": 24
   },
   "validation": "passed"

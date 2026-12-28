@@ -278,7 +278,7 @@ impl Stage {
         let dir = tempfile::Builder::new()
             .prefix("sinter-op-")
             .tempdir()
-            .map_err(|e| err(format!("cannot create a staging directory: {}", e)))?;
+            .map_err(|e| err(format!("cannot create a staging directory: {}", e.kind())))?;
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
             .map_err(|e| err(format!("cannot secure the staging directory: {}", e)))?;

@@ -1,0 +1,26 @@
+# Synthetic playbook written for the Sinter converter tests: time service
+# (one of the four samples measured first).
+- name: Time
+  hosts: all
+  become: yes
+  vars:
+    ntp_servers:
+      - ntp1.example.com
+      - ntp2.example.com
+  tasks:
+    - name: Install chrony
+      package: { name: chrony, state: present }
+    - name: Add the servers
+      lineinfile:
+        path: /etc/chrony.conf
+        line: "server {{ item }} iburst"
+      loop: "{{ ntp_servers }}"
+      notify: restart chronyd
+    - name: Set the timezone
+      community.general.timezone:
+        name: Asia/Tokyo
+    - name: Start chronyd
+      service: { name: chronyd, state: started, enabled: true }
+  handlers:
+    - name: restart chronyd
+      service: { name: chronyd, state: restarted }

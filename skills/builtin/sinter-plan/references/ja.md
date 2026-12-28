@@ -47,7 +47,8 @@ v1.24.0 から、通常の出力は短く、ホスト、リソースごとの 1 
 - ディスポジションの前の `known/` / `unknown/` は、現在の状態を完全に観測できたか
   を示します。
 - `pending handlers` には通知されたハンドラがすべて並びます。plan はハンドラを
-  実行しません。
+  実行しません。v1.25.0 からは、変更するリソースがなくても、以前の apply から残っている
+  ハンドラが並びます。
 - `manager reloads (systemd daemon-reload):` は apply が行う reload の一覧です。
   未適用のユニット変更に依存するサービスは `POSSIBLE`（v1.23.0 から。以前は `?`、"deferred/unknown until manager
   synchronization at apply"）と表示されます。「変更なし」でも失敗でもありません。

@@ -1,0 +1,84 @@
+# Candidate Sinter recipe converted from an Ansible playbook by `sinter convert ansible`.
+# NOT APPLIED and nothing was contacted. Review it, run `sinter validate`, then
+# `sinter plan` against a test host, before any apply.
+# Source: 13-web.yml (sha256 2f77cfc5593055681713bb06bc447c0804cf31b4cefaa332cf0cec2de8c08420)
+# Report: 13-web.report.json
+# Result: INCOMPLETE: 7 converted, 0 partial, 1 unconverted of 8 items. This recipe does NOT do everything the playbook does.
+# Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
+# Play 1: Play vars did not become recipe variables: a plain reference to a literal one was replaced by its value, and a task that needs any other is unconverted.
+# Play 1: The play uses become: run sinter plan, apply and audit with --sudo.
+version: 1
+resources:
+  # [1] 13-web.yml:11 task "Install packages" (ansible.builtin.dnf) CONVERTED
+  - id: "pkg-nginx"
+    type: package
+    with:
+      name: "nginx"
+      state: "present"
+  - id: "pkg-openssl"
+    type: package
+    with:
+      name: "openssl"
+      state: "present"
+  # [2] 13-web.yml:15 task "Create directories" (ansible.builtin.file) CONVERTED
+  - id: "dir-srv-www"
+    type: directory
+    with:
+      path: "/srv/www"
+      owner: "root"
+      group: "root"
+      mode: "0755"
+  - id: "dir-srv-www-example"
+    type: directory
+    with:
+      path: "/srv/www/example"
+      owner: "root"
+      group: "root"
+      mode: "0755"
+  - id: "dir-etc-nginx-snippets"
+    type: directory
+    with:
+      path: "/etc/nginx/snippets"
+      owner: "root"
+      group: "root"
+      mode: "0755"
+  # [3] 13-web.yml:26 task "Write the site" (ansible.builtin.template) CONVERTED
+  - id: "file-etc-nginx-conf-d-site-conf"
+    type: file
+    with:
+      path: "/etc/nginx/conf.d/site.conf"
+      content: "server { listen 8080; root /srv/www/example; }\n"
+      mode: "0644"
+    notify: ["handler-restart-nginx"]
+  # [4] 13-web.yml:32 task "Write the gzip snippet" (ansible.builtin.template) CONVERTED
+  - id: "file-etc-nginx-snippets-gzip-conf"
+    type: file
+    with:
+      path: "/etc/nginx/snippets/gzip.conf"
+      source: "templates/13-gzip.conf.j2"
+      owner: "root"
+      group: "root"
+      mode: "0644"
+    notify: ["handler-restart-nginx"]
+  # [5] 13-web.yml:40 task "Write the health page" (ansible.builtin.copy) CONVERTED
+  - id: "file-srv-www-example-health-html"
+    type: file
+    with:
+      path: "/srv/www/example/health.html"
+      content: "port 8080\n"
+      mode: "0644"
+  # [6] 13-web.yml:45 task "Open the firewall" (ansible.posix.firewalld) UNCONVERTED: unsupported_module (Sinter's first-party plugin firewalld has firewalld.service, firewalld.port, firewalld.source and more; convert again with --firewalld-plugin to get its resources (the recipe then loads only where the plugin is installed))
+  # [7] 13-web.yml:51 task "Start nginx" (ansible.builtin.service) CONVERTED
+  - id: "svc-nginx"
+    type: service
+    with:
+      name: "nginx"
+      state: "running"
+      enabled: true
+    depends_on: ["pkg-nginx"]
+handlers:
+  # [8] 13-web.yml:57 handler "Restart nginx" (ansible.builtin.service) CONVERTED
+  - id: "handler-restart-nginx"
+    type: service
+    service: "nginx"
+    action: restart

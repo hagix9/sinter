@@ -1,0 +1,21 @@
+# An account that ends on a day, and rules for the age of its password.
+# For `user` tasks with expires (seconds since 1970) and password_expire_*.
+#
+#   * expires ends the ACCOUNT, also for a login with a key. Write the day.
+#   * password_aging is about the PASSWORD: here it is valid for 90 days, a
+#     warning comes 14 days before, and 30 days after its end the account is
+#     closed. Only the named fields are managed.
+#
+# Sinter refuses both for root, for the account it connects with and for the one
+# that called sudo.
+version: 1
+
+resources:
+  - id: consultant
+    type: user
+    with:
+      name: consultant1
+      shell: /bin/bash
+      create_home: true
+      expires: "2099-04-01"
+      password_aging: { max_days: 90, warn_days: 14, inactive_days: 30 }

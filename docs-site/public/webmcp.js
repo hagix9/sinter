@@ -254,6 +254,8 @@ function register() {
             'tuned',
             'timezone',
             'selinux_boolean',
+            'selinux_fcontext',
+            'selinux_port',
             'locale',
             'kernel_module',
           ],

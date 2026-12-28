@@ -339,6 +339,19 @@ pub struct Provenance {
     pub types: Vec<String>,
 }
 
+/// `$XDG_CONFIG_HOME/sinter` when that variable is an absolute path, else
+/// `$HOME/.config/sinter`.
+pub fn user_config_dir() -> Option<PathBuf> {
+    let abs = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p != Path::new("/"))
+    };
+    abs("XDG_CONFIG_HOME")
+        .map(|x| x.join("sinter"))
+        .or_else(|| abs("HOME").map(|h| h.join(".config/sinter")))
+}
+
 /// Where plugins may come from for one load (DESIGN §38.7). Only the CLI
 /// builds [`PluginContext::Root`], from `--plugin-root` or the user's
 /// configuration directory; every other caller (MCP, `secrets list`, library
@@ -387,17 +400,26 @@ impl PluginContext {
         if let Some(p) = explicit {
             return PluginContext::Root(p.to_path_buf());
         }
-        let abs = |v: Option<std::ffi::OsString>| {
-            v.map(PathBuf::from)
-                .filter(|p| p.is_absolute() && p != Path::new("/"))
-        };
-        if let Some(x) = abs(std::env::var_os("XDG_CONFIG_HOME")) {
-            return PluginContext::Root(x.join("sinter/plugins"));
+        match user_config_dir() {
+            Some(d) => PluginContext::Root(d.join("plugins")),
+            None => PluginContext::Disabled("no plugin root: pass --plugin-root (HOME is not set)"),
         }
-        if let Some(h) = abs(std::env::var_os("HOME")) {
-            return PluginContext::Root(h.join(".config/sinter/plugins"));
+    }
+
+    /// The one external API plugin of a run with `--api`, and the digest of
+    /// its catalog file.
+    #[cfg(all(feature = "api", unix))]
+    pub(crate) fn load_api(&self, r: &PluginRef) -> Result<(api::ApiPlugin, String)> {
+        match self {
+            PluginContext::Disabled(why) => Err(refuse(*why)),
+            PluginContext::Root(p) => tier::load_api(&PluginRoot::open(p)?.dir, r, false),
+            PluginContext::RootDev(p) => tier::load_api(&PluginRoot::open(p)?.dir, r, true),
+            #[cfg(test)]
+            PluginContext::Test { root, boundary, .. }
+            | PluginContext::TestV2 { root, boundary, .. } => {
+                tier::load_api(&PluginRoot::open_below(root, boundary)?.dir, r, true)
+            }
         }
-        PluginContext::Disabled("no plugin root: pass --plugin-root (HOME is not set)")
     }
 
     /// Load the plugins a recipe enables (never called when it enables none).
@@ -620,6 +642,30 @@ pub(crate) fn load_tiers(
     )
 }
 
+/// `trust.toml`. A root with only a third-party or development store
+/// (`any_store`) has none; every other root must have it.
+fn read_trust(
+    dir: &TrustedDir,
+    any_store: bool,
+    seam: &mut dyn FnMut(&str),
+) -> Result<verify::TrustIndex> {
+    #[cfg(unix)]
+    let absent_ok = any_store && dir.entry("trust.toml")? == protect::Entry::Absent;
+    #[cfg(not(unix))]
+    let absent_ok = any_store;
+    if absent_ok {
+        return Ok(verify::TrustIndex {
+            catalogs: BTreeMap::new(),
+            plugins: BTreeMap::new(),
+        });
+    }
+    let trust_file = dir.read_file_with("trust.toml", verify::MAX_FILE_BYTES, &mut || {
+        seam("trust.toml")
+    })?;
+    let trust_shown = format!("{}/trust.toml", dir.shown());
+    verify::verify_trust(&trust_file.bytes, &trust_shown)
+}
+
 /// [`load_tiers`]; with `verify_only` (list and verify, never a recipe) an
 /// API plugin whose files are valid is no error. It is never in the result.
 pub(crate) fn load_all(
@@ -650,26 +696,11 @@ pub(crate) fn load_all(
     let stores = tier::Stores::open(&root.dir, dev, &mut seam)?;
     #[cfg(not(unix))]
     let _ = (dev, verify_only);
-    // A root with only a third-party or development store has no trust.toml;
-    // every other root reads it exactly as before (also its absence error).
     #[cfg(unix)]
-    let trust_absent_ok = stores.any() && root.dir.entry("trust.toml")? == protect::Entry::Absent;
+    let any_store = stores.any();
     #[cfg(not(unix))]
-    let trust_absent_ok = false;
-    let trust = if trust_absent_ok {
-        verify::TrustIndex {
-            catalogs: BTreeMap::new(),
-            plugins: BTreeMap::new(),
-        }
-    } else {
-        let trust_file =
-            root.dir
-                .read_file_with("trust.toml", verify::MAX_FILE_BYTES, &mut || {
-                    seam("trust.toml")
-                })?;
-        let trust_shown = format!("{}/trust.toml", root.dir.shown());
-        verify::verify_trust(&trust_file.bytes, &trust_shown)?
-    };
+    let any_store = false;
+    let trust = read_trust(&root.dir, any_store, &mut seam)?;
 
     // Opened when the first trust.toml plugin needs it (a root with only a
     // store has no plugins/), in the same order as before for such roots.
@@ -680,10 +711,10 @@ pub(crate) fn load_all(
         #[cfg(unix)]
         if let Some(kind) = tier::choose(r, &trust, &stores, first_party)? {
             match tier::load_one(&root.dir, &stores, kind, r, &mut set, &mut seam)? {
-                tier::Loaded::Api if !verify_only => {
+                tier::Loaded::Api(..) if !verify_only => {
                     return Err(api::not_executable(&r.id, &r.version))
                 }
-                tier::Loaded::Api | tier::Loaded::Programs => continue,
+                tier::Loaded::Api(..) | tier::Loaded::Programs => continue,
             }
         }
         let trusted = trust

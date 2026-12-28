@@ -9,11 +9,11 @@ package, a second version and a clean uninstall. You need a Sinter binary
 Linux machine for step 6. You do not need to change Sinter, read its source or
 ask the project.
 
-:::caution[Plugins for external HTTPS APIs cannot run yet]
+:::caution[Plugins for external HTTPS APIs are something else]
 A plugin of this page runs programs that already exist on the target host.
 Plugins that describe calls to a web API (AWS, Cloudflare and others) are
-[format 2](/en/guides/api-plugins/): this Sinter can check, sign and install
-them, but it has no HTTPS operations and sends nothing.
+[format 2](/en/guides/api-plugins/): Sinter can check, sign and install them.
+Only a Sinter built with the feature `api` can read with them; none can write to a real service.
 :::
 
 ## 1. Copy the starter plugin

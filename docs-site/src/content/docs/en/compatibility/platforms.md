@@ -170,12 +170,16 @@ machines against Enterprise Linux 9 and Ubuntu 24.04, not with the release artif
   architectures are not supported.
 - **Several hosts** are applied one after the other; there is no built-in parallel, batch
   or canary mode. See [Apply to Several Hosts in Stages](/en/guides/staged-apply/).
-- **Two applies to one host** are not kept apart: `sinter apply` takes no lock on the host. Run
-  them one after the other, whoever starts them. See
-  [One apply per host at a time](/en/reference/cli/#one-apply-per-host-at-a-time).
-- **A handler that did not run:** when an apply stopped before a service handler, or the file was
-  changed elsewhere, `audit` reports that the file is newer than the service (*not confirmed*),
-  but the next `apply` does not restart the service by itself.
+- **Two applies to one host:** from v1.25.0 a lock on the host keeps apart runs as root, and runs of
+  the same ordinary account. It is not complete mutual exclusion: a root run that starts during an
+  ordinary account's, runs of different ordinary accounts, versions up to v1.24.0, other tools and
+  manual work are not excluded. See
+  [The host lock of apply](/en/reference/cli/#the-host-lock-of-apply).
+- **A handler that did not run** is made up for by the next `apply` only from v1.25.0, and not for
+  plugin handlers, for runs without a host lock, or over the Tunnel. When a file was changed
+  elsewhere, `audit` reports that it is newer than the service (*not confirmed*), and `apply` does
+  not restart the service. See
+  [Handlers of an apply that stopped](/en/concepts/execution-model/#handlers-of-an-apply-that-stopped).
 - **Backups:** a secret in a file with an ordinary name is not recognised; write `encrypt: true`
   for it. A directory is never encrypted as a whole. An encrypted copy is compared by the state
   of its source, so rewriting the same content keeps one more copy. Runs that use one store wait
@@ -185,6 +189,8 @@ machines against Enterprise Linux 9 and Ubuntu 24.04, not with the release artif
 - **sudoers:** when the host stops in the moment between the replacement and the last check, the
   new file stays without the check of your own access. See
   [If sudo does not work after a restore](/en/reference/cli/#if-sudo-does-not-work-after-a-restore).
+  On Ubuntu 26.04 the check is that of sudo-rs, which refuses some content of the original
+  sudo. See [sudoers on Ubuntu 26.04](/en/reference/resources/file/#sudoers-on-ubuntu-2604-sudo-rs).
 - **`approval.mode: auto` in a repository** applies to whoever runs Sinter in it. The mode and its
   source are shown first; read the project file of a foreign repository before you run it.
 - **`checks:`** work with `sinter audit` on the command line only. They show what was observed at
@@ -200,9 +206,9 @@ machines against Enterprise Linux 9 and Ubuntu 24.04, not with the release artif
 - **`file_merge` `validate`:** the check command's output is never shown, because it
   may quote lines the resource does not manage. Through the tunnel `validate` is
   refused, as for `file`.
-- **SELinux:** a new file or directory gets the SELinux type the kernel gives it from
-  its parent directory, as with manual work; `selinux_relabel` reports a difference
-  from the policy default.
+- **SELinux:** up to v1.24.0 a new file or directory keeps the SELinux type of its parent
+  directory, so a confined service may be refused (nginx answered 403 below `/srv/www`);
+  from v1.25.0 it gets the type of the policy.
 - **Timeout message:** when a remote command reaches its timeout, the error reads
   `remote command timed out after <N>s after dispatch`. v1.20.0 and v1.21.0 could
   also print `SSH operation deadline exceeded` for the same timeout. Every version
@@ -234,7 +240,8 @@ machines against Enterprise Linux 9 and Ubuntu 24.04, not with the release artif
   written under two names (its host name and its IP address, say) **and** a different host
   key is pinned for each, the two are not seen as one host and can be changed at the same
   time. Use one name per machine, or pin the same key for every name. `sinter apply` on the
-  terminal takes no host lock. Details:
+  terminal does not take this lock; from v1.25.0 it and the runner take
+  [another one on the host itself](/en/reference/cli/#the-host-lock-of-apply). Details:
   [Tunnel apply](/en/guides/tunnel-apply/#starting-and-stopping-the-runner).
 - **Third-party plugins** rely on trusted publishers: a valid signature shows
   who published the files, not that they are safe, and `observe` is not an OS
@@ -375,7 +382,7 @@ a recipe can (see below).
 The resource types that need it are `file`, `template`, `directory`, `link`,
 `file_merge`, `ini_file`, `dnf_repository`, `dnf_module`, `systemd_timer`,
 `kernel_module`, `sysctl`, `tuned`, `locale`, `timezone`, `selinux_boolean`,
-`crypto_policy` and plugin configuration-file types, as well as `backup.paths`
+`selinux_fcontext`, `selinux_port`, `crypto_policy` and plugin configuration-file types, as well as `backup.paths`
 and `sinter collect`. Other types (`package`, `service`, `user`, `group`,
 `command`, `hostname`, `nm_connection`, `postgresql_role`) do not need it.
 

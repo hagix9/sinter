@@ -562,6 +562,15 @@ const ALWAYS_REFUSED: &[(&str, &str)] = &[
         "selinux_boolean",
         "selinux_boolean is refused through the tunnel in v1.22.0: a boolean can weaken SELinux confinement and the type has not been reviewed for the approval path (apply it on the terminal)",
     ),
+    // v1.25.0: as `selinux_boolean`.
+    (
+        "selinux_fcontext",
+        "selinux_fcontext is refused through the tunnel: a file context rule can open files to a confined service, and the type has not been reviewed for the approval path (apply it on the terminal)",
+    ),
+    (
+        "selinux_port",
+        "selinux_port is refused through the tunnel: a port rule can open a port to a confined service, and the type has not been reviewed for the approval path (apply it on the terminal)",
+    ),
 ];
 
 /// Built-in types the operate policy knows; anything else (a Resource Plugin
@@ -585,6 +594,8 @@ const BUILTIN: &[&str] = &[
     "hostname",
     "timezone",
     "selinux_boolean",
+    "selinux_fcontext",
+    "selinux_port",
     "locale",
     "kernel_module",
     "tuned",
@@ -652,6 +663,8 @@ const HIGH_TYPES: &[&str] = &[
     // v1.22.0: refused first (`ALWAYS_REFUSED`); high so that a later
     // relaxation of that refusal cannot make it low.
     "selinux_boolean",
+    "selinux_fcontext",
+    "selinux_port",
 ];
 
 /// Paths refused always (ADR 0003 §5.3), also as `link` targets (§11 M-7).
@@ -1138,6 +1151,18 @@ fn value_refusals(r: &FrozenResource) -> Vec<String> {
             ));
         }
     }
+    if r.type_ == "file" && crate::fetch::declares(&r.with) {
+        out.push(format!(
+            "{}: url is refused through the tunnel: a caller could choose which server the host contacts (apply it on the terminal)",
+            id
+        ));
+    }
+    if r.type_ == "directory" && crate::unpack::declares(&r.with) {
+        out.push(format!(
+            "{}: archive is refused through the tunnel (apply it on the terminal)",
+            id
+        ));
+    }
     if r.with.contains_key("source_host") {
         out.push(format!(
             "{}: source_host belongs to a migration restore and is refused through the tunnel (apply it on the terminal)",
@@ -1157,6 +1182,13 @@ fn value_refusals(r: &FrozenResource) -> Vec<String> {
     if r.type_ == "user" {
         // v1.19.0 C (OD-5): removing supplementary memberships is a terminal
         // operation only; any `groups_absent` is refused through the tunnel.
+        if r.with.contains_key("expires") {
+            out.push(format!(
+                "{}: expires (the expiry of an account) is refused through the tunnel (apply it on \
+                 the terminal)",
+                id
+            ));
+        }
         if r.with.contains_key("groups_absent") {
             out.push(format!(
                 "{}: groups_absent (removing supplementary group membership) is refused through \

@@ -256,6 +256,9 @@ enabled = "{{ item.enabled ?? true }}"
 | `logrotate-app.yaml` | アプリケーションのログ 1 つの logrotate の規則 | v1.20.0 |
 | `journald-storage.yaml` | 容量の上限を付けた永続ジャーナル — **v1.21.0 で修正、下を参照** | v1.19.0 |
 | `kernel-module-deny.yaml` | カーネルモジュールの読み込み拒否 | v1.19.0 |
+| `app-from-archive.yaml` | SHA-256 で確認して取得・展開する tar アーカイブのアプリケーション | v1.25.0 |
+| `contractor-account.yaml` | 期限付きのアカウント | v1.25.0 |
+| `selinux-web-content.yaml` | SELinux が enforcing のまま Web サーバーが使うディレクトリとポート | v1.25.0 |
 | `systemd-timer.yaml` | サービスとタイマーによる定期ジョブ | v1.19.0 |
 
 **実測した範囲、v1.20.0（x86_64）:** RHEL 9 / 10 と AlmaLinux 9 / 10 は v1.20.0 のリリース成果物、
@@ -330,6 +333,13 @@ Rocky Linux / RHEL 8、9、10 向けの完成したレシピは、リポジト�
 | `epel-crb.yaml` | EPEL と CRB / PowerTools、それぞれのパッケージ。2 回目の apply は変更なし |
 | `signed-repo.yaml` | 任意の署名付き RPM リポジトリ（鍵のファイル、リポジトリのファイル、パッケージ） |
 | `apache-htpasswd.yaml` | Basic 認証付きの httpd。パッケージが作る `apache` アカウントを先に宣言し、htpasswd はシークレット、設定ファイルは `httpd -t` で検証 |
+
+## Ansible から移る人のためのレシピ
+
+*v1.25.0 で追加。* [`examples/from-ansible/`](https://github.com/hagix9/sinter/tree/main/examples/from-ansible)
+には、`sinter convert ansible` では変換できない目的のためのレシピがあります。アーカイブからの
+Tomcat の導入や、鍵付きのベンダーのリポジトリなどです。
+[自分で書く](/ja/guides/convert-ansible/#自分で書く)を参照してください。
 
 ## OpenStack 2026.1 All-in-One
 

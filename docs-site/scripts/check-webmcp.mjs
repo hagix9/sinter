@@ -122,6 +122,8 @@ if (resources) {
     tuned: ['src/tuned.rs', 'FIELDS'],
     timezone: ['src/timezone.rs', 'FIELDS'],
     selinux_boolean: ['src/selinux_boolean.rs', 'FIELDS'],
+    selinux_fcontext: ['src/selinux_rules.rs', 'FCONTEXT_FIELDS'],
+    selinux_port: ['src/selinux_rules.rs', 'PORT_FIELDS'],
     locale: ['src/locale.rs', 'FIELDS'],
     kernel_module: ['src/kmod.rs', 'FIELDS'],
   };
@@ -336,21 +338,31 @@ if (resources?.resourceTypes && resourcesJa?.resourceTypes) {
 
 // 6.10 every Japanese parameter description exists; main features are found --
 
-const siteOnly = new Set([...readFileSync(join(dataDir, 'build-webmcp.ts'), 'utf8').matchAll(/^  '([a-z_]+\.[a-z_]+)': '.+',$/gm)].map((m) => m[1]));
 for (const r of resources?.resourceTypes ?? []) {
   const ov = resourcesJa?.resourceTypes?.[r.type];
   if (!ov?.summary) fail(`resources.ja.json: "${r.type}" has no summary`);
-  for (const p of r.parameters) {
-    const key = `${r.type}.${p.name}`;
-    const extra = siteOnly.delete(key);
-    if (!ov?.parameters?.[p.name] && !extra) fail(`resources.ja.json: "${key}" is not translated`);
-    if (ov?.parameters?.[p.name] && extra) fail(`build-webmcp.ts: jaSiteOnly "${key}" is now in resources.ja.json, remove it`);
+  for (const p of r.parameters) if (!ov?.parameters?.[p.name]) fail(`resources.ja.json: "${r.type}.${p.name}" is not translated`);
+}
+// Every place that names the number of built-in types, or lists them all, agrees with resources.json.
+{
+  const types = (resources?.resourceTypes ?? []).map((r) => r.type);
+  const skill = (n) => join(repo, 'skills/builtin', n);
+  const pages = [
+    ...['sinter-overview', 'sinter-recipe', 'sinter-resource-reference'].flatMap((n) => [skill(`${n}/SKILL.md`), skill(`${n}/references/ja.md`)]),
+    ...LOCALES.map((l) => join(docsDir, l, 'concepts/resources.md')),
+  ];
+  for (const f of pages) {
+    const text = readFileSync(f, 'utf8');
+    const named = [...text.matchAll(/(\d+) built-in (?:resource )?types|組み込み(?:リソース)?(?:タイプ)?[はの] ?(\d+) ?(?:種類|タイプ)/g)].map((m) => Number(m[1] ?? m[2]));
+    const name = f.slice(repo.length + 1);
+    if (!named.length || named.some((n) => n !== types.length)) fail(`${name}: names ${named} built-in types, resources.json has ${types.length}`);
+    if (!/sinter-resource-reference|concepts/.test(name)) continue;
+    for (const t of types) if (!text.includes(`\`${t}\``)) fail(`${name}: does not list "${t}"`);
   }
 }
-for (const k of siteOnly) fail(`build-webmcp.ts: jaSiteOnly "${k}" is not a parameter`);
 if (!readFileSync(join(dataDir, 'resources.ja.json')).equals(readFileSync(join(repo, 'skills/builtin/sinter-resource-reference/references/resources.ja.json')))) fail('resources.ja.json differs from the copy in skills/builtin');
 // Extend this list with the terms of each new or changed feature.
-const SEARCH_TERMS = ['install', 'backup', 'restore', 'encrypted', 'sudoers', 'timestamp', 'approval', 'auto', 'discover', 'ansible', 'audit', 'mcp'];
+const SEARCH_TERMS = ['install', 'backup', 'restore', 'encrypted', 'sudoers', 'timestamp', 'approval', 'auto', 'discover', 'ansible', 'audit', 'mcp', 'lock', 'handler'];
 for (const loc of LOCALES) {
   for (const q of SEARCH_TERMS) {
     if (!indexes[loc]?.pages?.some((p) => `${p.title} ${p.description} ${p.keywords}`.toLowerCase().includes(q))) fail(`doc-index.${loc}: a search for "${q}" finds nothing`);

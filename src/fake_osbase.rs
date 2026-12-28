@@ -69,6 +69,14 @@ pub struct FakeOsBase {
     pub getsebool_calls: Vec<Vec<String>>,
     /// Every `setsebool` argv received, in order.
     pub setsebool_calls: Vec<Vec<String>>,
+    /// The ports of the policy itself, as `semanage port -l -n` prints them.
+    pub policy_ports: String,
+    /// How a change with `semanage` behaves, and the answers of the next
+    /// `semanage port -l -n` calls.
+    pub semanage_set: FakeChange,
+    pub semanage_reads: VecDeque<FakeRead>,
+    /// Every `semanage` argv that changes something, in order.
+    pub semanage_calls: Vec<Vec<String>>,
 }
 
 pub(crate) fn exited(code: i32, stdout: &str, stderr: &str) -> Output {
@@ -417,6 +425,99 @@ pub(crate) fn setsebool(
     })
 }
 
+/// The local rules of the fake policy store.
+pub const FAKE_PORTS_LOCAL: &str = "/var/lib/selinux/targeted/active/ports.local";
+pub const FAKE_FCONTEXTS_LOCAL: &str = "/var/lib/selinux/targeted/active/file_contexts.local";
+
+/// Serve `semanage port -l -n` and `semanage port|fcontext -a|-m|-d …`, as
+/// measured on Rocky Linux 9 and 10: `-a` covers a rule of the policy without
+/// a word, `-d` refuses what is not local. A file context rule becomes the
+/// policy default of the modeled files at and below its fixed part.
+pub(crate) fn semanage(
+    el: &FakeElHandle,
+    fs: Option<&mut FakeFs>,
+    is_root: bool,
+    args: &[String],
+) -> Output {
+    let mut el = el.lock().unwrap_or_else(|e| e.into_inner());
+    let st = &mut el.osbase;
+    let Some(fs) = fs else {
+        return exited(1, "", "fake semanage: no modeled filesystem\n");
+    };
+    if !is_root {
+        return exited(
+            1,
+            "",
+            "ValueError: SELinux policy is not managed or store cannot be accessed.\n",
+        );
+    }
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    if a == ["port", "-l", "-n"] {
+        let mode = st.semanage_reads.pop_front().unwrap_or_default();
+        return read(mode, "semanage", &st.policy_ports);
+    }
+    st.semanage_calls.push(args.to_vec());
+    // The rule without its context, as the local file writes it: a range of
+    // ports with spaces around the dash.
+    let ports = |p: &str| p.replace('-', " - ");
+    let (path, key, type_) = match a.as_slice() {
+        ["port", _, "-t", t, "-p", proto, port] => (
+            FAKE_PORTS_LOCAL,
+            format!("portcon {proto} {}", ports(port)),
+            Some(*t),
+        ),
+        ["port", "-d", "-p", proto, port] => (
+            FAKE_PORTS_LOCAL,
+            format!("portcon {proto} {}", ports(port)),
+            None,
+        ),
+        ["fcontext", _, "-f", "a", "-t", t, p] => (FAKE_FCONTEXTS_LOCAL, p.to_string(), Some(*t)),
+        ["fcontext", "-d", "-f", "a", p] => (FAKE_FCONTEXTS_LOCAL, p.to_string(), None),
+        ["fcontext", _, "-f", "f", "-t", t, p] => {
+            (FAKE_FCONTEXTS_LOCAL, format!("{p} --"), Some(*t))
+        }
+        _ => return exited(2, "", "fake semanage: unmodeled command\n"),
+    };
+    scripted(st.semanage_set, "semanage", || {
+        let text = fs
+            .file_bytes(path)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
+        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        let before = lines.len();
+        lines.retain(|l| l.rsplit_once(' ').is_none_or(|(k, _)| k.trim_end() != key));
+        match type_ {
+            Some(t) => lines.push(format!("{key} system_u:object_r:{t}:s0")),
+            None if lines.len() == before => {
+                return exited(1, "", "ValueError: it is not defined\n")
+            }
+            None => {}
+        }
+        fs.nodes.remove(path);
+        fs.put_file(
+            path,
+            format!("{}\n", lines.join("\n")).as_bytes(),
+            0o600,
+            0,
+            0,
+        );
+        if let (FAKE_FCONTEXTS_LOCAL, Some(t)) = (path, type_) {
+            let fixed = crate::selinux_rules::fixed_path(key.trim_end_matches(" --"));
+            let below: Vec<String> = fs
+                .nodes
+                .keys()
+                .filter(|p| crate::selinux_rules::below(p, &fixed))
+                .cloned()
+                .collect();
+            for p in below {
+                fs.policy_labels
+                    .insert(p, format!("system_u:object_r:{t}:s0"));
+            }
+        }
+        exited(0, "", "")
+    })
+}
+
 /// Create `path` and its missing parents as root-owned 0755 directories.
 fn mkdirs(fs: &mut FakeFs, path: &str) {
     let mut cur = String::new();
@@ -558,6 +659,50 @@ impl FakeTarget {
         mkdirs(fs, "/var/lib/selinux/targeted/active");
         if let Some(c) = local {
             fs.put_file(FAKE_BOOLEANS_LOCAL, c.as_bytes(), 0o600, 0, 0);
+        }
+        self
+    }
+
+    /// An SELinux host with `semanage` and `restorecon`, a small targeted
+    /// policy of file contexts and ports, and these local file context and
+    /// port rules (empty: no local file). Needs `with_fake_fs` first.
+    pub fn with_selinux_rules(mut self, mode: &str, fcontexts: &str, ports: &str) -> Self {
+        self = self.with_selinux_booleans(mode, &[], None);
+        for t in [
+            crate::selinux_rules::SEMANAGE,
+            crate::selinux_rules::RESTORECON,
+        ] {
+            self.executables.insert(t.to_string());
+        }
+        self.el
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .osbase
+            .policy_ports = "http_cache_port_t              tcp      8080, 10001-10010\n\
+             http_port_t                    tcp      80, 443, 9000\n\
+             ssh_port_t                     tcp      22\n\
+             reserved_port_t                tcp      1-511\n\
+             unreserved_port_t              tcp      61000-65535, 1024-32767\n\
+             unreserved_port_t              udp      61000-65535, 1024-32767\n"
+            .to_string();
+        let fs = self
+            .fs
+            .as_mut()
+            .expect("with_selinux_rules needs with_fake_fs first");
+        let dir = "/etc/selinux/targeted/contexts/files";
+        mkdirs(fs, dir);
+        for (name, text) in [
+            ("file_contexts", "/srv/.*\tsystem_u:object_r:var_t:s0\n/var/www(/.*)?\tsystem_u:object_r:httpd_sys_content_t:s0\n/var/www/x\t--\tsystem_u:object_r:etc_t:s0\n/srv/([^/]*/)?ftp(/.*)?\tsystem_u:object_r:public_content_t:s0\n/var/lib/pg/data(/.*)?\tsystem_u:object_r:postgresql_db_t:s0\n/var/lib/pg/log.*\t--\tsystem_u:object_r:postgresql_log_t:s0\n/var/lib/pg/fixed\tsystem_u:object_r:etc_t:s0\n"),
+            ("file_contexts.homedirs", "/home/[^/]+/.+\tunconfined_u:object_r:user_home_t:s0\n/home/[^/]+/\\.ssh(/.*)?\tunconfined_u:object_r:ssh_home_t:s0\n"),
+            ("file_contexts.subs_dist", "/run /var/run\n/usr/lib64 /usr/lib\n"),
+            ("file_contexts.subs", ""),
+        ] {
+            fs.put_file(&format!("{dir}/{name}"), text.as_bytes(), 0o644, 0, 0);
+        }
+        for (path, text) in [(FAKE_FCONTEXTS_LOCAL, fcontexts), (FAKE_PORTS_LOCAL, ports)] {
+            if !text.is_empty() {
+                fs.put_file(path, text.as_bytes(), 0o600, 0, 0);
+            }
         }
         self
     }

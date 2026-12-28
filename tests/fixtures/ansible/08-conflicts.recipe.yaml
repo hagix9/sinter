@@ -17,4 +17,4 @@ resources:
   # [2] 08-conflicts.yml:11 task "A file on the path the sysctl resource owns" (copy) UNCONVERTED: sinter_validation_failed (conflicts with an earlier converted resource: conflicting ownership of path /etc/sysctl.d/90-sinter-vm.swappiness.conf by resources sysctl-vm-swappiness and file-etc-sysctl-d-90-sinter-vm-swappiness-conf)
   # [3] 08-conflicts.yml:16 task "Same package twice" (apt) UNCONVERTED: duplicate_target (package)
   # [4] 08-conflicts.yml:19 task "Installed" (apt) UNCONVERTED: duplicate_target (declared again by a later task)
-  # [5] 08-conflicts.yml:22 task "Removed again" (apt) UNCONVERTED: duplicate_target (package)
+  # [5] 08-conflicts.yml:22 task "Removed again" (apt) UNCONVERTED: package_dependents_not_removed (Ansible's package manager also removes what depends on the package; Sinter removes exactly this package and stops with an error when an installed package depends on it. Add those packages, each with state: absent, before it), duplicate_target (package)

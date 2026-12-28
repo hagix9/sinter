@@ -3,18 +3,39 @@
 # `sinter plan` against a test host, before any apply.
 # Source: 04-constructs.yml (sha256 61bf272736d861e92cc6bc4fd358bc0a355a5a2c536f893d25b53b8726cf3cde)
 # Report: 04-constructs.report.json
-# Result: INCOMPLETE: 1 converted, 0 partial, 33 unconverted of 34 items. This recipe does NOT do everything the playbook does.
+# Result: INCOMPLETE: 5 converted, 0 partial, 29 unconverted of 34 items. This recipe does NOT do everything the playbook does.
 # Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
-# Play 1: Play vars were not converted; tasks that use them contain Jinja2 and are unconverted.
+# Play 1: Play vars did not become recipe variables: a plain reference to a literal one was replaced by its value, and a task that needs any other is unconverted.
 # Play 1: The play uses become: run sinter plan, apply and audit with --sudo.
 version: 1
 resources:
   # [1] 04-constructs.yml:3 import_playbook (import_playbook) UNCONVERTED: import_playbook_not_followed
   # [2] 04-constructs.yml:10 role "common" UNCONVERTED: role_not_followed
   # [3] 04-constructs.yml:11 role "hardening" UNCONVERTED: role_not_followed
-  # [4] 04-constructs.yml:14 task "Conditional" (apt) UNCONVERTED: conditional_not_converted
-  # [5] 04-constructs.yml:19 task "Loop" (apt) UNCONVERTED: loop_not_converted (loop), jinja_template (arguments)
-  # [6] 04-constructs.yml:24 task "Old loop" (apt) UNCONVERTED: loop_not_converted (with_items)
+  # [4] 04-constructs.yml:14 task "Conditional" (apt) CONVERTED
+  - id: "pkg-nginx"
+    type: package
+    when: "facts.os.family == 'debian'"
+    with:
+      name: "nginx"
+      state: "present"
+  # [5] 04-constructs.yml:19 task "Loop" (apt) CONVERTED
+  - id: "pkg-git"
+    type: package
+    with:
+      name: "git"
+      state: "present"
+  - id: "pkg-vim"
+    type: package
+    with:
+      name: "vim"
+      state: "present"
+  # [6] 04-constructs.yml:24 task "Old loop" (apt) CONVERTED
+  - id: "pkg-htop"
+    type: package
+    with:
+      name: "htop"
+      state: "present"
   # [7] 04-constructs.yml:29 block "A block" UNCONVERTED: block_not_converted
   # [8] 04-constructs.yml:31 task "Inside the block" (apt) UNCONVERTED: inside_block (block)
   # [9] 04-constructs.yml:35 block "Nested block" UNCONVERTED: inside_block (block), block_not_converted
@@ -36,15 +57,20 @@ resources:
   # [20] 04-constructs.yml:78 task "Vault value" (user) UNCONVERTED: yaml_tag (user)
   # [21] 04-constructs.yml:85 task "Same directory again" (file) UNCONVERTED: duplicate_target (declared again by a later task)
   # [22] 04-constructs.yml:89 task "Duplicate of the previous directory" (ansible.builtin.file) UNCONVERTED: duplicate_target (path)
-  # [23] 04-constructs.yml:94 task "Notify with Jinja2" (file) UNCONVERTED: jinja_template (notify)
+  # [23] 04-constructs.yml:94 task "Notify with Jinja2" (file) UNCONVERTED: jinja_template (notify: {{ handler_name }} is not a literal of the play)
   # [24] 04-constructs.yml:99 task "Two modules" UNCONVERTED: multiple_modules
-  # [25] 04-constructs.yml:104 task "No module at all" UNCONVERTED: conditional_not_converted, no_module
+  # [25] 04-constructs.yml:104 task "No module at all" UNCONVERTED: conditional_not_converted (only comparisons of the OS family, the distribution or its major version with a literal are converted; write the condition as when: of the resource), no_module
   # [26] 04-constructs.yml:106 task "Ignore errors" (apt) UNCONVERTED: unsupported_keyword (ignore_errors)
   # [27] 04-constructs.yml:111 task "Local action" UNCONVERTED: unsupported_keyword (local_action), no_module
-  # [28] 04-constructs.yml:117 handler "restart web" (service) UNCONVERTED: handler_listen_not_supported
   # [29] 04-constructs.yml:122 handler "dup" (service) UNCONVERTED: duplicate_handler_name
   # [30] 04-constructs.yml:126 handler "dup" (service) UNCONVERTED: duplicate_handler_name
   # [31] 04-constructs.yml:130 handler "not a service handler" (command) UNCONVERTED: handler_module_unsupported
   # [32] 04-constructs.yml:132 handler "enable in handler" (service) UNCONVERTED: unsupported_argument (enabled)
   # [33] 04-constructs.yml:140 task "Second play task" (apt) UNCONVERTED: additional_play
   # [34] 04-constructs.yml:145 handler "second play handler" (service) UNCONVERTED: additional_play
+handlers:
+  # [28] 04-constructs.yml:117 handler "restart web" (service) CONVERTED
+  - id: "handler-restart-web"
+    type: service
+    service: "nginx"
+    action: restart

@@ -9,28 +9,49 @@ use common::trusted_root;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Mutex, MutexGuard};
 
 const SECRET: &str = "SYNTHETIC-SECRET-DO-NOT-PRINT";
+
+/// One test at a time: each applies to this machine, which gives its lock to
+/// one run and refuses the others.
+static TURN: Mutex<()> = Mutex::new(());
 
 struct Place {
     root: PathBuf,
     public: String,
+    _turn: MutexGuard<'static, ()>,
 }
 
 fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).to_string()
 }
 
+/// Every missing directory of `rel` below `root`, 0755 whatever the umask is:
+/// with 0002 it would be 0775, which the product refuses.
+fn make_dirs(root: &Path, rel: impl AsRef<Path>) {
+    let mut at = root.to_path_buf();
+    for part in rel.as_ref() {
+        at.push(part);
+        if !at.exists() {
+            std::fs::create_dir(&at).unwrap();
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+}
+
 impl Place {
     fn new(label: &str) -> Place {
+        let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let root = trusted_root(label);
-        std::fs::create_dir(root.join("etc")).unwrap();
+        make_dirs(&root, "etc");
         let id = sinter::secrets::generate_identity();
         std::fs::write(root.join("id"), id.identity_file.expose()).unwrap();
         std::fs::set_permissions(root.join("id"), std::fs::Permissions::from_mode(0o600)).unwrap();
         Place {
             public: id.recipient.to_text(),
             root,
+            _turn: turn,
         }
     }
 
@@ -40,7 +61,7 @@ impl Place {
 
     fn write(&self, rel: &str, content: &str, mode: u32) {
         let p = self.root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        make_dirs(&self.root, Path::new(rel).parent().unwrap());
         std::fs::write(&p, content).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
     }

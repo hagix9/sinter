@@ -1,0 +1,22 @@
+# An account for a limited time (needs Sinter v1.25.0 or later).
+#
+# `expires` is the day from which the ACCOUNT cannot be used, from 00:00 UTC;
+# the last usable day is the one before. It is not the expiry of a password:
+# a login with an SSH key is refused too. Replace the name and the date.
+#
+# A date that is not in the future is refused, so that a typing error does not
+# close an account. To close it at once, write `expires: expired`; to remove
+# the end, write `expires: never`. What the account still runs, and its files,
+# stay: Sinter ends no process and deletes nothing here.
+#
+#   sinter apply examples/recipes/contractor-account.yaml --host <host> --sudo
+version: 1
+
+resources:
+  - id: contractor
+    type: user
+    with:
+      name: contractor1
+      comment: External contractor
+      shell: /bin/bash
+      expires: "2099-04-01"

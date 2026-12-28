@@ -530,6 +530,62 @@ fn a17_enable_then_start_decides_from_a_fresh_observation() {
     assert_eq!(find(&rep, "s").verification, Verification::Verified);
 }
 
+/// On Ubuntu 24.04, `systemctl enable ssh` can leave the running `ssh.service`
+/// `inactive`: its new alias `sshd.service` was a not-found unit until then,
+/// and the reload gives one of the two states to the unit. The desired state is
+/// `running`, so the same apply starts it.
+#[test]
+fn a_unit_that_enable_leaves_inactive_is_started_in_the_same_apply() {
+    let y = |state: Option<&str>| {
+        recipe(
+            "dr-alias",
+            &doc(
+                &[match state {
+                    Some(s) => service("s", "foo.service", s, Some(true), &[]),
+                    None => "  - id: s\n    type: service\n    with:\n      name: foo.service\n      enabled: true\n"
+                        .to_string(),
+                }],
+                "",
+            ),
+        )
+    };
+    let t = || {
+        let mut t = fake().with_loaded_unit("foo.service", "A", ("loaded", "active", "disabled"));
+        t.manager.implicit_reload_on_enable = true;
+        t.manager.after_reload.insert(
+            "foo.service".to_string(),
+            ("loaded".into(), "inactive".into(), "enabled".into()),
+        );
+        t
+    };
+    let rep = apply(&y(Some("running")), t());
+    assert_eq!(rep.status, AggregateStatus::Success, "{:?}", rep.resources);
+    let s = find(&rep, "s");
+    assert_eq!(s.verification, Verification::Verified);
+    assert!(s.notes.iter().any(|n| n.contains("so it was started")));
+    assert_eq!(count(&rep, "start:foo.service"), 1, "{:?}", trace(&rep));
+    assert!(pos(&rep, "enable:foo.service") < pos(&rep, "start:foo.service"));
+    assert!(pos(&rep, "start:foo.service") < rpos(&rep, "show:foo.service"));
+
+    // A start that fails is the result.
+    let mut no = t();
+    no.manager.verb_override.insert(
+        "start".to_string(),
+        forced(Completion::Exited(1), "Failed to start foo.service\n"),
+    );
+    let rep = apply(&y(Some("running")), no);
+    assert_eq!(rep.status, AggregateStatus::ApplyFailed);
+    let s = find(&rep, "s");
+    assert_eq!(
+        (s.execution, s.change),
+        (Execution::Failed, Change::Changed)
+    );
+
+    // Without a declared state nothing is started.
+    let rep = apply(&y(None), t());
+    assert_eq!(count(&rep, "start:foo.service"), 0, "{:?}", trace(&rep));
+}
+
 // ---------------------------------------------------------------------------
 // A18 / A19 / A20 / A23: handlers
 // ---------------------------------------------------------------------------

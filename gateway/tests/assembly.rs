@@ -543,7 +543,13 @@ fn child_contract() {
     let tf = dir.join("targets.toml");
     std::fs::write(&tf, "# stub\n").unwrap();
     cfg.targets_file = Some(tf.clone());
+    for k in ["XDG_CONFIG_HOME", "SINTER_MODE", "SINTER_APPROVAL_MODE"] {
+        std::env::set_var(k, "auto");
+    }
     let mut child = McpChild::spawn(&cfg).unwrap();
+    for k in ["XDG_CONFIG_HOME", "SINTER_MODE", "SINTER_APPROVAL_MODE"] {
+        std::env::remove_var(k);
+    }
     let r = child.request(
         &json!({"jsonrpc":"2.0","id":1,"method":"x"}),
         Duration::from_secs(15),
@@ -581,6 +587,11 @@ fn child_contract() {
         "bridge env leaked into child"
     );
     assert!(!inv.contains("SINTER_GW_"), "gateway env leaked into child");
+    // Nor where the user's own Sinter settings are (`approval.mode`), whatever
+    // the bridge was started with (v1.25.0).
+    for k in ["XDG_CONFIG_HOME=", "SINTER_MODE=", "SINTER_APPROVAL_MODE="] {
+        assert!(!inv.contains(k), "{k} reached the child");
+    }
 }
 
 /// Malformed/desynced/oversized child output fails closed.

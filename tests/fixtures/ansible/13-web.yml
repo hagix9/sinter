@@ -1,0 +1,60 @@
+# Synthetic playbook written for the Sinter converter tests: a web server
+# (one of the four samples measured first).
+- name: Web server
+  hosts: web
+  become: true
+  vars:
+    http_port: 8080
+    doc_root: /srv/www/example
+    web_packages: [nginx, openssl]
+  tasks:
+    - name: Install packages
+      ansible.builtin.dnf:
+        name: "{{ web_packages }}"
+        state: present
+    - name: Create directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - /srv/www
+        - "{{ doc_root }}"
+        - /etc/nginx/snippets
+    - name: Write the site
+      ansible.builtin.template:
+        src: 13-site.conf.j2
+        dest: /etc/nginx/conf.d/site.conf
+        mode: "0644"
+      notify: Restart nginx
+    - name: Write the gzip snippet
+      ansible.builtin.template:
+        src: 13-gzip.conf.j2
+        dest: /etc/nginx/snippets/gzip.conf
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart nginx
+    - name: Write the health page
+      ansible.builtin.copy:
+        dest: "{{ doc_root }}/health.html"
+        content: "port {{ http_port }}\n"
+        mode: "0644"
+    - name: Open the firewall
+      ansible.posix.firewalld:
+        service: http
+        permanent: true
+        immediate: true
+        state: enabled
+    - name: Start nginx
+      ansible.builtin.service:
+        name: nginx
+        state: started
+        enabled: true
+  handlers:
+    - name: Restart nginx
+      ansible.builtin.service:
+        name: nginx
+        state: restarted

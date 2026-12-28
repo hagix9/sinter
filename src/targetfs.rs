@@ -754,6 +754,28 @@ pub(crate) enum StageStep {
     Rejected(String),
 }
 
+/// What the unpacking script did.
+#[derive(Debug)]
+pub(crate) enum UnpackStep {
+    Done,
+    /// Nothing is at the path; why.
+    NotUnpacked(String),
+}
+
+/// A download that gave nothing to publish.
+#[derive(Debug)]
+pub(crate) struct NotFetched {
+    pub why: String,
+    pub cleanup: Cleanup,
+}
+
+/// Where the content of a staged file comes from.
+#[derive(Clone, Copy)]
+enum StagedContent<'a> {
+    Bytes(&'a [u8]),
+    Fetch(&'a crate::fetch::Fetch),
+}
+
 /// What a publication step did. Whether the name was published and what became
 /// of the staging directory are separate facts.
 #[derive(Debug)]
@@ -789,6 +811,9 @@ pub struct TargetFs {
     missing_getfattr_context: Option<String>,
     has_getfacl: bool,
     allow_mutation: bool,
+    /// What must be recorded on the host before the first change of the
+    /// resource being handled (`crate::owed`), and whether it was.
+    owed_intent: (Vec<Vec<String>>, Option<u64>),
     fault: Option<String>,
     /// Owner and mode of each ancestor directory the last successful parent
     /// walk accepted, for the plan-time privilege note (FS-0d). Filled by the
@@ -825,6 +850,11 @@ pub struct TargetFs {
     audit_writable: bool,
     /// Audit only: every object [`Self::observed_stat`] saw, by path.
     pub(crate) audit_stats: BTreeMap<String, Stat>,
+    /// A directory above a managed path has an SELinux label: what is made
+    /// gets the type of the policy (`crate::fslabel`).
+    labels: bool,
+    /// What could not be labelled since the last [`Self::take_label_notes`].
+    label_notes: Vec<String>,
     /// What the resource being handled may do in a listed directory others
     /// can write to. Reset by the dispatcher for every resource.
     writable_use: WritableUse,
@@ -1078,6 +1108,7 @@ impl TargetFs {
             missing_getfattr_context: None,
             has_getfacl,
             allow_mutation,
+            owed_intent: Default::default(),
             fault,
             parents_seen: BTreeMap::new(),
             identity: None,
@@ -1088,6 +1119,8 @@ impl TargetFs {
             writable_allow: AllowState::Neither,
             audit_writable: false,
             audit_stats: BTreeMap::new(),
+            labels: false,
+            label_notes: Vec::new(),
             writable_use: WritableUse::Refuse(DEFAULT_WRITABLE_OPERATION),
             writable_parent: None,
             writable_used: None,
@@ -1221,7 +1254,12 @@ impl TargetFs {
     /// `pub(crate)` so Apply-only resource code in `resources.rs` can obtain
     /// the permit it must then thread into each mutation call; Audit code
     /// never calls this.
-    pub(crate) fn mutation_permit(&self) -> Result<MutationPermit> {
+    pub(crate) fn mutation_permit(&mut self) -> Result<MutationPermit> {
+        // The lock of this run on the target is gone: another apply may be
+        // at work there (docs/design/v1.24.0/apply-lock.md §6).
+        if self.ex.apply_lock_lost() {
+            return Err(crate::applylock::lost());
+        }
         // v1.18.0 AB1: on an approval path, a resource the approval planned
         // no change for gets no permit (it would change something that was
         // not approved). Nothing has been changed for it.
@@ -1235,11 +1273,69 @@ impl TargetFs {
             )));
         }
         if self.allow_mutation {
+            // Without that record a handler could be lost unseen, so the
+            // resource is not changed. It stays to be made for the next try.
+            while let Some(args) = self.owed_intent.0.first().cloned() {
+                if let Err(mut e) = self.owed_write(&args) {
+                    e.message = format!(
+                        "the handler it notifies could not be recorded on the host, so the resource was not changed: {}",
+                        e.message
+                    );
+                    return Err(e);
+                }
+                self.owed_intent.0.remove(0);
+                self.owed_intent.1 = Some(self.ex.mutations());
+            }
             Ok(MutationPermit::new())
         } else {
             Err(SinterError::plan(
                 "internal error: observation attempted a mutation",
             ))
+        }
+    }
+
+    pub(crate) fn set_owed_intent(&mut self, puts: Vec<Vec<String>>) {
+        self.owed_intent = (puts, None);
+    }
+
+    /// Whether the intent was recorded; it is not made any more after this.
+    /// With it: whether no command that may change something was sent since.
+    pub(crate) fn take_owed_intent(&mut self) -> (bool, bool) {
+        let at = std::mem::take(&mut self.owed_intent).1;
+        (at.is_some(), at == Some(self.ex.mutations()))
+    }
+
+    /// Every handler that is owed on the host (read-only).
+    pub(crate) fn owed_list(&mut self) -> Result<Output> {
+        self.ex.run(&crate::owed::request(&self.home, &["list"]))
+    }
+
+    /// Change the record of owed handlers: `put` or `drop`.
+    pub(crate) fn owed_write(&mut self, args: &[String]) -> Result<()> {
+        if !self.allow_mutation {
+            return Err(SinterError::plan(
+                "internal error: observation attempted a mutation",
+            ));
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let req = crate::owed::request(&self.home, &args);
+        let out = self.ex.run_mutating(&req, None)?;
+        match crate::owed::failure(&out) {
+            None => Ok(()),
+            Some(why) => Err(SinterError::apply(format!(
+                "the record of owed handlers was not written: {why}"
+            ))),
+        }
+    }
+
+    /// Whether the service runs, and which start of it this is.
+    pub(crate) fn owed_unit(&mut self, unit: &str) -> (bool, Option<String>) {
+        let args = ["show", "--property=ActiveState,InvocationID", "--", unit];
+        match self.check_observe("/usr/bin/systemctl", &args) {
+            Ok(o) if o.completion == Completion::Exited(0) => {
+                crate::owed::parse_unit(&String::from_utf8_lossy(&o.stdout))
+            }
+            _ => (false, None),
         }
     }
 
@@ -1263,7 +1359,7 @@ impl TargetFs {
         observer: Option<std::sync::Arc<dyn crate::executor::ExecObserver>>,
     ) -> Result<Output> {
         self.identity_memo.clear();
-        self.ex.run_with_observer(req, observer)
+        self.ex.run_mutating(req, observer)
     }
 
     /// The one read-only command channel `postgresql_role` observes a role
@@ -1329,7 +1425,7 @@ impl TargetFs {
             call.sensitive(),
             call.timeout_secs(),
         );
-        self.ex.run(&req)
+        self.ex.run_mutating(&req, None)
     }
 
     fn plugin_request(
@@ -1364,7 +1460,7 @@ impl TargetFs {
         req.env = base_env();
         req.env.insert("HOME".to_string(), self.home_env());
         req.stdin = stdin;
-        self.ex.run(&req)
+        self.ex.run_mutating(&req, None)
     }
 
     /// `fsvtree.sh make`: a fresh private tree directly in `root` (whose
@@ -1484,7 +1580,7 @@ impl TargetFs {
             call.sensitive(),
             call.timeout_secs(),
         );
-        self.ex.run(&req).map_err(|mut e| {
+        self.ex.run_mutating(&req, None).map_err(|mut e| {
             e.message = format!("validator {}: {}", call.op_id(), e.message);
             e
         })
@@ -1551,6 +1647,76 @@ impl TargetFs {
                 }
             }
             _ => SelinuxMode::Unknown,
+        }
+    }
+
+    /// Whether this run saw an SELinux label on the target.
+    pub(crate) fn labels_seen(&self) -> bool {
+        self.labels
+    }
+
+    /// Notes about types that could not be set, each once.
+    pub(crate) fn take_label_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.label_notes)
+    }
+
+    fn note_label(&mut self, l: &crate::fslabel::Label) {
+        if let Some(n) = l.note().filter(|n| !self.label_notes.contains(n)) {
+            self.label_notes.push(n);
+        }
+    }
+
+    /// The present contexts of objects that were seen, in this order; links
+    /// are not followed.
+    pub(crate) fn contexts(&mut self, paths: &[&str]) -> std::result::Result<Vec<String>, String> {
+        self.context_lines("/usr/bin/stat", &["-c", "%C", "--"], paths)
+    }
+
+    /// What the policy, with its local rules, gives these paths.
+    pub(crate) fn policy_contexts(
+        &mut self,
+        paths: &[&str],
+    ) -> std::result::Result<Vec<String>, String> {
+        self.context_lines(crate::plugin::probe::MATCHPATHCON, &["-n", "--"], paths)
+    }
+
+    fn context_lines(
+        &mut self,
+        program: &str,
+        options: &[&str],
+        paths: &[&str],
+    ) -> std::result::Result<Vec<String>, String> {
+        let name = program.rsplit('/').next().unwrap_or(program);
+        let args: Vec<String> = options.iter().chain(paths).map(|s| s.to_string()).collect();
+        let out = self
+            .run_argv(program, &args)
+            .map_err(|_| format!("{name} did not run"))?;
+        let lines: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if out.completion != Completion::Exited(0)
+            || out.stdout_truncated
+            || lines.len() != paths.len()
+        {
+            return Err(format!("{name} gave no complete answer"));
+        }
+        Ok(lines)
+    }
+
+    /// Whether files at this path have labels of their own. A mount without
+    /// the option `seclabel` (nfs, `context=`) has one for all of them. What
+    /// cannot be found out counts as yes.
+    pub(crate) fn keeps_labels(&mut self, path: &str) -> bool {
+        let args = ["-n", "-o", "OPTIONS", "-T", path].map(str::to_string);
+        match self.run_argv("/usr/bin/findmnt", &args) {
+            Ok(out) if out.completion == Completion::Exited(0) => {
+                String::from_utf8_lossy(&out.stdout)
+                    .trim()
+                    .split(',')
+                    .any(|o| o == "seclabel")
+            }
+            _ => true,
         }
     }
 
@@ -2173,6 +2339,16 @@ impl TargetFs {
         args: &[String],
         sensitive: bool,
     ) -> Result<Output> {
+        self.run_argv_as(program, args, sensitive, false)
+    }
+
+    fn run_argv_as(
+        &mut self,
+        program: &str,
+        args: &[String],
+        sensitive: bool,
+        mutating: bool,
+    ) -> Result<Output> {
         let req = self.argv_request(program, args, sensitive);
         if let Some(captured) = self.batch.capture.as_mut() {
             captured.push(req);
@@ -2182,6 +2358,7 @@ impl TargetFs {
         }
         let out = match self.take_prefetched(&req) {
             Some(out) => out,
+            None if mutating => self.ex.run_mutating(&req, None)?,
             None => self.ex.run(&req)?,
         };
         // An observation as the tree account needs `setpriv` just like a
@@ -2516,7 +2693,20 @@ impl TargetFs {
             ));
         }
         self.identity_memo.clear();
-        self.run_argv_sensitivity(program, args, sensitive)
+        self.run_argv_as(program, args, sensitive, true)
+    }
+
+    /// Take the lock of this run on the target ([`crate::applylock`]).
+    pub(crate) fn take_apply_lock(
+        &mut self,
+        r: &crate::applylock::Request,
+    ) -> Result<crate::applylock::HostLockReport> {
+        crate::engine::take_host_lock(&mut self.ex, r)
+    }
+
+    /// End the lock of this run on the target ([`crate::applylock`]).
+    pub(crate) fn release_apply_lock(&mut self) -> Option<crate::applylock::LockEnd> {
+        self.ex.release_apply_lock()
     }
 
     /// Whether the original connection still answers (checkpoint, §45.7).
@@ -2871,6 +3061,34 @@ impl TargetFs {
         self.run_argv(crate::selinux_boolean::GETSEBOOL, &["-a".to_string()])
     }
 
+    /// The ports of the whole SELinux policy (`selinux_port`):
+    /// `semanage port -l -n` lists them; it opens the lock file of the policy
+    /// store and changes no rule. Fixed argv.
+    pub(crate) fn semanage_ports(&mut self) -> Result<Output> {
+        let args = ["port", "-l", "-n"].map(str::to_string);
+        self.run_argv(crate::selinux_rules::SEMANAGE, &args)
+    }
+
+    /// The lines of the policy's file contexts that hold `text`
+    /// (`selinux_fcontext`): `grep -h -F -e TEXT -- FILE…`. Read-only.
+    pub(crate) fn selinux_policy_lines(&mut self, text: &str, files: &[String]) -> Result<Output> {
+        let mut args = ["-h", "-F", "-e", text, "--"].map(str::to_string).to_vec();
+        args.extend_from_slice(files);
+        self.run_argv("/usr/bin/grep", &args)
+    }
+
+    /// What `restorecon` would relabel at and below `path`, a checked
+    /// absolute path (`selinux_fcontext`): `-n` changes nothing, `-x` stays
+    /// on the file system, no link is followed. A large tree takes longer
+    /// than other reads.
+    pub(crate) fn restorecon_dry_run(&mut self, path: &str) -> Result<Output> {
+        let args = ["-R", "-x", "-n", "-v", "--", path].map(str::to_string);
+        let mut req = self.argv_request(crate::selinux_rules::RESTORECON, &args, false);
+        let limit = crate::selinux_rules::RELABEL_TIMEOUT_SECS;
+        req.timeout_secs = self.observation_timeout.map_or(limit, |t| t.min(limit));
+        self.ex.run(&req)
+    }
+
     /// Whether TuneD reports its selected profile as applied (`tuned`):
     /// `tuned-adm verify` compares and sets nothing. Fixed argv without any
     /// recipe value; no mutation permit is needed. Whether the call is free
@@ -2900,6 +3118,14 @@ impl TargetFs {
         self.run_argv(
             "/usr/bin/systemctl",
             &["show".to_string(), "--property=UnitPath".to_string()],
+        )
+    }
+
+    /// The host's clock in seconds since 1970 (`date -u +%s`). Read-only.
+    pub(crate) fn utc_seconds(&mut self) -> Result<Output> {
+        self.run_argv(
+            crate::plugin::probe::DATE,
+            &["-u".to_string(), "+%s".to_string()],
         )
     }
 
@@ -2955,7 +3181,7 @@ impl TargetFs {
         mutating: bool,
         sensitive: bool,
     ) -> Result<Output> {
-        let out = self.run_argv_sensitivity(program, args, sensitive)?;
+        let out = self.run_argv_as(program, args, sensitive, mutating)?;
         match out.completion {
             Completion::Exited(0) => Ok(out),
             Completion::Exited(c) => {
@@ -2977,7 +3203,6 @@ impl TargetFs {
                 // Nonzero exit is a definite command failure. Mutating helpers
                 // that need extra conservatism use `.changed()` at the call site
                 // after a prior successful step.
-                let _ = mutating;
                 Err(SinterError::apply(msg))
             }
             Completion::Signaled(s) => {
@@ -3535,9 +3760,22 @@ impl TargetFs {
     }
 
     pub fn mkdir(&mut self, _permit: &MutationPermit, path: &str) -> Result<()> {
-        self.identity_memo.clear();
-        self.run_argv_ok_mutating("/bin/mkdir", &["--".to_string(), path.to_string()])?;
+        if !self.mkdir_labelled(&["--", path])? {
+            self.note_label(&NOT_LABELLED);
+        }
         Ok(())
+    }
+
+    /// `-Z`: a new directory has the type of the policy from the start. Only
+    /// on a host with labels, so that other hosts see the command they know.
+    /// When it cannot set the type `mkdir` makes the directory all the same,
+    /// writes a warning and ends with 0: `false`.
+    fn mkdir_labelled(&mut self, args: &[&str]) -> Result<bool> {
+        self.identity_memo.clear();
+        let label = self.labels.then_some("-Z");
+        let args: Vec<String> = label.iter().chain(args).map(|a| a.to_string()).collect();
+        let out = self.run_argv_ok_mutating("/bin/mkdir", &args)?;
+        Ok(label.is_none() || out.stderr.is_empty())
     }
 
     /// `mkdir -m 0700 -- path`: with GNU coreutils the directory is created
@@ -3545,21 +3783,20 @@ impl TargetFs {
     /// the mode its creator's umask would give (with umask 000 that is
     /// world-writable). Other implementations (BusyBox, some uutils releases)
     /// may set the mode right after creating it; the caller's `chmod 0700`
-    /// follows either way. Used for Sinter's own backup store and run
-    /// directories. A name that already exists is an error, exactly like a
+    /// follows either way. Used for missing
+    /// parents of a managed directory. A name that already exists is an error, exactly like a
     /// plain `mkdir`; nothing is created with `-p`.
     pub(crate) fn mkdir_private(&mut self, _permit: &MutationPermit, path: &str) -> Result<()> {
-        self.identity_memo.clear();
-        self.run_argv_ok_mutating(
-            "/bin/mkdir",
-            &[
-                "-m".to_string(),
-                "0700".to_string(),
-                "--".to_string(),
-                path.to_string(),
-            ],
-        )?;
+        if !self.mkdir_labelled(&["-m", "0700", "--", path])? {
+            self.note_label(&NOT_LABELLED);
+        }
         Ok(())
+    }
+
+    /// [`Self::mkdir_private`] for the backup store. It belongs to no
+    /// resource and only root reads it: its type is not worth a note.
+    pub(crate) fn mkdir_store(&mut self, _permit: &MutationPermit, path: &str) -> Result<()> {
+        self.mkdir_labelled(&["-m", "0700", "--", path]).map(|_| ())
     }
 
     /// `mkdir -p` for directories inside a freshly created private backup
@@ -3598,7 +3835,7 @@ impl TargetFs {
         req.env = base_env();
         req.env.insert("HOME".to_string(), self.home_env());
         req.timeout_secs = BACKUP_COPY_TIMEOUT_SECS;
-        let out = self.ex.run(&req)?;
+        let out = self.ex.run_mutating(&req, None)?;
         match out.completion {
             Completion::Exited(0) => Ok(()),
             Completion::Exited(c) => Err(SinterError::apply(format!(
@@ -3647,7 +3884,12 @@ impl TargetFs {
         req.env = base_env();
         req.env.insert("HOME".to_string(), self.home_env());
         req.timeout_secs = BACKUP_COPY_TIMEOUT_SECS;
-        let out = self.ex.run(&req)?;
+        // `check`, `seen`, `plain` and `list` only read.
+        let out = if matches!(op, "check" | "seen" | "plain" | "list") {
+            self.ex.run(&req)?
+        } else {
+            self.ex.run_mutating(&req, None)?
+        };
         match out.completion {
             Completion::Exited(0) if out.stdout_truncated => {
                 Err(SinterError::apply("the backup store's answer is too long"))
@@ -3806,7 +4048,7 @@ impl TargetFs {
         req.env = base_env();
         req.env.insert("HOME".to_string(), self.home_env());
         req.timeout_secs = BACKUP_COPY_TIMEOUT_SECS;
-        let out = self.ex.run(&req)?;
+        let out = self.ex.run_mutating(&req, None)?;
         let stderr = String::from_utf8_lossy(&out.stderr);
         let said = |tag: &str| {
             stderr
@@ -3830,6 +4072,11 @@ impl TargetFs {
                 said("PUTBACK: ").unwrap_or_else(|| "a check failed".to_string())
             ))),
             _ if op == "check" => Err(SinterError::apply("the check did not complete")),
+            Completion::Exited(crate::fsaccess::EXIT_UNWRITTEN) => Err(SinterError::apply(format!(
+                "{}; look at the disk of the host",
+                said("UNWRITTEN: ").unwrap_or_else(|| "the disk did not confirm the replacement".to_string())
+            ))
+            .changed()),
             Completion::Exited(_) => Err(SinterError::apply(format!(
                 "{}; the previous file could NOT be put back: look at it now, over a connection that is still open",
                 said("STUCK: ").unwrap_or_else(|| "the replacement did not end as it should".to_string())
@@ -4048,7 +4295,7 @@ impl TargetFs {
         req.env = base_env();
         req.env.insert("HOME".to_string(), self.home_env());
         req.timeout_secs = BACKUP_COPY_TIMEOUT_SECS;
-        let out = self.ex.run(&req)?;
+        let out = self.ex.run_mutating(&req, None)?;
         match out.completion {
             Completion::Exited(0) => {
                 let text = String::from_utf8_lossy(&out.stdout);
@@ -4170,11 +4417,36 @@ impl TargetFs {
         stdin: Option<Vec<u8>>,
         sensitive: bool,
     ) -> Result<Output> {
-        self.identity_memo.clear();
+        self.fsstage_run_within(op_args, stdin, sensitive, None)
+    }
+
+    fn fsstage_run_within(
+        &mut self,
+        op_args: Vec<String>,
+        stdin: Option<Vec<u8>>,
+        sensitive: bool,
+        timeout_secs: Option<u64>,
+    ) -> Result<Output> {
         let args = crate::fsstage::argv(&op_args);
+        self.fixed_script_run(args, stdin, sensitive, timeout_secs)
+    }
+
+    /// Run a fixed script that changes something, as the account that owns the
+    /// place it works in.
+    fn fixed_script_run(
+        &mut self,
+        args: Vec<String>,
+        stdin: Option<Vec<u8>>,
+        sensitive: bool,
+        timeout_secs: Option<u64>,
+    ) -> Result<Output> {
+        self.identity_memo.clear();
         let mut req = self.argv_request(crate::fsstage::PROGRAM, &args, sensitive);
         req.stdin = stdin;
-        let out = self.ex.run(&req)?;
+        if let Some(t) = timeout_secs {
+            req.timeout_secs = t;
+        }
+        let out = self.ex.run_mutating(&req, None)?;
         if self.identity.is_some()
             && matches!(out.completion, Completion::Exited(126 | 127))
             && String::from_utf8_lossy(&out.stderr).contains("setpriv")
@@ -4217,6 +4489,47 @@ impl TargetFs {
         gid: u32,
         xattrs: &[(String, String)],
     ) -> Result<StageStep> {
+        let content = StagedContent::Bytes(bytes);
+        let out = self.stage_content(dir, for_path, content, mode, uid, gid, xattrs)?;
+        self.staged_answer(dir, &out, false)
+    }
+
+    /// [`Self::stage_file`] with content the target downloads itself and
+    /// checks (`crate::fetch`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn stage_fetch(
+        &mut self,
+        _permit: &MutationPermit,
+        dir: &str,
+        for_path: &str,
+        fetch: &crate::fetch::Fetch,
+        mode: u32,
+        uid: u32,
+        gid: u32,
+        xattrs: &[(String, String)],
+    ) -> Result<std::result::Result<StageStep, NotFetched>> {
+        let content = StagedContent::Fetch(fetch);
+        let out = self.stage_content(dir, for_path, content, mode, uid, gid, xattrs)?;
+        if out.completion == Completion::Exited(crate::fsstage::EXIT_NOT_FETCHED) {
+            return Ok(Err(NotFetched {
+                why: crate::fetch::failure(&crate::fsstage::not_fetched(&out), fetch),
+                cleanup: crate::fsstage::parse_cleanup(&out),
+            }));
+        }
+        self.staged_answer(dir, &out, false).map(Ok)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stage_content(
+        &mut self,
+        dir: &str,
+        for_path: &str,
+        content: StagedContent<'_>,
+        mode: u32,
+        uid: u32,
+        gid: u32,
+        xattrs: &[(String, String)],
+    ) -> Result<Output> {
         if dir.contains('\0') || for_path.contains('\0') {
             return Err(SinterError::schema("path may not contain NUL bytes"));
         }
@@ -4226,30 +4539,58 @@ impl TargetFs {
         if let Some(e) = self.shared_owner_conflict(for_path, Some(uid)) {
             return Err(e);
         }
+        let op = match content {
+            StagedContent::Bytes(_) => "stage",
+            StagedContent::Fetch(_) => "fetch",
+        };
         let mut a = vec![
-            "stage".to_string(),
+            op.to_string(),
             dir.to_string(),
             "-".to_string(),
             mode_to_string(mode),
             uid.to_string(),
             gid.to_string(),
+            // An existing file brings its label among the attributes.
+            if xattrs.iter().any(|(n, _)| n == "security.selinux") {
+                "-".to_string()
+            } else {
+                new_label(for_path)
+            },
         ];
+        if let StagedContent::Fetch(f) = content {
+            a.extend([
+                f.url.clone(),
+                f.sha256.clone(),
+                f.max_bytes.to_string(),
+                f.seconds.to_string(),
+            ]);
+        }
         for (name, value) in xattrs {
             a.push(name.clone());
             a.push(value.clone());
         }
-        let out = self.fsstage_run(a, Some(bytes.to_vec()), false)?;
-        self.staged_answer(dir, &out, false)
+        match content {
+            StagedContent::Bytes(bytes) => self.fsstage_run(a, Some(bytes.to_vec()), false),
+            // The script ends the transfer itself; this limit is for a target
+            // that no longer answers, and leaves time to digest a large file.
+            StagedContent::Fetch(f) => {
+                self.fsstage_run_within(a, None, self.redact, Some(f.seconds + 300))
+            }
+        }
     }
 
     /// Stage a symlink (`ln -s` inside the private directory). The target may be
     /// derived from a sensitive value, so the step is recorded redacted.
+    /// `replaces`: the link at `for_path` is replaced, and its label is kept.
     pub(crate) fn stage_link(
         &mut self,
         _permit: &MutationPermit,
-        dir: &str,
+        for_path: &str,
         target: &str,
+        replaces: bool,
     ) -> Result<StageStep> {
+        let (dir, _) = parent_and_name(for_path);
+        let dir = dir.as_str();
         if dir.contains('\0') || target.contains('\0') {
             return Err(SinterError::schema(
                 "symlink target may not contain NUL bytes",
@@ -4260,20 +4601,173 @@ impl TargetFs {
             dir.to_string(),
             "-".to_string(),
             target.to_string(),
+            if replaces {
+                kept_label(for_path)
+            } else {
+                new_label(for_path)
+            },
         ];
         let out = self.fsstage_run(a, None, true)?;
         self.staged_answer(dir, &out, true)
     }
 
+    /// After another program wrote to a staged file (`cp -a` of a backup copy
+    /// brings the label of the copy): its label for `for_path` once more, and
+    /// its content on the disk.
+    pub(crate) fn settle_staged(
+        &mut self,
+        _permit: &MutationPermit,
+        staged: &StagedObject,
+        for_path: &str,
+        replaces: bool,
+    ) -> Result<()> {
+        let a = vec![
+            "settle".to_string(),
+            staged.dir.clone(),
+            "-".to_string(),
+            staged.staged.name.clone(),
+            staged.staged.group.clone(),
+            staged.staged.dir_id.clone(),
+            staged.staged.payload_id.clone(),
+            if replaces {
+                kept_label(for_path)
+            } else {
+                new_label(for_path)
+            },
+        ];
+        let out = self.fsstage_run(a, None, staged.sensitive)?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let label = text
+            .strip_prefix("LABEL:")
+            .and_then(|l| crate::fslabel::Label::parse(l.trim_end()));
+        match (&out.completion, label) {
+            (Completion::Exited(0), Some(l)) => {
+                self.note_label(&l);
+                Ok(())
+            }
+            (Completion::Indeterminate { reason, .. }, _) => {
+                Err(SinterError::indeterminate(reason.clone()))
+            }
+            _ => Err(SinterError::apply(format!(
+                "the staged file could not be finished: {}",
+                Self::fsstage_diagnostic(&out, staged.sensitive || self.redact)
+            ))),
+        }
+    }
+
+    /// Make the directory `path` from an archive on the target. Nothing may be
+    /// at `path`; it appears in one step, complete.
+    pub(crate) fn unpack(
+        &mut self,
+        _permit: &MutationPermit,
+        path: &str,
+        u: &crate::unpack::Unpack,
+        mode: u32,
+        uid: u32,
+        gid: u32,
+    ) -> Result<UnpackStep> {
+        let (dir, base) = match path.rsplit_once('/') {
+            Some(("", b)) => ("/", b),
+            Some((d, b)) => (d, b),
+            None => return Err(SinterError::schema("path must be absolute")),
+        };
+        let mut args: Vec<String> = ["-c", crate::unpack::SCRIPT, "sh", "unpack", dir, "-", base]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        args.extend([
+            u.archive.clone(),
+            u.sha256.clone(),
+            u.kind.to_string(),
+            u8::from(u.strip_top).to_string(),
+            u.max_bytes.to_string(),
+            u.max_entries.to_string(),
+            u.seconds.to_string(),
+            mode_to_string(mode),
+            uid.to_string(),
+            gid.to_string(),
+        ]);
+        // The script ends the unpacking itself; the rest is for copying,
+        // reading back and a target that no longer answers.
+        let limit = Some(u.seconds + 900);
+        let out = self.fixed_script_run(args, None, self.redact, limit)?;
+        let (word, left) = crate::unpack::answer(&String::from_utf8_lossy(&out.stdout));
+        let remains = if left {
+            " (a directory .sinter-unpack.* remains beside it)"
+        } else {
+            ""
+        };
+        match out.completion {
+            Completion::Exited(0) if word == "done" => {
+                self.note_label(&crate::unpack::label(&String::from_utf8_lossy(&out.stdout)));
+                Ok(UnpackStep::Done)
+            }
+            Completion::Exited(crate::unpack::EXIT_NOT_UNPACKED) => Ok(UnpackStep::NotUnpacked(
+                format!("{}{remains}", crate::unpack::failure(&word, u)),
+            )),
+            Completion::Exited(crate::fsstage::EXIT_REJECT) => Ok(UnpackStep::NotUnpacked(
+                crate::fsstage::reject_reason(&out)
+                    .unwrap_or_else(|| "the place could not be proven".to_string()),
+            )),
+            Completion::Indeterminate { ref reason, .. } => {
+                Err(SinterError::indeterminate(reason.clone()))
+            }
+            _ => Err(SinterError::indeterminate(format!(
+                "a step of the unpacking failed: {}{remains}",
+                Self::fsstage_diagnostic(&out, self.redact)
+            ))),
+        }
+    }
+
+    /// Whether the directory at `path` is the unpacked archive. Reads the
+    /// whole tree, changes nothing.
+    pub(crate) fn unpacked(
+        &mut self,
+        path: &str,
+        u: &crate::unpack::Unpack,
+        mode: u32,
+        uid: u32,
+        gid: u32,
+    ) -> Result<crate::unpack::Found> {
+        let mut args: Vec<String> = ["-c", crate::unpack::SCRIPT, "sh", "check", path, &u.sha256]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        args.extend([
+            u8::from(u.strip_top).to_string(),
+            mode_to_string(mode),
+            uid.to_string(),
+            gid.to_string(),
+        ]);
+        let mut req = self.argv_request(crate::fsstage::PROGRAM, &args, self.redact);
+        req.timeout_secs = req.timeout_secs.max(u.seconds);
+        let out = self.ex.run(&req)?;
+        let (word, _) = crate::unpack::answer(&String::from_utf8_lossy(&out.stdout));
+        let known = match out.completion {
+            Completion::Exited(0) => crate::unpack::found(&word),
+            _ => None,
+        };
+        known.ok_or_else(|| {
+            SinterError::apply(if self.redact {
+                "the unpacked directory could not be compared (details withheld: sensitive resource)".to_string()
+            } else {
+                format!("{path} could not be compared with what was unpacked: not every part of it could be read")
+            })
+        })
+    }
+
     fn staged_answer(&mut self, dir: &str, out: &Output, sensitive: bool) -> Result<StageStep> {
         match out.completion {
             Completion::Exited(0) => match crate::fsstage::parse_staged(out) {
-                Some(staged) => Ok(StageStep::Staged(StagedObject {
-                    dir: dir.to_string(),
-                    staged,
-                    link: sensitive,
-                    sensitive,
-                })),
+                Some(staged) => {
+                    self.note_label(&staged.label);
+                    Ok(StageStep::Staged(StagedObject {
+                        dir: dir.to_string(),
+                        staged,
+                        link: sensitive,
+                        sensitive,
+                    }))
+                }
                 None => Err(SinterError::apply(
                     "staging gave an answer that was not understood; a stray .sinter-stage.* \
                      directory may remain beside the file",
@@ -4451,6 +4945,47 @@ impl TargetFs {
         }
     }
 
+    /// A link where nothing is. On a host with SELinux labels it is staged,
+    /// so that it has the type of the policy before it has its name; where
+    /// staging is refused (a setgid directory) it is made in place and keeps
+    /// the type of its directory. The note is a staging directory left behind.
+    pub(crate) fn symlink_new(
+        &mut self,
+        permit: &MutationPermit,
+        target: &str,
+        link_path: &str,
+    ) -> Result<Option<String>> {
+        if !self.labels {
+            return self.symlink(permit, target, link_path).map(|()| None);
+        }
+        let staged = match self.stage_link(permit, link_path, target, false)? {
+            StageStep::Staged(s) => s,
+            StageStep::Rejected(_) => {
+                self.symlink(permit, target, link_path)?;
+                self.label_notes.push(
+                    "the link has the SELinux type of its directory: it could not be prepared beside its place (audit compares the type)".to_string(),
+                );
+                return Ok(None);
+            }
+        };
+        let (_, name) = parent_and_name(link_path);
+        match self.publish_staged(permit, &staged, PublishKind::New, &name)? {
+            PublishStep::Published(c) if c.needs_attention() => Err(SinterError::apply(format!(
+                "the link was made, but {}",
+                c.describe()
+            ))
+            .changed()),
+            PublishStep::Published(c) => Ok((!c.is_clean()).then(|| c.describe())),
+            PublishStep::NotPublished { why, cleanup } => Err(SinterError::apply(format!(
+                "the link was not made: {why} ({})",
+                cleanup.describe()
+            ))),
+            PublishStep::Rejected(why) => {
+                Err(SinterError::apply(format!("the link was not made: {why}")))
+            }
+        }
+    }
+
     /// Atomically replace a symlink: the new link is staged privately, then
     /// renamed over the old one, then the staging directory is removed.
     ///
@@ -4465,8 +5000,8 @@ impl TargetFs {
         observed: &Stat,
     ) -> Result<Option<String>> {
         self.identity_memo.clear();
-        let (dir, name) = parent_and_name(link_path);
-        let staged = match self.stage_link(permit, &dir, target)? {
+        let (_, name) = parent_and_name(link_path);
+        let staged = match self.stage_link(permit, link_path, target, true)? {
             StageStep::Staged(s) => s,
             StageStep::Rejected(reason) => {
                 return Err(SinterError::apply(format!(
@@ -5232,7 +5767,8 @@ impl TargetFs {
     }
 
     /// Extended access metadata verdict for one ancestor (shared by both walks).
-    fn check_parent_xattrs(&self, dir: &str, x: &Xattrs) -> Result<()> {
+    fn check_parent_xattrs(&mut self, dir: &str, x: &Xattrs) -> Result<()> {
+        self.labels |= x.attrs.contains_key("security.selinux");
         if !x.inspected {
             // v1.22.0 P2C-F01: a missing program is said as such; the
             // refusal is the same.
@@ -6410,6 +6946,19 @@ pub fn b64_encode(data: &[u8]) -> String {
         }
     }
     out
+}
+
+const NOT_LABELLED: crate::fslabel::Label =
+    crate::fslabel::Label::Unknown("mkdir made the directory without it");
+
+/// The label argument of the fixed scripts: the policy's type for this path.
+fn new_label(path: &str) -> String {
+    format!("new:{}", parent_and_name(path).1)
+}
+
+/// The label argument of the fixed scripts: the context of what is there.
+fn kept_label(path: &str) -> String {
+    format!("keep:{}", parent_and_name(path).1)
 }
 
 const GETENFORCE: &str = "/usr/sbin/getenforce";
@@ -7811,7 +8360,7 @@ mod tests {
             (
                 "stage_link",
                 Box::new(|f, p| {
-                    let _ = f.stage_link(p, "/d", "/t");
+                    let _ = f.stage_link(p, "/d/l", "/t", false);
                 }),
             ),
             (
@@ -7934,6 +8483,7 @@ mod tests {
                 group: "-".to_string(),
                 dir_id: "2049:1".to_string(),
                 payload_id: "2049:2".to_string(),
+                label: crate::fslabel::Label::Done,
             },
             link: false,
             sensitive: false,
@@ -7956,6 +8506,7 @@ mod tests {
                 group: "-".to_string(),
                 dir_id: "2049:1".to_string(),
                 payload_id: "2049:2".to_string(),
+                label: crate::fslabel::Label::Done,
             },
             link: false,
             sensitive: false,
@@ -9290,7 +9841,7 @@ mod tests {
     /// the shared per-ancestor verdicts, exactly as the walk does.
     fn pc_walk_captures(dirs: &[String], stat: &[u8], getfattr: &[u8]) -> Result<()> {
         let stats = interpret_stat_batch(&pc_out(0, stat, ""), "/x/f", dirs)?;
-        let fs = pc_capture_fs(stats[0].uid);
+        let mut fs = pc_capture_fs(stats[0].uid);
         for (d, st) in dirs.iter().zip(&stats) {
             fs.check_parent_stat("/x/f", d, st, &mut None, false)?;
         }
@@ -9392,7 +9943,7 @@ mod tests {
         ] {
             let e = pc_walk_captures(&dirs, stat, getfattr).expect_err(what);
             assert!(e.message.contains(first_gate), "{what}: {}", e.message);
-            let fs = pc_capture_fs(1000);
+            let mut fs = pc_capture_fs(1000);
             let xs = interpret_getfattr_batch(&pc_out(0, getfattr, ""), "/x/f", &dirs).unwrap();
             let refused: Vec<_> = dirs
                 .iter()

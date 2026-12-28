@@ -182,6 +182,7 @@ pub(crate) fn validate_account_literals(
             }
         }
         validate_password_fence_literals(with, ctx)?;
+        validate_expires_literal(with, ctx, redact)?;
         match with.get("comment") {
             None | Some(Value::Null) => {}
             Some(v @ Value::Str(_)) => {
@@ -403,6 +404,27 @@ impl Aging {
         self.0[5]
     }
 
+    /// The first day PAM refuses the account because its password was not
+    /// changed in time (`last_change` + `max_days` + `inactive_days`), as
+    /// pam_unix computes it. `None`: no such day.
+    fn inactive_from(&self) -> Option<i64> {
+        match (self.0[0], self.0[2], self.0[4]) {
+            (Some(last), Some(max), Some(inactive)) if last > 0 => Some(last + max + inactive + 1),
+            _ => None,
+        }
+    }
+
+    /// These fields with those of `want` that `managed` names in their place.
+    fn with(&self, want: &Aging, managed: &[bool; 6]) -> Aging {
+        let mut a = *self;
+        for (i, m) in managed.iter().enumerate() {
+            if *m {
+                a.0[i] = want.0[i];
+            }
+        }
+        a
+    }
+
     /// Parse fields 3–8 of a shadow record (each empty or decimal digits).
     fn from_fields(f: &[&str]) -> Option<Aging> {
         if f.len() != 6 {
@@ -439,6 +461,14 @@ fn show_aging_value(v: Option<i64>) -> String {
 fn is_password_dim(d: &str) -> bool {
     d == "password_hash" || d == "password_locked" || d.starts_with("password_aging.")
 }
+
+/// Whether a shell is not one of the two that refuse every login.
+pub(crate) fn login_shell(shell: &str) -> bool {
+    !matches!(shell.rsplit('/').next(), Some("nologin" | "false"))
+}
+
+/// The dimension of `expires`: its own command, after every other one.
+const EXPIRES_DIM: &str = "expires";
 
 /// The literal `password_locked` (validated at load).
 fn literal_lock(with: &BTreeMap<String, crate::value::Value>) -> Option<bool> {
@@ -480,9 +510,10 @@ fn literal_aging(with: &BTreeMap<String, crate::value::Value>) -> Option<Aging> 
 /// literals are accepted (the value that runs is the value written).
 ///
 /// With `password_hash` (the migration restore form) `password_aging` is a
-/// map of exactly the six fields of [`AGING_FIELDS`], each an integer
-/// 0..=2^31-1, or `-1`/`null` for an empty field, applied under the expiry
-/// fence.
+/// map of exactly the six fields of [`AGING_FIELDS`] (the five others when
+/// `expires` declares the expiry), each an integer 0..=2^31-1, or `-1`/`null`
+/// for an empty field, applied under the expiry fence. `expire_date` is a day
+/// `expires` could name ([`LAST_DAY`]).
 ///
 /// Without `password_hash` (v1.22.0 P2A-04) both manage an account whose
 /// password Sinter does not set: `password_aging` names a non-empty subset
@@ -535,13 +566,34 @@ fn validate_password_fence_literals(
                     HASHLESS_AGING_FIELDS.join(", ")
                 )));
             }
-        } else if m.len() != AGING_FIELDS.len() || !AGING_FIELDS.iter().all(|k| m.contains_key(*k))
-        {
-            return Err(SinterError::schema(format!(
-                "{}: password_aging must name exactly {}",
-                ctx,
-                AGING_FIELDS.join(", ")
-            )));
+        } else {
+            // `expires` declares the sixth field; both at once is refused by
+            // `validate_expires_literal`.
+            let expires = !matches!(with.get("expires"), None | Some(Value::Null));
+            let required = if expires && !m.contains_key("expire_date") {
+                &AGING_FIELDS[..5]
+            } else {
+                &AGING_FIELDS[..]
+            };
+            if m.len() != required.len() || !required.iter().all(|k| m.contains_key(*k)) {
+                return Err(SinterError::schema(format!(
+                    "{}: password_aging must name exactly {} (expire_date is left out when \
+                     expires is declared)",
+                    ctx,
+                    AGING_FIELDS.join(", ")
+                )));
+            }
+        }
+        if let Some(Value::Int(n)) = m.get("expire_date") {
+            if *n == 0 || *n > LAST_DAY {
+                return Err(SinterError::schema(format!(
+                    "{}: password_aging.expire_date {} is not a usable day: it counts days (not \
+                     seconds) since 1970-01-01, from 1 to {} (9999-12-31); 0 is read differently \
+                     by different programs. Use expires with a date YYYY-MM-DD, never or expired \
+                     instead, or -1/null for no expiry",
+                    ctx, n, LAST_DAY
+                )));
+            }
         }
         for (k, v) in m {
             match v {
@@ -555,6 +607,134 @@ fn validate_password_fence_literals(
                 }
             }
         }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// account expiry (v1.25.0, design `v1.25.0/r1-features-accounts-selinux.md` §1)
+// ---------------------------------------------------------------------------
+
+/// The expiry of the account (shadow field 8) a `user` declares with
+/// `expires`. Not the expiry of the password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Expiry {
+    /// No expiry date.
+    Never,
+    /// Unusable now: any date that is not in the future.
+    Expired,
+    /// The first day (since 1970-01-01, UTC) the account cannot be used.
+    On(i64),
+}
+
+/// The rule of [`parse_expiry`] in words, for messages.
+const EXPIRES_RULE: &str = "a date YYYY-MM-DD, never or expired";
+
+/// The day `Expiry::Expired` sets when the account is not expired yet: the
+/// one the expiry fence uses (0 is ambiguous, shadow(5)).
+const EXPIRED_DAY: i64 = 1;
+
+/// 9999-12-31, the last day `YYYY-MM-DD` can name.
+pub(crate) const LAST_DAY: i64 = 2_932_896;
+
+/// Groups whose members administer a host by the defaults of the supported
+/// systems (`%wheel` / `%sudo`; `%admin` on older Ubuntu).
+const ADMIN_GROUPS: [&str; 3] = ["wheel", "sudo", "admin"];
+
+/// `YYYY-MM-DD` of a day number.
+pub(crate) fn day_text(day: i64) -> String {
+    let s = crate::backup::utc_stamp(day.max(0) as u64 * 86_400);
+    let n = s.find('T').unwrap_or(8);
+    format!("{}-{}-{}", &s[..n - 4], &s[n - 4..n - 2], &s[n - 2..n])
+}
+
+pub(crate) fn parse_expiry(s: &str) -> Option<Expiry> {
+    match s {
+        "never" => Some(Expiry::Never),
+        "expired" => Some(Expiry::Expired),
+        _ => {
+            let secs = crate::plugin::probe::timestamp_epoch(&format!("{} 00:00:00 +0000", s))?;
+            let day = secs.div_euclid(86_400);
+            // The round trip refuses a day the month does not have.
+            (day > 0 && day_text(day) == s).then_some(Expiry::On(day))
+        }
+    }
+}
+
+fn show_expiry(day: Option<i64>) -> String {
+    day.map(day_text).unwrap_or_else(|| "never".to_string())
+}
+
+impl Expiry {
+    fn text(self) -> String {
+        match self {
+            Expiry::Never => "never".to_string(),
+            Expiry::Expired => "expired".to_string(),
+            Expiry::On(d) => day_text(d),
+        }
+    }
+
+    /// The declared field 8 of `password_aging`.
+    fn of_field(day: Option<i64>) -> Expiry {
+        day.map_or(Expiry::Never, Expiry::On)
+    }
+
+    /// The value of field 8 that is written.
+    fn field(self) -> Option<i64> {
+        match self {
+            Expiry::Never => None,
+            Expiry::Expired => Some(EXPIRED_DAY),
+            Expiry::On(d) => Some(d),
+        }
+    }
+
+    /// Whether the stored field 8 already is what is declared. `today` is
+    /// the host's day, needed for `expired` only.
+    fn met(self, field: Option<i64>, today: Option<i64>) -> bool {
+        match (self, field, today) {
+            (Expiry::Expired, Some(d), Some(t)) => d > 0 && d <= t,
+            (Expiry::Expired, _, _) => false,
+            _ => self.field() == field,
+        }
+    }
+}
+
+/// `expires` as written: a date, `never` or `expired`; an expression is
+/// checked once it is evaluated.
+fn validate_expires_literal(
+    with: &BTreeMap<String, crate::value::Value>,
+    ctx: &str,
+    redact: bool,
+) -> std::result::Result<(), SinterError> {
+    use crate::value::Value;
+    match with.get("expires") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(Value::Str(s)) if crate::expressions::has_interpolation(s) => {}
+        Some(Value::Str(s)) if parse_expiry(s).is_some() => {}
+        Some(v) => {
+            return Err(SinterError::schema(format!(
+                "{}: expires must be {}{}",
+                ctx,
+                EXPIRES_RULE,
+                match v {
+                    Value::Str(s) if !redact => format!(", got {:?}", s),
+                    _ => String::new(),
+                }
+            )))
+        }
+    }
+    if matches!(with.get("state"), Some(Value::Str(s)) if s == "absent") {
+        return Err(SinterError::schema(format!(
+            "{}: expires cannot be combined with state: absent",
+            ctx
+        )));
+    }
+    if matches!(with.get("password_aging"), Some(Value::Map(m)) if m.contains_key("expire_date")) {
+        return Err(SinterError::schema(format!(
+            "{}: expires and password_aging.expire_date set the same field; declare one of them \
+             (with expires, leave expire_date out of password_aging)",
+            ctx
+        )));
     }
     Ok(())
 }
@@ -606,8 +786,8 @@ pub(crate) const FENCE_ACCOUNT_REFUSAL: &str = "the expiry fence cannot be appli
 pub(crate) const NEVER_UNLOCKS_NOTE: &str =
     "password_locked: not applied: account is locked; Sinter never unlocks";
 
-/// The note of a failed fence step (design §7.3) when `password_aging` is
-/// declared: a re-run sets the declared expiry at step 5.
+/// The note of a failed fence step (design §7.3) when `password_aging` or
+/// `expires` is declared: a re-run sets the declared expiry at step 5.
 const FENCE_LEFT_EXPIRED: &str = "the account was left expired (expiry fence up) and cannot log \
      in; fix the cause and run apply again, which repeats the fence and ends with the recorded \
      lock and expiry. Do not lift the fence by hand with chage -E -1: the new hash might be left \
@@ -650,6 +830,8 @@ pub(crate) struct UserDesired {
     pub home: Option<String>,
     /// v1.22.0 P2A-04: the GECOS field (`comment`), when declared.
     pub comment: Option<String>,
+    /// v1.25.0: the expiry of the account (`expires`), when declared.
+    pub expires: Option<Expiry>,
     pub create_home: bool,
     pub system: bool,
 }
@@ -731,6 +913,29 @@ fn desired_comment(
             id, c, COMMENT_RULE
         ))),
     }
+}
+
+/// The evaluated `expires`, held to the rule of a literal.
+fn desired_expiry(
+    vals: &BTreeMap<String, EvalVal>,
+    id: &str,
+    sensitive: bool,
+) -> Result<Option<Expiry>> {
+    let Some((s, _)) = ev_str(vals, "expires")? else {
+        return Ok(None);
+    };
+    parse_expiry(&s).map(Some).ok_or_else(|| {
+        SinterError::apply(format!(
+            "{}: expires must be {}{}",
+            id,
+            EXPIRES_RULE,
+            if sensitive {
+                " (value redacted)".to_string()
+            } else {
+                format!(", got {:?}", s)
+            }
+        ))
+    })
 }
 
 pub(crate) fn group_desired(
@@ -822,6 +1027,13 @@ pub(crate) fn user_desired(
             groups_absent.push(g);
         }
     }
+    let expires = desired_expiry(vals, &res.id, sensitive)?;
+    if expires.is_some() && !present {
+        return Err(SinterError::apply(format!(
+            "{}: expires cannot be combined with state: absent",
+            res.id
+        )));
+    }
     Ok(UserDesired {
         name,
         present,
@@ -832,6 +1044,7 @@ pub(crate) fn user_desired(
         shell: desired_path(vals, &res.id, "shell", sensitive)?,
         home: desired_path(vals, &res.id, "home", sensitive)?,
         comment: desired_comment(vals, &res.id, sensitive)?,
+        expires,
         create_home: ev_bool(vals, "create_home")?.unwrap_or(false),
         system: ev_bool(vals, "system")?.unwrap_or(false),
     })
@@ -1113,7 +1326,7 @@ pub(crate) fn lookup_user_uid(
 }
 
 /// Every local user, from `getent -s files passwd`.
-fn local_users(fs: &mut TargetFs, sensitive: bool) -> Result<Vec<UserRec>> {
+pub(crate) fn local_users(fs: &mut TargetFs, sensitive: bool) -> Result<Vec<UserRec>> {
     let out = fs.account_getent(true, "passwd", None, sensitive)?;
     match out.completion {
         Completion::Exited(0) => {}
@@ -1524,6 +1737,9 @@ fn describe_user(d: &UserDesired) -> String {
     if let Some(v) = &d.comment {
         s.push_str(&format!(" comment={:?}", v));
     }
+    if let Some(v) = d.expires {
+        s.push_str(&format!(" expires={}", v.text()));
+    }
     s
 }
 
@@ -1664,7 +1880,10 @@ impl Engine {
     /// effective identity `--sudo` switches to). Never deleted.
     fn login_identity(&self) -> (Option<u32>, Option<String>) {
         if let Some(f) = &self.opts.fake_target {
-            return (Some(f.uid), None);
+            return match &f.accounts.ssh_login {
+                Some(name) => (None, Some(name.clone())),
+                None => (Some(f.uid), None),
+            };
         }
         match &self.opts.target.ssh {
             Some(s) => (None, Some(s.user.clone())),
@@ -1680,6 +1899,8 @@ impl Engine {
             Some("it is the account this run executes as")
         } else if login_uid == Some(u.uid) || login_name.as_deref() == Some(u.name.as_str()) {
             Some("it is the account running or connecting this session")
+        } else if self.sudo_caller() == Some(u.uid) {
+            Some(SUDO_CALLER)
         } else {
             None
         }
@@ -1953,6 +2174,12 @@ impl Engine {
         if let Err(r) = self.account_exec(res, sensitive, program, args, None) {
             return Ok(*r);
         }
+        // Its members had their rights from it when the run began.
+        if let (Lookup::Local(g), false) = (&obs, d.present) {
+            if ADMIN_GROUPS.contains(&g.name.as_str()) {
+                self.removed_admin_groups.push(g.clone());
+            }
+        }
         let mut r = changed_account(res, sensitive);
         match lookup_group(&mut self.fs, &d.name, sensitive)
             .and_then(|after| compare_group(&d, &after))
@@ -2190,6 +2417,13 @@ impl Engine {
             if !(res.with.contains_key("password_locked")
                 || res.with.contains_key("password_aging"))
             {
+                if d.expires.is_some() && !self.fs.runs_as_root() {
+                    return Err(self.account_err(format!(
+                        "{}: expires needs root: connect as root or use --sudo (the password \
+                         database is readable and writable only by root)",
+                        res.id
+                    )));
+                }
                 return Ok((d, None));
             }
             if !d.present {
@@ -2249,7 +2483,7 @@ impl Engine {
                 hash: Some(hash),
                 locked: literal_lock(&res.with),
                 aging: literal_aging(&res.with),
-                aging_managed: [true; 6],
+                aging_managed: literal_aging_managed(&res.with),
             }),
         ))
     }
@@ -2306,6 +2540,33 @@ impl Engine {
         field
     }
 
+    /// The day on the host's clock (since 1970-01-01, UTC). A clock that
+    /// cannot be read is an error.
+    fn target_day(&mut self) -> Result<i64> {
+        let out = self.fs.utc_seconds()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        match (&out.completion, text.trim().parse::<i64>()) {
+            (Completion::Exited(0), Ok(s)) if s > 0 => Ok(s / 86_400),
+            _ => Err(SinterError::apply(
+                "the clock of the host could not be read (/usr/bin/date -u +%s), so whether the \
+                 account expiry is past is not known",
+            )),
+        }
+    }
+
+    /// Field 8 of the shadow record of a local user (`None`: empty). The
+    /// password field is dropped unread.
+    fn observe_expiry(&mut self, name: &str, sensitive: bool) -> Result<Option<i64>> {
+        let (_, aging) = self.observe_password(name, sensitive)?;
+        aging.map(|a| a.expire_date()).ok_or_else(|| {
+            SinterError::apply(format!(
+                "the expiry of {} cannot be read (its password database record does not have the \
+                 nine fields of shadow(5), or they are not numeric)",
+                shown(name, sensitive)
+            ))
+        })
+    }
+
     /// Add the `password_hash` dimension to `c`. The observed and desired
     /// values are never put into it.
     fn password_compare(
@@ -2316,6 +2577,16 @@ impl Engine {
         sensitive: bool,
         c: &mut Compare,
     ) -> Result<()> {
+        if let (Some(want), Lookup::Local(_)) = (d.expires, &o.user) {
+            let today = match want {
+                Expiry::Expired => Some(self.target_day()?),
+                _ => None,
+            };
+            let cur = self.observe_expiry(&d.name, sensitive)?;
+            if !want.met(cur, today) {
+                c.dims.push(dim(EXPIRES_DIM, show_expiry(cur), want.text()));
+            }
+        }
         let (Some(pw), Lookup::Local(_), true) = (pw, &o.user, d.present) else {
             return Ok(());
         };
@@ -2486,6 +2757,11 @@ impl Engine {
             }
             _ => false,
         };
+        // v1.25.0: the expiry of the account. A new account always gets it
+        // (useradd may set another default).
+        let set_expiry = d.expires.filter(|_| {
+            d.present && (created || c.dims.iter().any(|x| x.dimension == EXPIRES_DIM))
+        });
         if fence || lock_aging {
             let target_uid = match &obs.user {
                 Lookup::Local(u) => Some(u.uid),
@@ -2513,7 +2789,11 @@ impl Engine {
                     )
                 }));
             }
-            if let Some(why) = self.fence_precondition_refusal(pw.as_ref(), sensitive)? {
+            if let Some(why) = self.fence_precondition_refusal(
+                "password_locked/password_aging are",
+                pw.as_ref(),
+                sensitive,
+            )? {
                 return Err(self.account_err(if lock_aging {
                     format!(
                         "{}: refusing to change the password lock or aging of user {}: {}",
@@ -2532,6 +2812,37 @@ impl Engine {
                     )
                 }));
             }
+        }
+        // Either way to declare the expiry, and the aging fields that end in
+        // one, pass the same check.
+        let by_aging = pw.as_ref().filter(|p| d.present && p.aging_managed[5]);
+        let new_expiry = set_expiry.map(|e| (e, false)).or_else(|| {
+            by_aging
+                .filter(|_| created || c.dims.iter().any(|x| x.dimension == AGING_DIMS[5]))
+                .and_then(|p| p.aging)
+                .map(|a| (Expiry::of_field(a.expire_date()), true))
+        });
+        let account = match &obs.user {
+            Lookup::Local(u) => Some(u),
+            _ => None,
+        };
+        let why = match new_expiry {
+            Some((e, by_aging)) => self.expiry_refusal(&d, account, e, by_aging, sensitive)?,
+            None => None,
+        };
+        let why = match (why, &pw, c.observed_aging, account) {
+            (None, Some(p), Some(cur), Some(u)) => {
+                self.inactivity_refusal(u, p, &cur, sensitive)?
+            }
+            (why, ..) => why,
+        };
+        if let Some(why) = why {
+            return Err(self.account_err(format!(
+                "{}: refusing to set the account expiry of user {}: {}; nothing was changed",
+                res.id,
+                shown(&d.name, sensitive),
+                why
+            )));
         }
         let primary_gid_before = match &obs.user {
             Lookup::Local(u) => Some(u.gid),
@@ -2664,6 +2975,28 @@ impl Engine {
                         .to_string(),
                 );
             }
+            if let Some(e) = set_expiry {
+                let from = c
+                    .dims
+                    .iter()
+                    .find(|x| x.dimension == EXPIRES_DIM)
+                    .map(|x| format!("{} -> ", x.observed))
+                    .unwrap_or_default();
+                r.notes.push(format!(
+                    "expires: {}{}{}",
+                    from,
+                    e.text(),
+                    match e {
+                        Expiry::Never => "",
+                        Expiry::Expired =>
+                            " (the account cannot be used from now on; its running sessions and \
+                             processes stay)",
+                        Expiry::On(_) =>
+                            " (from this day, 00:00 UTC, the account cannot be used; its password \
+                             has its own expiry)",
+                    }
+                ));
+            }
             return Ok(r);
         }
 
@@ -2717,10 +3050,9 @@ impl Engine {
         // Account attributes next (useradd/usermod/userdel), then the
         // password. A password-only drift runs chpasswd alone; a
         // `groups_absent`-only drift runs no usermod.
-        let base_dims = c
-            .dims
-            .iter()
-            .any(|x| !is_password_dim(x.dimension) && x.dimension != "groups_absent");
+        let base_dims = c.dims.iter().any(|x| {
+            !is_password_dim(x.dimension) && !matches!(x.dimension, "groups_absent" | EXPIRES_DIM)
+        });
         let set_password = d.present
             && pw.as_ref().is_some_and(|p| p.hash.is_some())
             && (created || c.dims.iter().any(|x| x.dimension == "password_hash"));
@@ -2802,6 +3134,39 @@ impl Engine {
                 return Ok(*r);
             }
         }
+        // The expiry comes last: a new account ends with it, and removing an
+        // old date opens the account only after everything else is set. The
+        // expiry fence has set it already.
+        if let (Some(e), false) = (set_expiry, fence) {
+            let args = vec![
+                "-E".to_string(),
+                chage_value(e.field()),
+                "--".to_string(),
+                d.name.clone(),
+            ];
+            if let Err(mut r) = self.account_exec(res, sensitive, CHAGE, args, None) {
+                let removal_observed = !removed.is_empty() && {
+                    r.notes.push(gpasswd_note(&removed, sensitive, true));
+                    self.note_removal_observation(
+                        &mut r, &d.name, &removals, &commands, sensitive, true,
+                    )
+                };
+                let earlier = base_dims || lock_aging || set_password || removal_observed;
+                if earlier {
+                    r.change = Change::Changed;
+                }
+                r.reason = Some(format!(
+                    "the account expiry could not be set{}: {}; run apply again to finish",
+                    if earlier {
+                        " after earlier steps changed the account"
+                    } else {
+                        ""
+                    },
+                    r.reason.take().unwrap_or_default()
+                ));
+                return Ok(*r);
+            }
+        }
         let mut r = changed_account(res, sensitive);
         r.notes.extend(c.notes.iter().cloned());
         let after = self.observe_user(&d, sensitive).and_then(|after| {
@@ -2849,7 +3214,13 @@ impl Engine {
                 );
                 // M-03 R2: when the removals were the only commands, a
                 // change is claimed only where a removal is observed.
-                if !observed && !base_dims && !fence && !lock_aging && !set_password {
+                if !observed
+                    && !base_dims
+                    && !fence
+                    && !lock_aging
+                    && !set_password
+                    && set_expiry.is_none()
+                {
                     r.change = Change::Possible;
                 }
             }
@@ -2910,8 +3281,9 @@ impl Engine {
     ) -> Option<&'static str> {
         let target_uid = self.fs.target_uid();
         let (login_uid, login_name) = self.login_identity();
+        let caller = self.sudo_caller();
         let fs = &mut self.fs;
-        fence_decision(
+        let own = fence_decision(
             name,
             uid,
             target_uid,
@@ -2921,7 +3293,258 @@ impl Engine {
                 Ok(Lookup::Local(r)) => Some(r.uid),
                 _ => None,
             },
-        )
+        );
+        own.or_else(|| (uid.is_some() && uid == caller).then_some(SUDO_CALLER))
+    }
+
+    /// v1.25.0 (design §1.4): why the expiry `e` of the user must not be set
+    /// now, whether `expires` or `password_aging.expire_date` (`by_aging`)
+    /// declares it. Decided before any change, without an override; each
+    /// reason names another way.
+    fn expiry_refusal(
+        &mut self,
+        d: &UserDesired,
+        account: Option<&UserRec>,
+        e: Expiry,
+        by_aging: bool,
+        sensitive: bool,
+    ) -> Result<Option<String>> {
+        if let Some(why) = self.fence_precondition_refusal("expires is", None, sensitive)? {
+            return Ok(Some(why));
+        }
+        // Without a date nobody is locked out.
+        let Some(day) = e.field() else {
+            return Ok(None);
+        };
+        let uid = account.map(|u| u.uid).or(d.uid);
+        if let Some(why) = self.fence_account_refusal(&d.name, uid, sensitive) {
+            return Ok(Some(format!(
+                "root and the accounts this run uses must stay usable ({}). Run Sinter with \
+                 another administrative account, or use chage at the console",
+                why
+            )));
+        }
+        let today = self.target_day()?;
+        if let Expiry::On(day) = e {
+            if day <= today {
+                return Ok(Some(format!(
+                    "{} is not in the future (the host's day is {} UTC), so the account would be \
+                     unusable at once. Write expires: expired if you mean that{}",
+                    if sensitive {
+                        "the date".to_string()
+                    } else if by_aging {
+                        format!("password_aging.expire_date {} ({})", day, day_text(day))
+                    } else {
+                        day_text(day)
+                    },
+                    day_text(today),
+                    if by_aging {
+                        ", and leave expire_date out of password_aging"
+                    } else {
+                        ""
+                    }
+                )));
+            }
+        }
+        let Some(user) = account else {
+            return Ok(None);
+        };
+        Ok(self
+            .last_administrator(user, day.max(today), today, sensitive)?
+            .then(|| LAST_ADMINISTRATOR.to_string()))
+    }
+
+    /// The other way to end an account: with `max_days` and `inactive_days`
+    /// PAM refuses it once its password is too old. For ordinary accounts
+    /// that is the purpose of these fields; the last administrator must not
+    /// become unusable at once by them.
+    fn inactivity_refusal(
+        &mut self,
+        user: &UserRec,
+        pw: &PasswordSpec,
+        current: &Aging,
+        sensitive: bool,
+    ) -> Result<Option<String>> {
+        let Some(want) = &pw.aging else {
+            return Ok(None);
+        };
+        let after = current.with(want, &pw.aging_managed).inactive_from();
+        if after.is_none() || after == current.inactive_from() {
+            return Ok(None);
+        }
+        let today = self.target_day()?;
+        if after.is_none_or(|x| x > today)
+            || !self.last_administrator(user, today, today, sensitive)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+            "its password was last changed longer ago than max_days and inactive_days allow \
+             together, so the account would be unusable at once, and {}",
+            LAST_ADMINISTRATOR
+        )))
+    }
+
+    /// The account that called `sudo` for a local run (`SUDO_UID`). The
+    /// variable can only add a protected account.
+    fn sudo_caller(&self) -> Option<u32> {
+        let said = match &self.opts.fake_target {
+            Some(f) if f.accounts.ssh_login.is_none() => f.accounts.sudo_uid.clone(),
+            None if self.opts.target.ssh.is_none() => std::env::var("SUDO_UID").ok(),
+            _ => None,
+        };
+        said.and_then(|s| parse_id(&s))
+    }
+
+    /// Whether `user` administers the host by group membership and nobody
+    /// else certainly does after the day `day`. Rights given to single
+    /// accounts in sudoers files are not looked at.
+    fn last_administrator(
+        &mut self,
+        user: &UserRec,
+        day: i64,
+        today: i64,
+        sensitive: bool,
+    ) -> Result<bool> {
+        let mut groups = Vec::new();
+        for g in ADMIN_GROUPS {
+            if let Lookup::Local(g) = lookup_group(&mut self.fs, g, sensitive)? {
+                groups.push(g);
+            }
+        }
+        // Plan sees a group that apply has removed a moment ago; both judge
+        // the same.
+        for g in &self.removed_admin_groups {
+            if groups.iter().all(|o| o.name != g.name) {
+                groups.push(g.clone());
+            }
+        }
+        let admin = |u: &UserRec, groups: &[GroupRec]| {
+            groups
+                .iter()
+                .any(|g| g.gid == u.gid || g.members.contains(&u.name))
+        };
+        if !admin(user, &groups) {
+            return Ok(false);
+        }
+        // A group this recipe removes gives nobody rights afterwards, the
+        // account of the run included.
+        let (groups, removed): (Vec<_>, Vec<_>) = groups.into_iter().partition(|g| {
+            self.declared_accounts("group", &g.name)
+                .all(|with| present(with) && keeps_gid(with, g.gid))
+        });
+        if self.run_account_stays(&groups, &removed, day, today, sensitive)? {
+            return Ok(false);
+        }
+        for u in local_users(&mut self.fs, sensitive)? {
+            let root = u.name == "root" && u.uid == 0;
+            if u.uid == user.uid || !(root || admin(&u, &groups)) || !login_shell(&u.shell) {
+                continue;
+            }
+            let (field, aging) = self.observe_password(&u.name, sensitive)?;
+            // `!`, `*` and the empty field are no password.
+            let password = field.starts_with('$');
+            if password && self.stays_usable(&u.name, aging, &[], day, today) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether the account this run uses administers the host after `day`
+    /// too. Over SSH, or through sudo, it has shown that it does now. An
+    /// account of another source (LDAP, SSSD) is taken as staying: its expiry
+    /// is not on this host. But when the recipe removes administrators' groups
+    /// (`removed`; `groups` are the others), an account does not stay if its
+    /// rights may come from one of them only: what sudoers gives to single
+    /// accounts is not read, and the groups of another source are not known.
+    fn run_account_stays(
+        &mut self,
+        groups: &[GroupRec],
+        removed: &[GroupRec],
+        day: i64,
+        today: i64,
+        sensitive: bool,
+    ) -> Result<bool> {
+        let (login_uid, login_name) = self.login_identity();
+        let caller = self.sudo_caller().filter(|u| *u != 0);
+        // SUDO_UID counts only for a run as root, which its account started. In
+        // any other shell it can be left over from someone who became this
+        // account, and shows nothing about the rights used here.
+        let own = match (login_name, login_uid.filter(|u| *u != 0).or(caller)) {
+            (Some(name), _) => lookup_user(&mut self.fs, &name, sensitive)?,
+            (None, Some(uid)) => lookup_user_uid(&mut self.fs, uid, sensitive)?,
+            // root on the host itself, without sudo: nothing is shown.
+            (None, None) => return Ok(false),
+        };
+        let Lookup::Local(own) = own else {
+            return Ok(removed.is_empty());
+        };
+        let member = |of: &[GroupRec]| {
+            of.iter()
+                .any(|g| g.gid == own.gid || g.members.contains(&own.name))
+        };
+        if own.uid != 0 && member(removed) && !member(groups) {
+            return Ok(false);
+        }
+        let (_, aging) = self.observe_password(&own.name, sensitive)?;
+        // Its way in and its rights are shown, so a new password or primary
+        // group takes neither away, unless the present group gives the rights.
+        let harmless: &[&str] = if groups.iter().any(|g| g.gid == own.gid) {
+            &["password_hash"]
+        } else {
+            &["password_hash", "group"]
+        };
+        Ok(self.stays_usable(&own.name, aging, harmless, day, today))
+    }
+
+    /// Whether neither the host (`aging`) nor the recipe ends the account
+    /// `name` until `day`, and no `user` resource changes what makes it an
+    /// administrator who can log in: its password, its groups, or a shell that
+    /// is no login shell. What cannot be told counts as "it does". The fields
+    /// in `harmless` do not count.
+    fn stays_usable(
+        &self,
+        name: &str,
+        aging: Option<Aging>,
+        harmless: &[&str],
+        day: i64,
+        today: i64,
+    ) -> bool {
+        let later = |x: Option<i64>, than: i64| x.is_none_or(|x| x > than);
+        let Some(aging) = aging else {
+            return false;
+        };
+        later(aging.expire_date(), day)
+            && later(aging.inactive_from(), today)
+            && self.declared_accounts("user", name).all(|with| {
+                let aging = match literal_aging(with) {
+                    Some(want) => aging.with(&want, &literal_aging_managed(with)),
+                    None => aging,
+                };
+                later(aging.expire_date(), day)
+                    && later(aging.inactive_from(), today)
+                    && keeps_administrator(with, harmless, day)
+            })
+    }
+
+    /// The fields of every `kind` (`user`, `group`) resource for `name` in
+    /// this recipe, its includes, and (in plan) the changes earlier recipes of
+    /// the bundle planned for the host.
+    fn declared_accounts<'a>(
+        &'a self,
+        kind: &'a str,
+        name: &'a str,
+    ) -> impl Iterator<Item = &'a BTreeMap<String, crate::value::Value>> {
+        let here = self.model.resources.iter();
+        here.filter(move |r| r.type_ == kind && r.account_name.as_deref() == Some(name))
+            .map(|r| &r.with)
+            .chain(
+                self.planned
+                    .accounts
+                    .iter()
+                    .filter_map(move |(k, n, w)| (k == kind && n == name).then_some(w)),
+            )
     }
 
     /// Design §7.3 plan-time refusals besides RH-1: an operating system on
@@ -2929,6 +3552,7 @@ impl Engine {
     /// `usermod` absent when `password_locked: true`.
     fn fence_precondition_refusal(
         &mut self,
+        what: &str,
         pw: Option<&PasswordSpec>,
         sensitive: bool,
     ) -> Result<Option<String>> {
@@ -2941,8 +3565,9 @@ impl Engine {
             &self.facts.arch,
         ) {
             return Ok(Some(format!(
-                "password_locked/password_aging are supported only where the chage and \
+                "{} supported only where the chage and \
                  usermod -L forms were measured ({}); this platform is not measured: {}",
+                what,
                 crate::collect::measured_env_text(FENCE_MEASURED_OS),
                 why
             )));
@@ -3002,7 +3627,7 @@ impl Engine {
                     "fence step {} ({}) failed: {}",
                     step,
                     verb,
-                    if pw.aging.is_some() {
+                    if pw.aging.is_some() || d.expires.is_some() {
                         FENCE_LEFT_EXPIRED
                     } else {
                         FENCE_LEFT_EXPIRED_NO_AGING
@@ -3013,9 +3638,10 @@ impl Engine {
         };
         // The expiry to restore when no aging is declared: observed now,
         // before the fence goes up (a created account included).
-        let final_expire = match pw.aging {
-            Some(a) => a.expire_date(),
-            None => match self.observe_password(&name, true) {
+        let final_expire = match (d.expires, pw.aging) {
+            (Some(e), _) => e.field(),
+            (None, Some(a)) => a.expire_date(),
+            (None, None) => match self.observe_password(&name, true) {
                 Ok((_, Some(a))) => a.expire_date(),
                 _ => {
                     let mut r = changed_account(res, true);
@@ -3382,6 +4008,71 @@ fn reobserve_failed(r: &mut ResourceResult, e: &SinterError) {
     ));
 }
 
+/// `state` is literally `present` or not declared.
+fn present(with: &BTreeMap<String, crate::value::Value>) -> bool {
+    use crate::value::Value;
+    match with.get("state") {
+        None | Some(Value::Null) => true,
+        Some(Value::Str(s)) => s == "present",
+        Some(_) => false,
+    }
+}
+
+/// Whether a `group` with these fields has the gid `gid` for certain, so that
+/// its members by primary group stay.
+fn keeps_gid(with: &BTreeMap<String, crate::value::Value>, gid: u32) -> bool {
+    use crate::value::Value;
+    match with.get("gid") {
+        None | Some(Value::Null) => true,
+        Some(Value::Int(n)) => *n == i64::from(gid),
+        Some(_) => false,
+    }
+}
+
+/// Whether a `user` with these fields keeps an account usable for an
+/// administrator after `day` ([`Engine::stays_usable`]; the aging is judged
+/// there).
+fn keeps_administrator(
+    with: &BTreeMap<String, crate::value::Value>,
+    harmless: &[&str],
+    day: i64,
+) -> bool {
+    use crate::value::Value;
+    let expiry = match with.get("expires") {
+        None | Some(Value::Null) => true,
+        Some(Value::Str(s)) => match parse_expiry(s) {
+            Some(Expiry::Never) => true,
+            Some(Expiry::On(d)) => d > day,
+            _ => false,
+        },
+        Some(_) => false,
+    };
+    let shell = match with.get("shell") {
+        None | Some(Value::Null) => true,
+        Some(Value::Str(s)) => !crate::expressions::has_interpolation(s) && login_shell(s),
+        Some(_) => false,
+    };
+    let rights = ["password_hash", "groups_absent", "group"]
+        .iter()
+        .all(|k| harmless.contains(k) || matches!(with.get(*k), None | Some(Value::Null)));
+    let unlocked = matches!(
+        with.get("password_locked"),
+        None | Some(Value::Null | Value::Bool(false))
+    );
+    expiry && present(with) && shell && rights && unlocked
+}
+
+/// Why the last administrator is kept ([`Engine::last_administrator`]).
+const LAST_ADMINISTRATOR: &str =
+    "it is a member of an administrators' group (wheel, sudo, admin), \
+     and no other administrator would stay usable for certain: neither the account this run uses, \
+     nor root with a password, nor another member with a login shell, an unlocked password and a \
+     later or no expiry, each unchanged by this recipe. Keep another administrator usable (give it \
+     a password or a later expiry), or use chage at the console";
+
+/// The account behind `sudo sinter …` ([`Engine::sudo_caller`]).
+const SUDO_CALLER: &str = "the account that called sudo for this run";
+
 /// The RH-1 decision of `fence_account_refusal` (design §7.3), separated
 /// from the target so that every branch, including (d), is unit-tested.
 /// `lookup` resolves the connection account's name to a local uid; it runs
@@ -3611,9 +4302,57 @@ mod tests {
             shell: None,
             home: None,
             comment: None,
+            expires: None,
             create_home: false,
             system: false,
         }
+    }
+
+    #[test]
+    fn expiry_values_are_exact_days() {
+        for (text, day) in [
+            ("1970-01-02", 1),
+            ("2000-02-29", 11_016),
+            ("2025-12-08", 20_430),
+            ("9999-12-31", 2_932_896),
+        ] {
+            assert_eq!(parse_expiry(text), Some(Expiry::On(day)), "{text}");
+            assert_eq!(day_text(day), text);
+        }
+        for bad in [
+            "",
+            "Never",
+            "2026-02-29",
+            "2026-04-31",
+            "2026-13-01",
+            "2026-1-01",
+            "26-01-01",
+            "10000-01-01",
+            "2026-01-01 ",
+            "2026-01-01T00:00:00",
+            "1970-01-01",
+            "1969-12-31",
+            "20000",
+            "-1",
+        ] {
+            assert_eq!(parse_expiry(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn expired_is_met_by_any_past_day_and_never_by_an_unknown_one() {
+        let t = Some(20_430);
+        assert!(Expiry::Expired.met(Some(1), t));
+        assert!(Expiry::Expired.met(Some(20_430), t));
+        assert!(!Expiry::Expired.met(Some(20_431), t));
+        assert!(!Expiry::Expired.met(None, t));
+        // 0 is ambiguous (shadow(5)), and without a clock nothing is met.
+        assert!(!Expiry::Expired.met(Some(0), t));
+        assert!(!Expiry::Never.met(Some(0), t));
+        assert!(!Expiry::Expired.met(Some(1), None));
+        assert!(Expiry::Never.met(None, None));
+        assert!(Expiry::On(5).met(Some(5), None));
+        assert!(!Expiry::On(5).met(None, None));
     }
 
     #[test]

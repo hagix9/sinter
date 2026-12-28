@@ -19,10 +19,10 @@
       ansible.builtin.dnf:
         name: chrony
         state: installed
-    - name: Remove telnet (yum)
+    - name: Install rsync (yum)
       yum:
-        pkg: telnet
-        state: removed
+        pkg: rsync
+        state: installed
     - name: Application group
       ansible.builtin.group:
         name: appsvc

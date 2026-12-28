@@ -1,5 +1,15 @@
 # ADR 0012: External HTTPS API operations for third-party Resource Plugins
 
+- **Stage 2a (reading) accepted** (Owner, 2026-12-26, v1.25.0: B-1, B-3, B-4 and
+  B-5 of `docs/design/v1.25.0/external-api-stage2.md`; Cloudflare, reading only, as
+  a cargo feature that is off by default). Implemented as DESIGN §77; not yet
+  independently audited. Writing, AWS in the product and any contact with a real
+  service stay unapproved.
+- **Writing to an AWS Emulator on the same machine accepted** (Owner, 2026-12-27, v1.25.0
+  R2), S3 buckets only, in a build of its own (cargo feature `api-emulator-write`, off by
+  default). Implemented as DESIGN §77.9, design `docs/design/v1.25.0/r2-cloud.md`; not yet
+  independently audited. The emulator is not AWS: AWS stays unapproved, as does every
+  write to a real service.
 - Status: **Accepted for Stage 1 only** (Owner, 2026-12-23, v1.22.0 Phase 3-A:
   OD-X1, X3, X5 and X7). Stage 1 reads, checks, describes, installs and
   verifies format-2 files and sends nothing. **Stages 2-4 stay Proposed**: the

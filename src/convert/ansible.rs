@@ -6,8 +6,9 @@
 //! argument onto a built-in resource, and reports every item it meets —
 //! task, handler, block, include, role, import — exactly once with a status
 //! (`converted`, `partial`, `unconverted`) and reason codes. It never
-//! evaluates Jinja2, never resolves a variable, never contacts a host and
-//! never falls back to `command`.
+//! evaluates Jinja2 (a plain reference to a literal of the play or of a loop
+//! is looked up, [`vars`]), never contacts a host and never falls back to
+//! `command`.
 //!
 //! Every candidate resource is loaded alone with Sinter's own recipe loader
 //! before it is accepted, and the whole recipe is loaded at the end; a
@@ -22,9 +23,15 @@ use sha2::{Digest, Sha256};
 use super::ayaml::{self, classify_plain, has_jinja, Node, Plain, Style};
 use crate::error::{Result, SinterError};
 use crate::model;
+use crate::plugin::PluginContext;
 
+mod download;
 mod files;
+mod firewalld;
+mod forms;
+mod selinux;
 mod system;
+mod vars;
 
 /// Schema of the conversion report.
 pub const REPORT_SCHEMA: &str = "sinter-ansible-convert-report/1";
@@ -119,19 +126,35 @@ fn part(code: &'static str, detail: Option<&str>) -> Reason {
 /// The fixed text of a note code.
 pub fn note_text(code: &str) -> &'static str {
     match code {
+        "user_expires_day" => "The expiry is a day in UTC: the time of day in expires is dropped, as Ansible does. Sinter refuses to end root, the account it connects with or that called sudo, and the last administrator; and a day that is not in the future any more when the recipe is applied for the first time.",
+        "user_password_aging" => "The age of the password became password_aging: the same fields of the shadow record, and only those the task names. Sinter needs root to read them, and refuses root, the account it connects with or that called sudo, and a system whose tools were not measured.",
+        "selinux_existing_files" => "The rule alone does not change files that exist, as in Ansible. relabel: true gives them the type; declare the directory before this resource and new files after it.",
+        "selinux_relabel_in_rule" => "The restorecon command became relabel: true of the selinux_fcontext resource before it: Sinter runs restorecon on the same tree when a label differs, not in every run.",
+        "download_limits" => "The managed host downloads with /usr/bin/curl, without a proxy, at most 100 MiB in 300 seconds; for more, add max_bytes and timeout_seconds. Ansible uses a proxy from the environment, and its timeout is for a single answer. Nothing is downloaded when the file already has the SHA-256.",
+        "firewalld_must_run" => "The resource needs the running firewalld daemon and stops without it; Ansible with offline: true would write the permanent configuration without it.",
+        "firewalld_connection_risk" => "Closing something, and every change of a source or an interface, can cut the management connection: sinter plan says whether the change needs an approval.",
         "parents_not_created" => "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing.",
         "new_file_mode_default" => "No mode was declared: the mode of a newly created file or directory is each tool's default. Declare mode to make it explicit.",
         "package_backend_by_target" => "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend.",
-        "package_absent_exact" => "Sinter removes exactly this package and refuses when installed packages depend on it; Ansible's package manager may remove dependents.",
         "package_list_split" => "Ansible installs the list in one transaction; Sinter declares one package resource per name and stops at the first failure.",
         "uid_never_changed" => "Ansible renumbers an existing user to the declared uid; Sinter refuses a uid mismatch instead of changing it.",
         "gid_never_renumbered" => "Ansible renumbers an existing group to the declared gid; Sinter refuses a gid mismatch instead of changing it.",
         "daemon_reload_automatic" => "daemon_reload is not needed: Sinter reloads the systemd manager itself when a managed unit input changed or the unit needs it.",
         "handler_runs_at_end_of_apply" => "Sinter runs notified handlers once at the end of apply; Ansible flushes them after pre_tasks, roles/tasks and post_tasks.",
         "become_run_level" => "become on a single task: Sinter's privilege is per run (--sudo), not per resource.",
+        "when_os_release" => "The condition on the distribution or its major version became when: on every resource of the task, read from ID and VERSION_ID in /etc/os-release; on another system the resource is skipped. An inventory variable that overrides the fact in Ansible is not seen here.",
+        "block_flattened" => "The block only groups tasks: each of them has the block's when, become and tags.",
+        "sudoers_file" => "The rule file is the one Ansible writes, checked with /usr/sbin/visudo before it is put into place.",
+        "when_os_family" => "The condition on the OS family became when: on every resource of the task; on another family the resource is skipped. An inventory variable that overrides the fact in Ansible is not seen here.",
         "tags_dropped" => "Sinter has no tags; every resource runs. Use --skip-resource to leave one out.",
         "systemd_only" => "Sinter manages systemd units only.",
         "ini_formatting" => "Sinter keeps the separator of the file and adds a missing key after the section's last key; Ansible's spacing and placement options are not reproduced (the value is the same).",
+        "template_static" => "The template holds no Jinja2, so it became a file with the template as its source. Jinja2 added to it later would be copied as it is.",
+        "template_rendered" => "The template names literal play variables or the loop item only: the text Ansible writes for them became the content of a file. Change the values in the recipe from now on, or write a template resource with recipe variables.",
+        "authorized_key_exact_line" => "file_merge declares the exact line; other keys in the file stay. A line that already holds the same key with another comment or other options is not replaced: remove it if its options must not apply any more.",
+        "ini_settings_merged" => "The iterations of the loop set several options of one file: they became one ini_file resource with all settings, because a recipe declares each file once.",
+        "loop_expanded" => "The loop over a literal list was written out: one resource per iteration, in the list's order. Sinter stops at the first one that fails; Ansible runs the remaining iterations.",
+        "play_vars_resolved" => "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here.",
         "ini_strict_reader" => "Sinter refuses an INI file it cannot read with certainty (duplicate keys, valueless options, indented keys); Ansible would edit it.",
         "link_src_not_checked" => "Ansible refuses a link to a missing src unless force is set; Sinter creates the link.",
         "link_force" => "force is not converted: Sinter never replaces an existing file or directory with a link.",
@@ -163,10 +186,10 @@ pub fn note_text(code: &str) -> &'static str {
 /// Fixed semantic notes printed in every report.
 const SEMANTIC_NOTES: &[(&str, &str)] = &[
     ("candidate_only", "The recipe is a candidate. It was not applied and nothing was contacted. A converted task declares the same end state as the Ansible task; it is not proof that the playbook and the recipe behave the same on every host."),
-    ("no_jinja2", "Jinja2 was never evaluated and no variable was resolved; any task that uses them is unconverted."),
+    ("no_jinja2", "Jinja2 was never evaluated. Only a plain reference to a literal play variable or to the item of a literal loop was looked up in the playbook; a task with any other Jinja2 is unconverted."),
     ("fail_fast", "Sinter stops at the first failed resource; Ansible's ignore_errors, rescue and per-host continuation are not reproduced."),
-    ("no_variable_precedence", "Ansible's variable precedence, inventories, group_vars and host_vars were not read."),
-    ("module_resolution", "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe and kernel_blacklist); a local library/ or collection override was not detected."),
+    ("no_variable_precedence", "Inventories, group_vars, host_vars, variable files and --extra-vars were not read. A play variable is used only when nothing in the playbook can override it."),
+    ("module_resolution", "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe, kernel_blacklist, sefcontext and seport); a local library/ or collection override was not detected."),
 ];
 
 // ---------------------------------------------------------------------------
@@ -197,6 +220,11 @@ struct Res {
     claim: String,
     /// Text the id slug is made from.
     slug: String,
+    /// A resource the task implies beside its own object (the `.ssh`
+    /// directory of a key): left out when an equal one was declared before.
+    implied: bool,
+    /// The task's condition as a Sinter expression.
+    when: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -223,7 +251,10 @@ fn prefix(ty: &str) -> &'static str {
         "kernel_module" => "kmod",
         "dnf_repository" => "repo",
         "dnf_module" => "dnfmod",
+        t if firewalld::is_plugin_type(t) => "fw",
         "selinux_boolean" => "sebool",
+        "selinux_fcontext" => "fcontext",
+        "selinux_port" => "seport",
         _ => "res",
     }
 }
@@ -279,6 +310,9 @@ fn render_v(v: &V) -> String {
 fn render_res(r: &Res, o: &mut String) {
     o.push_str(&format!("  - id: {}\n", q(&r.id)));
     o.push_str(&format!("    type: {}\n", r.ty));
+    if let Some(w) = &r.when {
+        o.push_str(&format!("    when: {}\n", q(w)));
+    }
     o.push_str("    with:\n");
     for (k, v) in &r.with {
         match v {
@@ -313,10 +347,15 @@ fn render_handler(h: &Handler, o: &mut String) {
 
 /// A minimal recipe holding `res` and `handlers` (for the per-resource check).
 fn mini_recipe(res: &[Res], handlers: &[Handler]) -> String {
-    let mut o = String::from("version: 1\nresources:\n");
-    if res.is_empty() {
-        o = String::from("version: 1\nresources: []\n");
+    let mut o = String::from("version: 1\n");
+    if res.iter().any(|r| firewalld::is_plugin_type(r.ty)) {
+        o.push_str(&firewalld::plugins_block());
     }
+    o.push_str(if res.is_empty() {
+        "resources: []\n"
+    } else {
+        "resources:\n"
+    });
     for r in res {
         render_res(r, &mut o);
     }
@@ -336,10 +375,12 @@ fn mini_recipe(res: &[Res], handlers: &[Handler]) -> String {
 struct Checker {
     dir: tempfile::TempDir,
     n: usize,
+    /// The plugins a recipe may enable (none without `--firewalld-plugin`).
+    plugins: PluginContext,
 }
 
 impl Checker {
-    fn new(parent: &Path) -> Result<Self> {
+    fn new(parent: &Path, plugins: PluginContext) -> Result<Self> {
         let dir = tempfile::Builder::new()
             .prefix(".sinter-convert-")
             .tempdir_in(parent)
@@ -349,7 +390,7 @@ impl Checker {
                     e.kind()
                 ))
             })?;
-        Ok(Checker { dir, n: 0 })
+        Ok(Checker { dir, n: 0, plugins })
     }
 
     /// Load `text` with the recipe loader; `Ok((resource ids, handler ids))`.
@@ -358,7 +399,7 @@ impl Checker {
         let p = self.dir.path().join(format!("candidate-{}.yaml", self.n));
         crate::securefile::create_exclusive(&p, text.as_bytes(), 0o600)
             .map_err(|e| format!("cannot write the check copy: {}", e.kind()))?;
-        let r = crate::bundle::load_source(&p);
+        let r = crate::bundle::load_source_with_plugins(&p, &self.plugins);
         let _ = std::fs::remove_file(&p);
         match r {
             Ok(crate::bundle::Source::Recipe(u)) => Ok((
@@ -481,17 +522,17 @@ fn as_mode(n: &Node) -> Option<String> {
                 let ok = (text.len() == 3 || text.len() == 4)
                     && text.bytes().all(|b| (b'0'..=b'7').contains(&b));
                 if ok {
-                    u32::from_str_radix(text, 8)
-                        .ok()
-                        .map(|v| format!("{:04o}", v))
+                    u32::from_str_radix(text, 8).ok()
                 } else {
-                    None
+                    forms::absolute_symbolic_mode(text)
                 }
+                .map(|v| format!("{:04o}", v))
             }
             Style::Plain => match classify_plain(text) {
                 Plain::Octal(v) if (text.len() == 4 || text.len() == 5) && v <= 0o7777 => {
                     Some(format!("{:04o}", v))
                 }
+                Plain::Str => forms::absolute_symbolic_mode(text).map(|v| format!("{:04o}", v)),
                 _ => None,
             },
             Style::Block => None,
@@ -629,6 +670,9 @@ fn canonical_module(m: &str) -> Option<&'static str> {
         "hostname",
         "yum_repository",
         "cron",
+        "template",
+        "get_url",
+        "unarchive",
     ];
     if let Some(b) = builtin.iter().find(|b| **b == short) {
         return Some(b);
@@ -640,8 +684,39 @@ fn canonical_module(m: &str) -> Option<&'static str> {
         "modprobe" | "community.general.modprobe" => Some("modprobe"),
         "kernel_blacklist" | "community.general.kernel_blacklist" => Some("kernel_blacklist"),
         "seboolean" | "ansible.posix.seboolean" => Some("seboolean"),
+        "sefcontext" | "community.general.sefcontext" => Some("sefcontext"),
+        "seport" | "community.general.seport" => Some("seport"),
+        "authorized_key" | "ansible.posix.authorized_key" => Some("authorized_key"),
+        "sudoers" | "community.general.sudoers" => Some("sudoers"),
+        "firewalld" | "ansible.posix.firewalld" => Some("firewalld"),
         _ => None,
     }
+}
+
+/// What an administrator can use instead of a module that has no mapping:
+/// fixed texts, shown with `unsupported_module`.
+fn module_hint(m: &str) -> Option<&'static str> {
+    Some(match m.rsplit('.').next().unwrap_or(m) {
+        "firewalld" => "Sinter's first-party plugin firewalld has firewalld.service, firewalld.port, firewalld.source and more; convert again with --firewalld-plugin to get its resources (the recipe then loads only where the plugin is installed)",
+        "command" | "shell" | "raw" | "script" | "expect" => "a command is never converted; use a declarative resource, or write a command resource with a guard (creates, removes) yourself",
+        "debug" | "assert" | "fail" | "ping" | "stat" | "setup" | "gather_facts" | "pause" | "wait_for" | "wait_for_connection" | "uri" | "getent" | "service_facts" | "package_facts" => "the module declares no state of the host; sinter plan and audit show what differs, and checks: covers ports, HTTP and mounts",
+        "meta" => "Sinter runs notified handlers once at the end of apply",
+        "nmcli" => "see the nm_connection resource",
+        "postgresql_user" => "see the postgresql_role resource",
+        "mount" => "Sinter has no mount resource; a systemd .mount unit written with file and started with service mounts it now and at boot, and checks: mount audits it",
+        "ufw" | "iptables" | "nftables" => "write the whole rule set as one file (for example /etc/nftables.conf) with validate and a reload handler, or use the first-party plugin firewalld",
+        "pam_limits" => "write a file resource in /etc/security/limits.d",
+        "ssh_config" => "write a file resource in /etc/ssh/ssh_config.d",
+        "known_hosts" => "write a file_merge resource (merge: line) for /etc/ssh/ssh_known_hosts",
+        "git_config" => "for all users, write an ini_file resource for /etc/gitconfig",
+        "logrotate" => "write a file resource in /etc/logrotate.d",
+        "crypttab" => "write a file_merge resource (merge: line) for /etc/crypttab",
+        "apt_repository" | "deb822_repository" | "apt_key" => "write file resources for the .sources file in /etc/apt/sources.list.d and for the key it names in signed-by",
+        "dnf_versionlock" | "dpkg_selections" => "write the lock as a file: /etc/dnf/plugins/versionlock.list with file_merge, or a pin in /etc/apt/preferences.d with file",
+        "selinux" => "Sinter never changes the SELinux mode; for the next boot, write the line SELINUX= of /etc/selinux/config with file_merge",
+        "git" | "archive" | "synchronize" | "pip" | "npm" | "snap" | "acl" | "capabilities" | "alternatives" | "debconf" | "parted" | "lvg" | "lvol" | "filesystem" | "xfs_quota" | "zfs" | "mysql_db" | "mysql_user" | "postgresql_db" => "Sinter has no resource for this",
+        _ => return None,
+    })
 }
 
 const SERVICE_MODULES: &[&str] = &["service", "systemd", "systemd_service"];
@@ -656,11 +731,22 @@ pub struct Controller {
     pub recipe_dir: std::path::PathBuf,
 }
 
-fn convert_module(module: &'static str, a: &Args, out: &mut Out, ctl: Option<&Controller>) {
+/// What a mapping may look at beside the task's arguments.
+struct Ctx<'a> {
+    ctl: Option<&'a Controller>,
+    scope: &'a mut vars::Scope,
+    /// The accounts earlier converted tasks create.
+    accounts: &'a BTreeMap<String, Res>,
+}
+
+fn convert_module(module: &'static str, a: &Args, out: &mut Out, ctx: &mut Ctx) {
     match module {
         "package" | "apt" | "dnf" | "yum" => m_package(module, a, out),
-        "copy" => m_copy(a, out, ctl),
-        "file" => m_file(a, out),
+        "copy" | "template" => m_copy(module, a, out, ctx),
+        "authorized_key" => system::m_authorized_key(a, out, ctx.accounts),
+        "sudoers" => system::m_sudoers(a, out),
+        "file" => m_file(a, out, ctx),
+        "firewalld" => firewalld::m_firewalld(a, out),
         "service" | "systemd" | "systemd_service" => m_service(module, a, out),
         "user" => m_user(a, out),
         "group" => m_group(a, out),
@@ -674,9 +760,13 @@ fn convert_module(module: &'static str, a: &Args, out: &mut Out, ctl: Option<&Co
         "kernel_blacklist" => system::m_kernel_blacklist(a, out),
         "yum_repository" => system::m_yum_repository(a, out),
         "seboolean" => system::m_seboolean(a, out),
+        "sefcontext" => selinux::m_sefcontext(a, out),
+        "seport" => selinux::m_seport(a, out),
+        "get_url" => download::m_get_url(a, out, ctx),
+        "unarchive" => download::m_unarchive(a, out),
         "cron" => out.reasons.push(uncv(
             "cron_entry_not_exact",
-            Some("Ansible edits one named entry of a crontab and keeps the other lines; no Sinter resource has that meaning"),
+            Some("Ansible edits one named entry of a crontab and keeps the other lines; use a systemd_timer resource, or a file in /etc/cron.d"),
         )),
         _ => out.reasons.push(uncv("unsupported_module", None)),
     }
@@ -814,7 +904,11 @@ fn m_package(module: &str, a: &Args, out: &mut Out) {
         out.note("package_name_exact");
     }
     if state == "absent" {
-        out.note("package_absent_exact");
+        // Seen on a real host: httpd stays because mod_http2 depends on it.
+        out.reasons.push(part(
+            "package_dependents_not_removed",
+            Some("Ansible's package manager also removes what depends on the package; Sinter removes exactly this package and stops with an error when an installed package depends on it. Add those packages, each with state: absent, before it"),
+        ));
     }
     if names.len() > 1 {
         out.note("package_list_split");
@@ -872,21 +966,35 @@ fn m_package(module: &str, a: &Args, out: &mut Out) {
             sensitive: false,
             claim: format!("package:{}", n),
             slug: n,
+            implied: false,
+            when: None,
         });
     }
 }
 
-fn m_copy(a: &Args, out: &mut Out, ctl: Option<&Controller>) {
-    a.only(
-        &[
-            "dest", "content", "src", "owner", "group", "mode", "force", "backup", "validate",
-        ],
-        out,
-    );
-    let dest = abs_path(a.get("dest"), "dest", out);
-    if let Some(d) = &dest {
-        if d.ends_with('/') {
-            out.reasons.push(uncv("dest_is_directory", None));
+/// `copy`, and `template` for a template that needs no Jinja2 (design §5.2,
+/// §5.19).
+fn m_copy(module: &str, a: &Args, out: &mut Out, ctx: &mut Ctx) {
+    let mut allowed = vec![
+        "dest", "src", "owner", "group", "mode", "force", "backup", "validate",
+    ];
+    if module == "copy" {
+        allowed.push("content");
+    }
+    a.only(&allowed, out);
+    let mut dest = abs_path(a.get("dest"), "dest", out);
+    if let Some(d) = dest.as_mut().filter(|d| d.ends_with('/')) {
+        // Only this form creates the directory in Ansible.
+        out.note("parents_not_created");
+        // Ansible puts the file into that directory under its own name.
+        let src = a.get("src").and_then(as_str).unwrap_or_default();
+        match src.rsplit('/').next().unwrap_or_default() {
+            "" | "." | ".." => out.reasons.push(uncv("dest_is_directory", None)),
+            name => {
+                d.truncate(d.trim_end_matches('/').len());
+                d.push('/');
+                d.push_str(name);
+            }
         }
     }
     let body = match (a.get("content"), a.get("src")) {
@@ -898,7 +1006,7 @@ fn m_copy(a: &Args, out: &mut Out, ctl: Option<&Controller>) {
             None
         }
         (None, None) => {
-            out.missing("content");
+            out.missing(if module == "copy" { "content" } else { "src" });
             None
         }
         (Some(n), None) => match as_str(n) {
@@ -909,7 +1017,11 @@ fn m_copy(a: &Args, out: &mut Out, ctl: Option<&Controller>) {
             }
         },
         (None, Some(n)) => match as_str(n) {
-            Some(s) => files::copy_source(&s, ctl, out).map(|p| ("source", p)),
+            Some(s) if module == "template" => files::template_body(&s, ctx, out),
+            Some(s) => files::copy_source("files", &s, ctx.ctl, out).map(|(p, _)| {
+                out.note("copy_src_resolved");
+                ("source", p)
+            }),
             None => {
                 out.bad_value("src");
                 None
@@ -933,7 +1045,6 @@ fn m_copy(a: &Args, out: &mut Out, ctl: Option<&Controller>) {
         (Some(d), Some(b)) => (d, b),
         _ => return,
     };
-    out.note("parents_not_created");
     if a.get("mode").is_none() {
         out.note("new_file_mode_default");
     }
@@ -952,13 +1063,15 @@ fn m_copy(a: &Args, out: &mut Out, ctl: Option<&Controller>) {
         sensitive: false,
         claim: format!("path:{}", dest),
         slug: dest,
+        implied: false,
+        when: None,
     });
 }
 
 /// The detail of `backup_not_converted`: why Sinter's backup is not the same.
 const BACKUP_DETAIL: &str = "Ansible keeps a timestamped copy beside the file when it changes; Sinter's recipe backup.paths copies into its own store before every apply, so it is not added";
 
-fn m_file(a: &Args, out: &mut Out) {
+fn m_file(a: &Args, out: &mut Out, ctx: &Ctx) {
     a.only(
         &[
             "path",
@@ -1028,6 +1141,8 @@ fn m_file(a: &Args, out: &mut Out) {
                 sensitive: false,
                 claim: format!("path:{}", path),
                 slug: path,
+                implied: false,
+                when: None,
             });
         }
         Some("link") => {
@@ -1073,6 +1188,8 @@ fn m_file(a: &Args, out: &mut Out) {
                 sensitive: false,
                 claim: format!("path:{}", path),
                 slug: path,
+                implied: false,
+                when: None,
             });
         }
         Some("absent") => {
@@ -1088,7 +1205,22 @@ fn m_file(a: &Args, out: &mut Out) {
                 Some(p) => p,
                 None => return,
             };
-            out.note("file_regular_only");
+            // Ansible removes what is there, whatever it is; `file` stops at
+            // anything but a regular file. The playbook seldom says which.
+            if path.ends_with('/') || ctx.scope.names_below(&path) {
+                out.reasons.push(uncv(
+                    "directory_removal_not_supported",
+                    Some("the playbook uses the path as a directory: Ansible removes it with everything in it, Sinter never removes a tree (directory with state: absent removes an empty one)"),
+                ));
+                return;
+            }
+            if out.failed() {
+                return;
+            }
+            out.reasons.push(part(
+                "removes_regular_file_only",
+                Some("Ansible removes whatever is at the path, also a directory with everything in it or a symbolic link; Sinter removes a regular file and stops with an error at anything else. For a link, write a link resource with state: absent"),
+            ));
             out.res.push(Res {
                 id: String::new(),
                 ty: "file",
@@ -1101,6 +1233,8 @@ fn m_file(a: &Args, out: &mut Out) {
                 sensitive: false,
                 claim: format!("path:{}", path),
                 slug: path,
+                implied: false,
+                when: None,
             });
         }
         Some("touch") => {
@@ -1145,6 +1279,8 @@ fn m_file(a: &Args, out: &mut Out) {
                 sensitive: false,
                 claim: format!("path:{}", path),
                 slug: path,
+                implied: false,
+                when: None,
             });
         }
         Some("file") | None => out.reasons.push(uncv(
@@ -1283,6 +1419,8 @@ fn m_service(module: &str, a: &Args, out: &mut Out) {
         sensitive: false,
         claim: format!("service:{}", name),
         slug: name,
+        implied: false,
+        when: None,
     });
 }
 
@@ -1346,6 +1484,11 @@ fn m_user(a: &Args, out: &mut Out) {
             "comment",
             "remove",
             "force",
+            "expires",
+            "password_expire_max",
+            "password_expire_min",
+            "password_expire_warn",
+            "password_expire_account_disable",
         ],
         out,
     );
@@ -1371,7 +1514,10 @@ fn m_user(a: &Args, out: &mut Out) {
             out.bad_value("force");
         }
         if opt_bool(a, "remove", out) == Some(true) {
-            out.reasons.push(part("home_not_removed", None));
+            out.reasons.push(part(
+                "home_not_removed",
+                Some("the account is removed, its home directory and its files stay"),
+            ));
         }
         if let (Some(n), false) = (name, out.failed()) {
             out.res.push(Res {
@@ -1383,6 +1529,8 @@ fn m_user(a: &Args, out: &mut Out) {
                 sensitive: false,
                 claim: format!("user:{}", n),
                 slug: n,
+                implied: false,
+                when: None,
             });
         }
         return;
@@ -1475,6 +1623,16 @@ fn m_user(a: &Args, out: &mut Out) {
             }
         },
     };
+    let expires = a.get("expires").and_then(|n| user_expiry(n, out));
+    let aging = user_aging(a, out);
+    if name.as_deref() == Some("root")
+        && (!aging.is_empty() || expires.as_deref().is_some_and(|e| e != "never"))
+    {
+        out.reasons.push(uncv(
+            "user_root_never_expires",
+            Some("Sinter never gives root an expiry or a password age, so that nobody is locked out; Ansible would. If it is wanted, set it by hand with chage"),
+        ));
+    }
     if let Some(n) = a.get("update_password") {
         if as_str(n).is_none() {
             out.bad_value("update_password");
@@ -1506,6 +1664,14 @@ fn m_user(a: &Args, out: &mut Out) {
     if let Some(c) = comment {
         with.push(("comment", V::S(c)));
     }
+    if let Some(e) = expires {
+        with.push(("expires", V::S(e)));
+        out.note("user_expires_day");
+    }
+    if !aging.is_empty() {
+        with.push(("password_aging", V::M(aging)));
+        out.note("user_password_aging");
+    }
     with.push(("create_home", V::B(create_home)));
     if let Some(s) = system {
         with.push(("system", V::B(s)));
@@ -1519,7 +1685,69 @@ fn m_user(a: &Args, out: &mut Out) {
         sensitive: false,
         claim: format!("user:{}", name),
         slug: name,
+        implied: false,
+        when: None,
     });
+}
+
+/// The password age of Ansible as `password_aging`: both give the same numbers
+/// to the same fields of the shadow record, and -1 empties a field.
+fn user_aging(a: &Args, out: &mut Out) -> Vec<(&'static str, V)> {
+    let mut m = Vec::new();
+    for (k, field) in [
+        ("password_expire_min", "min_days"),
+        ("password_expire_max", "max_days"),
+        ("password_expire_warn", "warn_days"),
+        ("password_expire_account_disable", "inactive_days"),
+    ] {
+        let Some(n) = a.get(k) else { continue };
+        let days = match n {
+            // as_int takes a quoted number without a sign only.
+            _ if as_str(n).as_deref() == Some("-1") => Some(-1),
+            _ => as_int(n),
+        };
+        match days {
+            Some(d) if (-1..=i64::from(i32::MAX)).contains(&d) => m.push((field, V::I(d))),
+            _ => out.bad_value(k),
+        }
+    }
+    m
+}
+
+/// `expires` of Ansible (seconds since 1970, below 0: never) as Sinter's day.
+/// Ansible drops the time of day in UTC too. A day that has come is reported:
+/// Ansible would end the account at once, Sinter refuses such a date.
+fn user_expiry(n: &Node, out: &mut Out) -> Option<String> {
+    use crate::accounts::{day_text, parse_expiry, Expiry};
+    let secs = match n {
+        // as_int takes a quoted number without a sign only.
+        _ if as_str(n).as_deref() == Some("-1") => Some(-1),
+        _ => as_int(n),
+    };
+    let Some(secs) = secs else {
+        out.bad_value("expires");
+        return None;
+    };
+    if secs < 0 {
+        return Some("never".to_string());
+    }
+    let day = secs / 86_400;
+    let today = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(i64::MAX, |d| (d.as_secs() / 86_400) as i64);
+    if day <= today {
+        out.reasons.push(uncv(
+            "user_expires_past",
+            Some("expires names a day that is not in the future: Ansible ends the account at once. If that is meant, write expires: expired in the recipe, else a later date"),
+        ));
+        return None;
+    }
+    let text = day_text(day);
+    if parse_expiry(&text) != Some(Expiry::On(day)) {
+        out.bad_value("expires");
+        return None;
+    }
+    Some(text)
 }
 
 fn m_group(a: &Args, out: &mut Out) {
@@ -1563,6 +1791,8 @@ fn m_group(a: &Args, out: &mut Out) {
         sensitive: false,
         claim: format!("group:{}", name),
         slug: name,
+        implied: false,
+        when: None,
     });
 }
 
@@ -1641,8 +1871,13 @@ fn m_sysctl(a: &Args, out: &mut Out) {
         if out.failed() {
             return;
         }
-        out.reasons
-            .push(part("sysctl_absent_file_differs", Some(file_detail)));
+        out.reasons.push(part(
+            "sysctl_absent_file_differs",
+            Some(&format!(
+                "Ansible removes the line from {}; Sinter removes only its own file in /etc/sysctl.d, so a line there still counts at the next boot. Remove it with file_merge",
+                file_detail
+            )),
+        ));
         out.res.push(Res {
             id: String::new(),
             ty: "sysctl",
@@ -1655,6 +1890,8 @@ fn m_sysctl(a: &Args, out: &mut Out) {
             sensitive: false,
             claim: format!("sysctl:{}", name),
             slug: name,
+            implied: false,
+            when: None,
         });
         return;
     }
@@ -1695,6 +1932,8 @@ fn m_sysctl(a: &Args, out: &mut Out) {
         sensitive: false,
         claim: format!("sysctl:{}", name),
         slug: name,
+        implied: false,
+        when: None,
     });
 }
 
@@ -1840,6 +2079,8 @@ fn m_ini(a: &Args, out: &mut Out) {
         sensitive: false,
         claim: format!("path:{}", path),
         slug: path,
+        implied: false,
+        when: None,
     });
 }
 
@@ -1969,6 +2210,8 @@ fn get<'a>(m: &'a [(String, Node)], k: &str) -> Option<&'a Node> {
 struct PlayGate {
     reason: Option<Reason>,
     privileged: bool,
+    /// Facts are gathered (Ansible's default).
+    facts: bool,
 }
 
 /// Item bookkeeping and the resources accepted so far.
@@ -1980,10 +2223,14 @@ struct Walk<'c> {
     handlers: Vec<(usize, Handler)>,
     /// Handler name → converted id (None: the handler is not converted).
     handler_ids: BTreeMap<String, Option<String>>,
+    /// `listen` name → the handlers that listen to it, as in `handler_ids`.
+    listeners: BTreeMap<String, Vec<Option<String>>>,
     ids: BTreeSet<String>,
     claims: BTreeSet<String>,
     /// `user:<name>` / `group:<name>` → the accepted resource that creates it.
     accounts: BTreeMap<String, Res>,
+    /// The packages earlier converted tasks install.
+    packages: Vec<Res>,
     /// Claim → the item whose accepted resource owns it.
     claim_owner: BTreeMap<String, usize>,
     /// Accepted items whose object a later task declares again: taken out
@@ -1993,6 +2240,14 @@ struct Walk<'c> {
     play_notes: Vec<(usize, &'static str, String)>,
     /// Where controller files are looked up (`None`: not resolved).
     ctl: Option<Controller>,
+    /// The literals `{{ … }}` may name.
+    scope: vars::Scope,
+    /// Resources of the firewalld plugin may be written.
+    firewalld: bool,
+    /// Flattened blocks: the item of the block and of its last task.
+    blocks: Vec<(usize, usize)>,
+    /// `restorecon` commands taken into a rule: their item and the rule's.
+    relabels: Vec<(usize, usize)>,
 }
 
 impl<'c> Walk<'c> {
@@ -2129,6 +2384,7 @@ impl<'c> Walk<'c> {
             let mut reasons = Vec::new();
             let mut notes = Vec::new();
             let mut handler = None;
+            let mut listens = Vec::new();
             let hname = get(m, "name").and_then(as_str);
             if let Some(r) = &gate.reason {
                 reasons.push(r.clone());
@@ -2157,7 +2413,10 @@ impl<'c> Walk<'c> {
                         continue;
                     }
                     if k == "listen" {
-                        reasons.push(uncv("handler_listen_not_supported", None));
+                        match as_str_or_list(v).filter(|l| !l.iter().any(|n| has_jinja(n))) {
+                            Some(l) => listens = l,
+                            None => reasons.push(uncv("unsupported_value", Some("listen"))),
+                        }
                     } else if is_keyword(k) {
                         reasons.push(uncv("unsupported_keyword", Some(k)));
                     }
@@ -2166,15 +2425,23 @@ impl<'c> Walk<'c> {
                     None => reasons.push(uncv(no_module_code(m), None)),
                     Some((_, Some(c))) if SERVICE_MODULES.contains(&c) => {
                         let mv = get(m, module.as_deref().unwrap_or_default());
-                        match mv.and_then(Node::as_map) {
+                        let read = match mv {
+                            Some(Node::Scalar {
+                                text,
+                                tagged: false,
+                                line,
+                                ..
+                            }) => forms::key_value_arguments(text, *line),
+                            _ => None,
+                        };
+                        let mv = read.as_ref().or(mv);
+                        let mut o = Out::default();
+                        let resolved = mv.and_then(|v| self.arguments(v, &mut o));
+                        match resolved.as_ref().or(mv).and_then(Node::as_map) {
                             None => reasons.push(uncv("free_form_arguments", None)),
                             Some(args) => {
                                 let a = Args { m: args };
-                                let mut o = Out::default();
                                 a.only(&["name", "state", "daemon_reload"], &mut o);
-                                if mv.is_some_and(Node::any_jinja) {
-                                    o.reasons.push(uncv("jinja_template", Some("arguments")));
-                                }
                                 let svc = account_name(&a, &mut o);
                                 let action = match a.get("state").and_then(as_str).as_deref() {
                                     Some("restarted") => Some("restart"),
@@ -2241,6 +2508,12 @@ impl<'c> Walk<'c> {
                     *e = ids.first().cloned();
                 }
             }
+            for l in listens {
+                self.listeners
+                    .entry(l)
+                    .or_default()
+                    .push(ids.first().cloned());
+            }
             out_items.push(Item {
                 index: 0,
                 kind: if kind == "task" { "handler" } else { kind },
@@ -2278,6 +2551,28 @@ impl<'c> Walk<'c> {
                 continue;
             }
             match kind {
+                "block" if forms::block_tasks(m).is_some() => {
+                    let block = self.push(Item {
+                        index: 0,
+                        kind,
+                        play,
+                        section,
+                        line: t.line(),
+                        name: get(m, "name").and_then(clean_name),
+                        module: None,
+                        status: Status::Converted,
+                        ids: Vec::new(),
+                        reasons: Vec::new(),
+                        notes: vec!["block_flattened"],
+                    })?;
+                    let inner = Node::Seq {
+                        items: forms::block_tasks(m).unwrap_or_default(),
+                        tagged: false,
+                        line: t.line(),
+                    };
+                    self.tasks(Some(&inner), play, section, gate)?;
+                    self.blocks.push((block, self.items.len()));
+                }
                 "block" => {
                     self.push(Item {
                         index: 0,
@@ -2322,6 +2617,116 @@ impl<'c> Walk<'c> {
         Ok(())
     }
 
+    /// A module's arguments with their literal references looked up; `None`
+    /// (and a reason) when one cannot be.
+    fn arguments(&mut self, args: &Node, out: &mut Out) -> Option<Node> {
+        if !args.any_jinja() {
+            return Some(args.clone());
+        }
+        self.scope.used_play_var = false;
+        match self.scope.resolve(args) {
+            Ok(n) => {
+                if self.scope.used_play_var {
+                    out.note("play_vars_resolved");
+                }
+                Some(n)
+            }
+            Err(why) => {
+                out.reasons.push(uncv("jinja_template", Some(&why)));
+                None
+            }
+        }
+    }
+
+    /// Convert one module task, once per iteration of its loop. A task is
+    /// converted as a whole: the first iteration that cannot be converted
+    /// makes the task unconverted.
+    fn module_task(
+        &mut self,
+        module: &'static str,
+        args: &Node,
+        notify: Option<&Node>,
+        loop_items: Option<(String, Vec<Node>)>,
+        out: &mut Out,
+    ) {
+        let looped = loop_items.is_some();
+        // A user's password is never read (design §5.5), so what it names is
+        // not looked up either; only that one is given is kept.
+        let mut args = args.clone();
+        if let (Node::Map { entries, .. }, "user") = (&mut args, module) {
+            for (_, v) in entries.iter_mut().filter(|(k, _)| k == "password") {
+                *v = Node::Scalar {
+                    text: String::new(),
+                    style: Style::Quoted,
+                    tagged: false,
+                    line: v.line(),
+                };
+            }
+        }
+        let (var, items) = match loop_items {
+            Some((v, l)) => (v, l.into_iter().map(Some).collect()),
+            None => (String::new(), vec![None]),
+        };
+        let mut res = Vec::new();
+        for (n, item) in items.into_iter().enumerate() {
+            let mut one = Out::default();
+            self.scope.set_item(item.map(|i| (var.clone(), i)));
+            if let Some(a) = self.arguments(&args, &mut one) {
+                convert_module(
+                    module,
+                    &Args {
+                        m: a.as_map().unwrap_or(&[]),
+                    },
+                    &mut one,
+                    &mut Ctx {
+                        ctl: self.ctl.as_ref(),
+                        scope: &mut self.scope,
+                        accounts: &self.accounts,
+                    },
+                );
+            }
+            // The handlers this iteration names; resolved to ids later.
+            if let Some(names) = notify {
+                match self.scope.resolve(names) {
+                    Ok(n) => {
+                        let l = as_str_or_list(&n).unwrap_or_default();
+                        for r in &mut one.res {
+                            r.notify = l.clone();
+                        }
+                    }
+                    Err(why) => one
+                        .reasons
+                        .push(uncv("jinja_template", Some(&format!("notify: {}", why)))),
+                }
+            }
+            self.scope.set_item(None);
+            let failed = one.failed();
+            for mut r in one.reasons {
+                if looped && r.unconverted {
+                    r.detail = Some(match r.detail {
+                        Some(d) => format!("{}; loop item {}", d, n + 1),
+                        None => format!("loop item {}", n + 1),
+                    });
+                }
+                if !out.reasons.contains(&r) {
+                    out.reasons.push(r);
+                }
+            }
+            for c in one.notes {
+                out.note(c);
+            }
+            if failed {
+                return;
+            }
+            res.extend(one.res);
+        }
+        if looped {
+            out.note("loop_expanded");
+            res = vars::merge_ini(res, out);
+        }
+        out.res = res;
+    }
+
     fn task(
         &mut self,
         t: &Node,
@@ -2333,7 +2738,8 @@ impl<'c> Walk<'c> {
     ) -> Result<()> {
         let mut out = Out::default();
         let mut sensitive = false;
-        let mut notify_names: Vec<String> = Vec::new();
+        let mut when = None;
+        let mut notify = None;
         for (k, v) in m {
             if k == "name" {
                 continue;
@@ -2347,13 +2753,7 @@ impl<'c> Walk<'c> {
             }
             match k.as_str() {
                 "notify" => match as_str_or_list(v) {
-                    Some(l) => {
-                        if l.iter().any(|n| has_jinja(n)) {
-                            out.reasons.push(uncv("jinja_template", Some("notify")));
-                        } else {
-                            notify_names = l;
-                        }
-                    }
+                    Some(_) => notify = Some(v),
                     None => out.bad_value("notify"),
                 },
                 "no_log" => match as_bool(v) {
@@ -2398,34 +2798,82 @@ impl<'c> Walk<'c> {
                     None => out.bad_value("tags"),
                 },
                 "register" => out.reasons.push(part("register_not_converted", None)),
-                "when" => out.reasons.push(uncv("conditional_not_converted", None)),
-                "loop" | "loop_control" | "until" | "retries" | "delay" => {
+                "when" => match forms::os_condition(v) {
+                    Some(_) if !gate.facts => out.reasons.push(uncv(
+                        "conditional_not_converted",
+                        Some("the play sets gather_facts: false"),
+                    )),
+                    Some((w, notes)) => {
+                        for c in notes {
+                            out.note(c);
+                        }
+                        when = Some(w);
+                    }
+                    None => out.reasons.push(uncv(
+                        "conditional_not_converted",
+                        Some("only comparisons of the OS family, the distribution or its major version with a literal are converted; write the condition as when: of the resource"),
+                    )),
+                },
+                "until" | "retries" | "delay" => {
                     out.reasons.push(uncv("loop_not_converted", Some(k)))
                 }
-                k if k.starts_with("with_") => {
-                    out.reasons.push(uncv("loop_not_converted", Some(k)))
-                }
+                "loop" | "loop_control" => {} // below
+                k if k.starts_with("with_") => {}
                 "rescue" | "always" => out.reasons.push(uncv("unsupported_keyword", Some(k))),
                 other if !is_keyword(other) => {} // a module candidate: no_module / multiple_modules
                 other => out.reasons.push(uncv("unsupported_keyword", Some(other))),
             }
         }
-        let canon = module.as_deref().and_then(canonical_module);
+        let mut relabel = None;
+        self.scope.used_play_var = false;
+        let mut loop_failed = false;
+        let loop_items = match self.scope.iterations(m) {
+            Ok(l) => {
+                if self.scope.used_play_var {
+                    out.note("play_vars_resolved");
+                }
+                l
+            }
+            Err(why) => {
+                loop_failed = true;
+                if !out.reasons.iter().any(|r| r.code == "yaml_tag") {
+                    out.reasons.push(uncv("loop_not_converted", Some(&why)));
+                }
+                None
+            }
+        };
+        let canon = module
+            .as_deref()
+            .and_then(canonical_module)
+            .filter(|c| *c != "firewalld" || self.firewalld);
         match (&module, canon) {
             (None, _) => out.reasons.push(uncv(no_module_code(m), None)),
-            (Some(_), None) => out.reasons.push(uncv("unsupported_module", None)),
+            (Some(mm), None) => {
+                let words = get(m, mm)
+                    .and_then(|a| self.scope.resolve(a).ok())
+                    .and_then(|a| selinux::restorecon_words(mm, &a));
+                match words {
+                    Some(w) => {
+                        let plain = !out.failed() && notify.is_none() && loop_items.is_none();
+                        relabel = plain
+                            .then(|| self.relabel(&w, &when, play, section, &mut out))
+                            .flatten();
+                        if relabel.is_none() {
+                            out.reasons
+                                .push(uncv("unsupported_module", Some(selinux::RESTORECON_HINT)));
+                        }
+                    }
+                    None => out
+                        .reasons
+                        .push(uncv("unsupported_module", module_hint(mm))),
+                }
+            }
             (Some(mm), Some(c)) => {
                 let mv = get(m, mm);
                 match mv {
-                    Some(Node::Map {
-                        entries,
-                        tagged: false,
-                        ..
-                    }) => {
-                        if mv.is_some_and(Node::any_jinja) {
-                            out.reasons.push(uncv("jinja_template", Some("arguments")));
-                        } else if !mv.is_some_and(Node::any_tagged) {
-                            convert_module(c, &Args { m: entries }, &mut out, self.ctl.as_ref());
+                    Some(args @ Node::Map { tagged: false, .. }) => {
+                        if !args.any_tagged() && !loop_failed {
+                            self.module_task(c, args, notify, loop_items, &mut out);
                         }
                     }
                     Some(Node::Scalar {
@@ -2436,9 +2884,19 @@ impl<'c> Walk<'c> {
                     }) if classify_plain(text) == Plain::Null => {
                         out.reasons.push(uncv("arguments_not_a_map", None))
                     }
-                    Some(Node::Scalar { tagged: false, .. }) => {
-                        out.reasons.push(uncv("free_form_arguments", None))
-                    }
+                    Some(Node::Scalar {
+                        text,
+                        tagged: false,
+                        line,
+                        ..
+                    }) => match forms::key_value_arguments(text, *line) {
+                        Some(args) => {
+                            if !loop_failed {
+                                self.module_task(c, &args, notify, loop_items, &mut out);
+                            }
+                        }
+                        None => out.reasons.push(uncv("free_form_arguments", None)),
+                    },
                     _ => {
                         if !mv.is_some_and(Node::any_tagged) {
                             out.reasons.push(uncv("arguments_not_a_map", None))
@@ -2447,28 +2905,50 @@ impl<'c> Walk<'c> {
                 }
             }
         }
-        // Resolve notify against the converted handlers.
-        let mut notify_ids = Vec::new();
+        // Resolve notify against the converted handlers: by name, and every
+        // handler that listens to it.
+        let mut res = std::mem::take(&mut out.res);
         let mut dropped = false;
-        for n in &notify_names {
-            match self.handler_ids.get(n) {
-                Some(Some(id)) => {
-                    if !notify_ids.contains(id) {
-                        notify_ids.push(id.clone())
+        for r in &mut res {
+            r.when = when.clone();
+            let mut to = Vec::new();
+            for n in std::mem::take(&mut r.notify) {
+                let named = self.handler_ids.get(&n).into_iter();
+                let found: Vec<_> = named
+                    .chain(self.listeners.get(&n).into_iter().flatten())
+                    .collect();
+                dropped |= found.is_empty() || found.iter().any(|h| h.is_none());
+                for id in found.into_iter().flatten() {
+                    if !to.contains(id) {
+                        to.push(id.clone());
                     }
                 }
-                _ => dropped = true,
             }
+            r.notify = to;
         }
         if dropped {
             out.reasons.push(part("notify_dropped", None));
         }
-        if !notify_ids.is_empty() {
+        if res.iter().any(|r| !r.notify.is_empty()) {
             out.note("handler_runs_at_end_of_apply");
         }
-        let mut res = std::mem::take(&mut out.res);
         let mut ids = Vec::new();
         if !out.failed() && !res.is_empty() {
+            // An implied resource an earlier one already declares.
+            let mut kept: Vec<Res> = Vec::new();
+            for r in std::mem::take(&mut res) {
+                let known = r.implied
+                    && self.res.values().flatten().chain(&kept).any(|e| {
+                        e.claim == r.claim
+                            && e.ty == r.ty
+                            && (e.when.is_none() || e.when == r.when)
+                            && r.with.iter().all(|w| e.with.contains(w))
+                    });
+                if !known {
+                    kept.push(r);
+                }
+            }
+            res = kept;
             // One object per resource in a recipe.
             let mut claims = BTreeSet::new();
             for r in &res {
@@ -2487,20 +2967,23 @@ impl<'c> Walk<'c> {
                     let id = self.alloc(&format!("{}-{}", prefix(r.ty), slugify(&r.slug)), &taken);
                     taken.insert(id.clone());
                     r.id = id;
-                    r.notify = notify_ids.clone();
                     r.sensitive = sensitive;
                     r.depends_on = account_refs(r)
                         .iter()
                         .filter_map(|k| self.accounts.get(k).map(|d| d.id.clone()))
+                        .chain(package_refs(&self.packages, r))
                         .collect();
                 }
                 let hs: Vec<Handler> = self.handlers.iter().map(|(_, h)| h.clone()).collect();
                 for r in &res {
-                    let mut set: Vec<Res> = r
-                        .depends_on
-                        .iter()
-                        .filter_map(|d| self.accounts.values().find(|a| a.id == *d).cloned())
-                        .collect();
+                    let mut set: Vec<Res> = Vec::new();
+                    add_accounts(&self.accounts, &r.depends_on, &mut set);
+                    set.extend(
+                        self.packages
+                            .iter()
+                            .filter(|p| r.depends_on.contains(&p.id))
+                            .cloned(),
+                    );
                     let want: Vec<String> = set
                         .iter()
                         .map(|x| x.id.clone())
@@ -2526,12 +3009,14 @@ impl<'c> Walk<'c> {
                         self.ids.insert(r.id.clone());
                         self.claims.insert(r.claim.clone());
                         ids.push(r.id.clone());
-                        let present = !r
-                            .with
-                            .iter()
-                            .any(|(k, v)| *k == "state" && *v == V::S("absent".into()));
-                        if matches!(r.ty, "user" | "group") && present {
+                        let present = !is_absent(r);
+                        // A skipped account would block what depends on it;
+                        // Ansible goes on with the next task.
+                        if matches!(r.ty, "user" | "group") && present && r.when.is_none() {
                             self.accounts.insert(r.claim.clone(), r.clone());
+                        }
+                        if r.ty == "package" && present {
+                            self.packages.push(r.clone());
                         }
                     }
                 }
@@ -2557,8 +3042,56 @@ impl<'c> Walk<'c> {
             }
             self.res.insert(idx, res);
         }
+        if let Some(rule) = relabel {
+            self.relabels.push((idx, rule));
+        }
         Ok(())
     }
+
+    /// A `restorecon` command right after the rule for its tree: the rule gets
+    /// `relabel: true`. Returns the item of the rule.
+    fn relabel(
+        &mut self,
+        words: &[String],
+        when: &Option<String>,
+        play: usize,
+        section: &str,
+        out: &mut Out,
+    ) -> Option<usize> {
+        let (tree, one_fs) = selinux::restorecon_tree(words)?;
+        let idx = self.items.len();
+        let before = self.items.last()?;
+        if before.play != play || before.section != section {
+            return None;
+        }
+        let rule = self.res.get(&idx)?.last()?;
+        if rule.when != *when {
+            return None;
+        }
+        let new = selinux::with_relabel(rule, &tree)?;
+        // Sinter does not relabel a whole tree of the system.
+        let one = Res {
+            depends_on: Vec::new(),
+            notify: Vec::new(),
+            ..new.clone()
+        };
+        self.checker.load(&mini_recipe(&[one], &[])).ok()?;
+        *self.res.get_mut(&idx)?.last_mut()? = new;
+        out.note("selinux_relabel_in_rule");
+        if !one_fs {
+            out.reasons.push(part(
+                "selinux_relabel_one_file_system",
+                Some("Sinter's relabel stays on the file system of the tree (restorecon -x); the command also goes into file systems mounted below it"),
+            ));
+        }
+        Some(idx)
+    }
+}
+
+fn is_absent(r: &Res) -> bool {
+    r.with
+        .iter()
+        .any(|(k, v)| *k == "state" && *v == V::S("absent".into()))
 }
 
 /// The accounts a resource names: `user:<owner>`, `group:<group>`, and for a
@@ -2589,6 +3122,41 @@ fn account_refs(r: &Res) -> Vec<String> {
         }
     }
     out
+}
+
+/// The earlier packages a service may come from: without them `plan` on a new
+/// host fails because the unit does not exist yet. The package with the name of
+/// the unit, else all of them. A package with another condition than the
+/// service is left out: skipped, it would block the service.
+fn package_refs(packages: &[Res], r: &Res) -> Vec<String> {
+    if r.ty != "service" {
+        return Vec::new();
+    }
+    let usable = || {
+        packages
+            .iter()
+            .filter(|p| p.when.is_none() || p.when == r.when)
+    };
+    let unit = r.claim.trim_start_matches("service:");
+    let name = format!("package:{}", unit.trim_end_matches(".service"));
+    match usable().find(|p| p.claim == name) {
+        Some(p) => vec![p.id.clone()],
+        None => usable().map(|p| p.id.clone()).collect(),
+    }
+}
+
+/// The accounts `ids` name and those they depend on in turn, each once and
+/// after its own dependencies.
+fn add_accounts(accounts: &BTreeMap<String, Res>, ids: &[String], set: &mut Vec<Res>) {
+    for id in ids {
+        if set.iter().any(|s| s.id == *id) {
+            continue;
+        }
+        if let Some(a) = accounts.values().find(|a| a.id == *id) {
+            add_accounts(accounts, &a.depends_on, set);
+            set.push(a.clone());
+        }
+    }
 }
 
 fn claim_kind(c: &str) -> &str {
@@ -2679,6 +3247,7 @@ fn play_gate(
         }
     };
     let mut privileged = false;
+    let mut facts = true;
     for (k, v) in m {
         if v.any_tagged()
             && !matches!(
@@ -2712,12 +3281,12 @@ fn play_gate(
                 } else if !(matches!(v, Node::Scalar { style: Style::Plain, text, .. } if classify_plain(text) == Plain::Null)) {
                     set(uncv("play_keyword_unsupported", Some("vars")));
                 }
-                notes.push((play, "vars_not_converted", "Play vars were not converted; tasks that use them contain Jinja2 and are unconverted.".into()));
+                notes.push((play, "vars_not_converted", "Play vars did not become recipe variables: a plain reference to a literal one was replaced by its value, and a task that needs any other is unconverted.".into()));
             }
             "vars_files" => notes.push((play, "vars_files_not_converted", "vars_files were not read.".into())),
             "remote_user" => notes.push((play, "remote_user_not_converted", "remote_user was not converted; give --user to plan/apply/audit.".into())),
             "tags" => notes.push((play, "play_tags_dropped", "Play tags were dropped; Sinter has no tags.".into())),
-            "gather_facts" => {}
+            "gather_facts" => facts = as_bool(v) == Some(true),
             "hosts" => notes.push((play, "hosts_not_converted", "hosts was not converted to targets; run with --host or add targets for an inventory.".into())),
             k if PLAY_NOTED.contains(&k) => {}
             other => set(uncv("play_keyword_unsupported", Some(other))),
@@ -2732,7 +3301,11 @@ fn play_gate(
     } else {
         notes.push((play, "run_without_become", "The play does not use become: Ansible ran the tasks as the connecting user. Run Sinter as that user without --sudo, or check the owner of files it creates.".into()));
     }
-    PlayGate { reason, privileged }
+    PlayGate {
+        reason,
+        privileged,
+        facts,
+    }
 }
 
 /// Convert one playbook (design §3–§7). `check_dir` receives a private
@@ -2767,6 +3340,29 @@ pub fn convert_with(
     check_dir: &Path,
     ctl: Option<Controller>,
 ) -> Result<Conversion> {
+    convert_with_plugin(
+        source_name,
+        input,
+        recipe_name,
+        report_name,
+        check_dir,
+        ctl,
+        None,
+    )
+}
+
+/// [`convert_with`]; with `plugins` (`--firewalld-plugin`) the tasks of the
+/// `firewalld` module become resources of the first-party plugin (design
+/// §5.23), which must be installed there: the recipe is checked with it.
+pub fn convert_with_plugin(
+    source_name: &str,
+    input: &[u8],
+    recipe_name: &str,
+    report_name: &str,
+    check_dir: &Path,
+    ctl: Option<Controller>,
+    plugins: Option<PluginContext>,
+) -> Result<Conversion> {
     if input.len() > MAX_INPUT_BYTES {
         return Err(SinterError::schema(format!(
             "convert ansible: the playbook is larger than {} bytes",
@@ -2790,21 +3386,38 @@ pub fn convert_with(
             ))
         }
     };
-    let mut checker = Checker::new(check_dir)?;
+    let firewalld = plugins.is_some();
+    let mut checker = Checker::new(check_dir, plugins.unwrap_or_default())?;
+    if firewalld {
+        let empty = format!("version: 1\n{}resources: []\n", firewalld::plugins_block());
+        checker.load(&empty).map_err(|e| {
+            let (id, version) = firewalld::PLUGIN;
+            SinterError::schema(format!(
+                "--firewalld-plugin: the recipe is checked with the plugin {id}@{version}, which cannot be used here: {}. Install it first: sinter plugin install {id}@{version} (nothing was written)",
+                loader_detail(&e)
+            ))
+        })?;
+    }
     let mut w = Walk {
         file: source_name.to_string(),
         items: Vec::new(),
         res: BTreeMap::new(),
         handlers: Vec::new(),
         handler_ids: BTreeMap::new(),
+        listeners: BTreeMap::new(),
         ids: BTreeSet::new(),
         claims: BTreeSet::new(),
         accounts: BTreeMap::new(),
+        packages: Vec::new(),
         claim_owner: BTreeMap::new(),
         dup_earlier: BTreeSet::new(),
         checker: &mut checker,
         play_notes: Vec::new(),
         ctl,
+        scope: vars::Scope::default(),
+        firewalld,
+        blocks: Vec::new(),
+        relabels: Vec::new(),
     };
     let mut play_no = 0usize;
     let mut converted_play = false;
@@ -2853,6 +3466,7 @@ pub fn convert_with(
         }
         converted_play = true;
         let gate = play_gate(m, play_no, &mut w.play_notes);
+        w.scope = vars::Scope::of_play(m, !w.items.is_empty());
         let handler_items = w.handlers(get(m, "handlers"), play_no, &gate)?;
         w.tasks(get(m, "pre_tasks"), play_no, "pre_tasks", &gate)?;
         w.roles(get(m, "roles"), play_no, gate.reason.as_ref())?;
@@ -2877,8 +3491,10 @@ pub fn convert_with(
     let mut items = std::mem::take(&mut w.items);
     let mut res = std::mem::take(&mut w.res);
     let handlers = std::mem::take(&mut w.handlers);
-    let play_notes = std::mem::take(&mut w.play_notes);
+    let mut play_notes = std::mem::take(&mut w.play_notes);
     let dup_earlier = std::mem::take(&mut w.dup_earlier);
+    let blocks = std::mem::take(&mut w.blocks);
+    let relabels = std::mem::take(&mut w.relabels);
     drop(w);
     // An object several tasks declare is not converted at all: the earlier
     // task's resource would declare a state the playbook does not end with.
@@ -2930,6 +3546,56 @@ pub fn convert_with(
                 }
             }
         }
+    }
+
+    // A restorecon command is converted only together with its rule.
+    for (item, rule) in relabels {
+        if !res.contains_key(&rule) {
+            let it = &mut items[item - 1];
+            it.reasons
+                .push(uncv("unsupported_module", Some(selinux::RESTORECON_HINT)));
+            it.status = Status::Unconverted;
+        }
+    }
+
+    let mut types: Vec<&str> = res
+        .values()
+        .flatten()
+        .map(|r| r.ty)
+        .filter(|t| firewalld::is_plugin_type(t))
+        .collect();
+    types.sort_unstable();
+    types.dedup();
+    if let (false, Some(play)) = (
+        types.is_empty(),
+        items.iter().map(|i| i.play).find(|p| *p > 0),
+    ) {
+        play_notes.push((
+            play,
+            "firewalld_plugin_needed",
+            format!(
+                "The recipe needs the plugin {}@{} on the controller; plan and apply also need its permission to change: sinter plugin install {}@{} --allow-mutate-for {}.",
+                firewalld::PLUGIN.0, firewalld::PLUGIN.1, firewalld::PLUGIN.0, firewalld::PLUGIN.1,
+                types.join(",")
+            ),
+        ));
+    }
+
+    // A block is as complete as its tasks (inner blocks come first).
+    for (block, last) in blocks {
+        let inside = &items[block..last];
+        if inside.iter().all(|i| i.status == Status::Converted) {
+            continue;
+        }
+        let none = inside.iter().all(|i| i.status == Status::Unconverted);
+        let b = &mut items[block - 1];
+        b.status = if none {
+            b.reasons.push(uncv("block_tasks_incomplete", None));
+            Status::Unconverted
+        } else {
+            b.reasons.push(part("block_tasks_incomplete", None));
+            Status::Partial
+        };
     }
 
     let counts = Counts {
@@ -3070,6 +3736,13 @@ fn render_recipe(
         o.push_str(&format!("# Play {}: {}\n", p, text));
     }
     o.push_str("version: 1\n");
+    if res
+        .values()
+        .flatten()
+        .any(|r| firewalld::is_plugin_type(r.ty))
+    {
+        o.push_str(&firewalld::plugins_block());
+    }
     let any_res = res.values().any(|v| !v.is_empty());
     o.push_str(if any_res {
         "resources:\n"
@@ -3155,6 +3828,14 @@ fn render_report(
             "converted": c.converted,
             "partial": c.partial,
             "unconverted": c.unconverted,
+            // Four questions, never added up (v1.25.0): the converter answers
+            // the first two only.
+            "levels": {
+                "written": c.converted + c.partial,
+                "same_meaning": c.converted,
+                "purpose_reached": "not_checked",
+                "confirmed_on_host": "not_checked",
+            },
             "kinds": {
                 "task": kinds("task"),
                 "handler": kinds("handler"),

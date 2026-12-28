@@ -35,13 +35,36 @@ mark=$dir/.sinter-host
 records=$dir/.sinter-paths
 hash() { h=$(sha256sum | cut -c1-64); [ "${#h}" = 64 ] || reject "sha256sum does not work"; printf '%s' "$h"; }
 record_of() { k=$(printf '%s' "$1" | hash) || exit 3; printf '%s' "$records/$k"; }
-write_record() { r=$(record_of "$1") || exit 3; printf '%s\n' "$2" > "$r.new" && mv -fT -- "$r.new" "$r" || reject "cannot write the backup record"; }
+# Its content is on the disk before it gets its name: an empty record would refuse the path for ever.
+write_record() { r=$(record_of "$1") || exit 3; printf '%s\n' "$2" > "$r.new" && to_disk "$r.new" && mv -fT -- "$r.new" "$r" || reject "cannot write the backup record"; }
 # Put a staged copy on disk. Only for a directory the whole file system, once: it waits for what others write there too.
 # A link has no content of its own: its name is in its directory.
 written() {
-  if [ -L "$1" ] || { [ ! -f "$1" ] && [ ! -d "$1" ]; }; then sync -- "${1%/*}"
-  elif [ -d "$1" ]; then sync -f -- "$1"
-  else sync -- "$1"; fi
+  if [ -L "$1" ] || { [ ! -f "$1" ] && [ ! -d "$1" ]; }; then to_disk "${1%/*}"
+  elif [ -d "$1" ]; then tree_to_disk "$1"
+  else to_disk "$1"; fi
+}
+# A backup counts when its name is on the disk too. Until then its record says so, and a run that finds this takes a new
+# copy: asking the disk a second time is no proof, since it tells of a failed write only once.
+doubt="
+state unwritten"
+doubtful() { [ "$(field "$1" state)" = unwritten ]; }
+unwritten="the disk did not confirm the new backup, so it does not count; earlier backups are as they were"
+above() { # every name on the way to the last copy of $rel, from three directories above the store (Sinter may have made two)
+  rest=$rel at=
+  set -- "$dir"
+  while :; do
+    case $rest in */*) ;; *) break;; esac
+    at=$at${at:+/}${rest%%/*} rest=${rest#*/}
+    set -- "$@" "$dir/$at"
+  done
+  up=$dir n=3
+  while [ "$n" -gt 0 ] && [ -n "${up%/*}" ]; do
+    up=${up%/*} n=$((n - 1))
+    # One this account may not read cannot be waited for alone.
+    if [ -r "$up" ]; then set -- "$@" "$up"; else system_to_disk "$dir" || return 1; break; fi
+  done
+  to_disk "$@" "$records"
 }
 lock() { exec 9>>"$dir/.sinter-lock" || reject "cannot open the lock"; flock -w 120 9 || reject "another run is using this directory, or flock is missing"; }
 relative() { case $1 in ''|/*|*/|*//*|.sinter-*|.|..|./*|../*|*/./*|*/../*|*/.|*/..) reject "bad path";; esac; }
@@ -71,6 +94,7 @@ field() { sed -n "s/^$2 //p" "$1" 2>/dev/null | head -n 1; }
 same_state() {
   r=$(record_of "$1") || exit 3
   { [ -f "$dir/$1" ] && [ ! -L "$dir/$1" ]; } || return 1
+  ! doubtful "$r" || return 1
   [ "$(field "$r" kind)" = encrypted ] && [ "$(field "$r" source)" = "$2" ] || return 1
   [ "$(field "$r" recipients)" = "$3" ] && [ "$(field "$r" copy)" = "$(hash < "$dir/$1")" ] || return 1
   [ "$(stat -c '%f %u %g %Y' -- "$dir/$1")" = "$(stat -c '%f %u %g %Y' -- "$4")" ]
@@ -201,7 +225,7 @@ check|open)
   elif exists "$mark" || [ -n "$(ls -A -- "$dir" | grep -v '^\.sinter-')" ]; then
     reject "$dir has content that is not from Sinter's per-host backups; use another backup directory"
   elif [ "$op" = open ]; then
-    printf '%s\n' "$want" > "$mark.new" && mv -T -- "$mark.new" "$mark" || reject "cannot write the marker"
+    printf '%s\n' "$want" > "$mark.new" && to_disk "$mark.new" && mv -T -- "$mark.new" "$mark" || reject "cannot write the marker"
   fi
   if [ "$op" = open ] && [ ! -d "$records" ]; then mkdir -- "$records" || reject "cannot make the record directory"; fi
   kind=
@@ -340,6 +364,12 @@ copy $sum"
         same=1
       fi
     fi
+    again=
+    if doubtful "$r"; then
+      same= again=1
+      # No proof, but a disk that still fails gets no further copy.
+      above || reject "$unwritten"
+    fi
     if [ -n "$same" ]; then
       if later "$copied" "$was"; then write_record "$rel" "current $copied$about"; fi
       printf 'OK UNCHANGED -\n'
@@ -352,6 +382,7 @@ kind $kind}"
     if later "$was" "$copied"; then
       # A run that copied later has already published: this older copy is kept under a dated name.
       mv -T -- "$new" "$cur.$suffix" || reject "cannot store the copy"
+      if [ -n "$again" ]; then above; else to_disk "${cur%/*}" "$records"; fi || reject "$unwritten"
       printf 'OK OLDER %s %s\n' "$suffix" "$note"
       exit 0
     fi
@@ -365,31 +396,32 @@ kind $kind}"
       if exists "$cur.$suffix"; then reject "the dated name is taken"; fi
       mv -T -- "$cur" "$cur.$suffix" || reject "cannot give the last backup its dated name"
     fi
+    write_record "$rel" "current $copied$about$doubt"
     if ! mv -fT -- "$new" "$cur"; then
       [ "$linked" = 1 ] || mv -T -- "$cur.$suffix" "$cur" || reject "cannot publish the new backup; the last one is now $rel.$suffix"
       reject "cannot publish the new backup"
     fi
+    # After a run that could not confirm it, also the directories that run made.
+    if [ -n "$again" ]; then above; else to_disk "${cur%/*}" "$records"; fi || reject "$unwritten"
     write_record "$rel" "current $copied$about"
-    sync -- "${cur%/*}" "$(record_of "$rel")" "$records" || :
     printf 'OK UPDATED %s %s\n' "$suffix" "$note"
     exit 0
   fi
   written "$new" || reject "the new copy could not be written to disk"
   rest=$rel at=
-  # The directories that get a new name: that of the copy, and those above it as far as they are made here.
-  set -- -- "$dir"
   while :; do
     case $rest in */*) ;; *) break;; esac
     at=$at${at:+/}${rest%%/*} rest=${rest#*/}
-    if [ -d "$dir/$at" ]; then set -- -- "$dir/$at"; continue; fi
+    [ ! -d "$dir/$at" ] || continue
     r=$(record_of "$at") || exit 3
     rm -f -- "$r"
     mkdir -- "$dir/$at" || reject "cannot make the directory of the backup"
-    set -- "$@" "$dir/$at"
   done
-  write_record "$rel" "current $copied$about"
+  write_record "$rel" "current $copied$about$doubt"
   mv -T -- "$new" "$cur" || reject "cannot publish the new backup"
-  sync "$@" "$(record_of "$rel")" "$records" "${dir%/*}" || :
+  # Also the directories an earlier run made: it may not have come this far.
+  above || reject "$unwritten"
+  write_record "$rel" "current $copied$about"
   printf 'OK NEW -\n'
   ;;
 *) reject "bad arguments";;

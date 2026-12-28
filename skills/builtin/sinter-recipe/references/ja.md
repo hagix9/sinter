@@ -80,7 +80,7 @@ handlers: []                     # 任意
 
 すべての種類の register（v1.18.0+）:
 
-- `with.register` は組み込みの 22 種類すべてに書けます（プラグインの種類と handler は不可）。
+- `with.register` は組み込みの 26 種類すべてに書けます（プラグインの種類と handler は不可）。
   フィールド: `status`、`changed`、`skipped`、`reason`（null かコード）と、種類ごとの
   `observed.<f>`（直前）/ `result.<f>`（直後）: `file` / `template` は `kind`、`sha256`、
   `directory` は `kind`、`link` は `kind`、`target`、`package` は `installed`、`service` は

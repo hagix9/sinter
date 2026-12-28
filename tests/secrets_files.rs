@@ -1150,7 +1150,7 @@ fn the_binary_plans_applies_and_audits_with_an_identity_and_fails_closed_without
     assert!(!out.exists(), "plan writes nothing");
     let a = detached(&f)
         .env("SINTER_IDENTITY", &f.key)
-        .args(["apply", r.to_str().unwrap()])
+        .args(["apply", r.to_str().unwrap(), "--host-lock-wait", "120"])
         .output()
         .unwrap();
     assert_eq!(a.status.code(), Some(0), "{}", text(&a));

@@ -1,0 +1,46 @@
+# A web server that uses a directory and a port the SELinux policy does not
+# give it, on Rocky Linux, RHEL and AlmaLinux 9 / 10 with SELinux enabled
+# (needs Sinter v1.25.0 or later). SELinux stays enforcing.
+#
+# Two local rules, as `semanage fcontext` and `semanage port` set them. With
+# `relabel: true` the files that are there already get the type as well.
+# Sinter refuses a target that would cover a rule of the policy of another
+# type, and a port that the policy gives to another service: use another one.
+#
+# The rules open nothing in the firewall and configure no web server.
+# Needs the package policycoreutils-python-utils on the target.
+#
+#   sinter apply examples/recipes/selinux-web-content.yaml --host <host> --sudo
+version: 1
+
+resources:
+  - id: semanage
+    type: package
+    with:
+      name: policycoreutils-python-utils
+      state: present
+
+  - id: web_root
+    type: directory
+    with:
+      path: /opt/site/public
+      owner: root
+      group: root
+      mode: "0755"
+      parents: true
+
+  - id: web_content
+    type: selinux_fcontext
+    depends_on: [semanage, web_root]
+    with:
+      target: /opt/site/public(/.*)?
+      setype: httpd_sys_content_t
+      relabel: true
+
+  - id: web_port
+    type: selinux_port
+    depends_on: [semanage]
+    with:
+      port: 28080
+      protocol: tcp
+      setype: http_port_t

@@ -11,11 +11,17 @@ use sinter::model::load_model;
 
 const OLD: &[u8] = b"# old\n";
 
+thread_local! {
+    /// What the scripted `visudo` writes when it refuses.
+    static SAYS: std::cell::Cell<&'static str> =
+        const { std::cell::Cell::new("/x:1:4: syntax error\nQUOTED-LINE\n") };
+}
+
 fn visudo(code: i32) -> Output {
     Output {
         completion: Completion::Exited(code),
         stdout: Vec::new(),
-        stderr: b"/x:1:4: syntax error\nQUOTED-LINE\n".to_vec(),
+        stderr: SAYS.with(|s| s.get()).as_bytes().to_vec(),
         stdout_truncated: false,
         stderr_truncated: false,
     }
@@ -88,6 +94,34 @@ fn a_sudoers_file_is_checked_without_a_declared_validate() {
     }
 }
 
+/// Ubuntu 26.04: a cause that is a difference between sudo and sudo-rs is told
+/// in Sinter's words; the lines visudo quotes are not.
+#[test]
+fn a_refusal_of_sudo_rs_says_what_is_different() {
+    let file =
+        "type: file, with: { path: /etc/sudoers.d/admin, content: \"# new\", mode: \"0440\" }";
+    for (says, told) in [
+        (
+            "syntax error: missing line terminator at end of file\nQUOTED-LINE\n",
+            "that of sudo-rs: it needs a newline at the end of the last line",
+        ),
+        (
+            "syntax error: unknown setting: 'requiretty'\nQUOTED-LINE\n",
+            "that of sudo-rs: it does not know the setting requiretty",
+        ),
+    ] {
+        SAYS.with(|s| s.set(says));
+        let refused = apply(file, 1);
+        assert_eq!(content(&refused, "/etc/sudoers.d/admin"), OLD);
+        let said = format!("{:?}", refused.resources);
+        assert!(said.contains(told), "{said}");
+        assert!(!said.contains("QUOTED-LINE"), "{said}");
+        let secret = file.replace("type: file", "type: file, sensitive: true");
+        let said = format!("{:?}", apply(&secret, 1).resources);
+        assert!(!said.contains("sudo-rs"), "{said}");
+    }
+}
+
 #[test]
 fn a_declared_validate_is_used_as_it_is_and_other_files_get_none() {
     let own = "type: file, with: { path: /etc/sudoers.d/admin, content: \"# new\\n\", validate: { program: /bin/true } }";
@@ -113,6 +147,17 @@ fn the_real_check_judges_the_whole_configuration_and_changes_nothing() {
         (o.status.code(), String::from_utf8(said).unwrap())
     };
     let new = "/etc/sudoers.d/sinter-test-not-there";
+    // sudo-rs (Ubuntu 26.04) refuses a last line without its newline, which the
+    // original sudo accepts. Sinter follows the visudo of the host.
+    let version = std::process::Command::new("visudo")
+        .arg("--version")
+        .output();
+    let sudo_rs = String::from_utf8_lossy(&version.unwrap().stdout).contains("sudo-rs");
+    let (open_end, open_end_says) = if sudo_rs {
+        (3, "needs a newline at the end of the last line")
+    } else {
+        (0, "accepted")
+    };
     for (text, dest, code, says) in [
         (
             "root ALL=(ALL) ALL\n",
@@ -156,8 +201,8 @@ fn the_real_check_judges_the_whole_configuration_and_changes_nothing() {
             3,
             "nested too deeply",
         ),
-        // Without a newline at its end, and with a continued line.
-        ("Defaults \\\n  !lecture", new, 0, "accepted"),
+        ("Defaults \\\n  !lecture\n", new, 0, "accepted"),
+        ("Defaults \\\n  !lecture", new, open_end, open_end_says),
         (
             "Defaults !lecture\\\n@include /etc/x\n",
             "/etc/sudoers",

@@ -245,7 +245,7 @@ connection. See [Shared values and exceptions](/en/concepts/resources/#shared-va
 ## Official recipes
 
 Complete recipes in [`examples/recipes/`](https://github.com/hagix9/sinter/tree/main/examples/recipes)
-that use existing resource types only. Read a recipe and change its values
+that use built-in resource types only. Read a recipe and change its values
 before you use it.
 
 | File | What it sets up | Version |
@@ -256,6 +256,9 @@ before you use it.
 | `logrotate-app.yaml` | A logrotate rule for one application log | v1.20.0 |
 | `journald-storage.yaml` | A persistent journal with size limits — **corrected in v1.21.0, see below** | v1.19.0 |
 | `kernel-module-deny.yaml` | Denies loading a kernel module | v1.19.0 |
+| `app-from-archive.yaml` | An application from a tar archive, downloaded and unpacked with a SHA-256 | v1.25.0 |
+| `contractor-account.yaml` | An account with an end date | v1.25.0 |
+| `selinux-web-content.yaml` | A directory and a port for a web server under SELinux enforcing | v1.25.0 |
 | `systemd-timer.yaml` | A periodic job as a service and a timer | v1.19.0 |
 
 **What was measured, v1.20.0 (x86_64):** on RHEL 9 / 10 and AlmaLinux 9 / 10 with the
@@ -337,6 +340,13 @@ Complete recipes for Rocky Linux / RHEL 8, 9 and 10 live in
 | `epel-crb.yaml` | EPEL + CRB/PowerTools and packages from each, with a second apply reporting no change |
 | `signed-repo.yaml` | Any signed RPM repository: key file, repository file, package |
 | `apache-htpasswd.yaml` | httpd with Basic authentication: the package-created `apache` account declared first, a secret htpasswd file, a config file validated by `httpd -t` |
+
+## Recipes for people who come from Ansible
+
+*New in v1.25.0.* [`examples/from-ansible/`](https://github.com/hagix9/sinter/tree/main/examples/from-ansible)
+has recipes for purposes that `sinter convert ansible` leaves to you, such as Tomcat from its archive
+or a vendor's repository with its key. See
+[Write it by hand](/en/guides/convert-ansible/#write-it-by-hand).
 
 ## OpenStack 2026.1 all-in-one
 

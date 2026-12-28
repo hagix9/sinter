@@ -230,7 +230,8 @@ mutate 操作で `firewall-cmd`、`nmcli`、`ip`、`busctl` を実行する cata
 
 ## 形式 2：外部 HTTPS API
 
-*v1.22.0 から：検査だけ。操作は 1 つも実行できず、Sinter は何も送信しません。*
+*検査は v1.22.0 から。v1.25.0 からは、機能 `api` を付けてビルドした Sinter が、このプラグインで
+読み取れます（`GET` だけ）。変える操作を送る Sinter はありません。*
 
 形式 2 のパッケージは、Web の API への要求を記述します。
 [外部 HTTPS API のプラグイン](/ja/guides/api-plugins/)から始めてください。（公式の nginx と
@@ -247,17 +248,20 @@ apache のプラグインのファイルにも `format = 2` とありますが�
 
 plugin のファイルに、Sinter に求める機能を `名前@版` で並べます。必要なのに書かれて
 いない機能も、この Sinter にない機能も、名前を示して拒否されます。`describe` は、機能
-ごとに、この Sinter が検査できるか（`schema`）と実行できるか（`execution`、この版では
-すべて `no`）を示します。
+ごとに、この Sinter が検査できるか（`schema`）と読み取りに使えるか（`execution`、
+配布しているプログラムではすべて `no`）を示します。
 
 | 機能 | 必要な場合 |
 |---|---|
 | `api.https@1` | 常に |
 | `api.auth.bearer@1` | `auth = "bearer"` |
-| `api.auth.aws_sigv4@1` | `auth = "aws-sigv4"` |
+| `api.auth.aws_sigv4@1` | `auth = "aws-sigv4"`。機能 `api` を付けた Sinter も、[AWS Emulator](/ja/guides/api-plugins/#aws-emulator-から読み取る) に対してだけ実行する |
 | `api.body.json@1` | JSON の本文を送るか、JSON の応答を読む |
 | `api.body.xml@1` | XML の本文を送るか、XML の応答を読む |
 | `api.read_post@1` | 見る操作が `POST` を使う |
+| `api.list@1` | `extract` に `list` がある（v1.25.0 から） |
+| `api.read_only@1` | 型に `read_only = true` がある（v1.25.0 から） |
+| `api.within@1` | 型に `within` がある（v1.25.0 から） |
 
 `api.observed`、`api.value.map`、`api.value.list` は予約された名前で、拒否されます。
 
@@ -289,8 +293,27 @@ plugin のファイルに、Sinter に求める機能を `名前@版` で並べ�
 | `error_code` | エラーコードの場所。`{ json = "/pointer" }` か `{ xml = "Error/Code" }`。`after = "#"` で最後の `#` の後だけを使う |
 | `error_map` | observe：`"400:Code" = "state"` |
 | `rejected` | mutate：`"409"` か `"400:Code"`。何も変わらなかったと証明できる応答だけ。`400` と `403` にはコードが必要。`408`、`425`、`429`、3xx、5xx は拒否 |
-| `extract` | observe：`{ pointer = "/a/b", as = "..." }` か `{ xml = "Root/Child", as = "..." }`。`as = "enum"` には `value_map` が必要で、状態になる。ほかの種類は値になる。`absent_if_missing = true` なら、値がないことが状態 `absent` になる |
+| `extract` | observe：`{ pointer = "/a/b", as = "..." }` か `{ xml = "Root/Child", as = "..." }`。`as = "enum"` には `value_map` が必要で、状態になる。ほかの種類は値になる。`absent_if_missing = true` なら、値がないことが状態 `absent` になる。`list` は[一覧](#一覧extractlist)を参照 |
 | `read` | observe では必須。次の節を参照 |
+
+### 一覧（`extract.list`）
+
+*v1.25.0 から。* 検索で対象を探すサービスに使います。応答の JSON の一覧に要素が 1 つだけ
+あるとき、その要素から値を読みます（`pointer` は要素の中から始まります）。
+
+```toml
+extract = { pointer = "/ttl", as = "int", min = 1, max = 86400, absent_if_missing = true, list = { at = "/result", total = "/info/count", pages = "/info/pages", same = { "/name" = "{name}" } } }
+```
+
+| キー | 規則 |
+|---|---|
+| `at` | 一覧の場所 |
+| `total`、`pages` | 一致した件数とページ数の場所。少なくとも一方が必要 |
+| `same` | 要素が持つべき値（1〜8 個）。文字列として比べる。どれも `query` の値でなければならない。要求が、ちょうどその要素を求めるようにするため |
+
+要素がなければ状態 `absent`、1 つならその値です。2 つ以上ある、件数と要素の数が合わない、
+2 ページ以上ある、求めていない要素がある場合は、**判定できない**とします。Sinter が読むのは
+1 ページだけなので、最大のページの大きさと、狭い条件で検索してください。
 
 ### `read`
 
@@ -332,4 +355,7 @@ plugin のファイルに、Sinter に求める機能を `名前@版` で並べ�
   いない場合の差は、`apply` では解消できないことになります。
 - `precheck` と `deny` は形式 1 と同じです。`expand`、`config`、validator、handler、秘密の
   フィールドはありません。
+- `read_only = true`（v1.25.0 から）：比べるだけの型です。facet に `ensure` を書きません。
+- `within = { name = "zone_name" }`（v1.25.0 から）：フィールド（種類は `name`）は、`bind` の
+  値そのものか、その下の名前でなければなりません。それ以外は、要求を送る前に拒否します。
 - 型、precheck、`api.identity` のどれからも使われない操作は、警告になります。

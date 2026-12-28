@@ -54,7 +54,8 @@ family, version, architecture). Each resource prints one line, for example
 
 - `known/` or `unknown/` before the disposition says whether current state
   was fully observed.
-- `pending handlers` lists every notified handler: plan never runs one.
+- `pending handlers` lists every notified handler: plan never runs one. It
+  also lists one that an earlier apply still owes, although no resource changes (v1.25.0+).
 - `manager reloads (systemd daemon-reload):` lists the reloads an apply
   would perform. A service depending on a not-yet-applied unit change shows
   `POSSIBLE` (since v1.23.0; `?` before) "deferred/unknown until manager synchronization at apply"; that is not

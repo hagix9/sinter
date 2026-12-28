@@ -1,0 +1,34 @@
+# aws_s3 0.1.0: S3 buckets as a recipe declares them, on an AWS Emulator.
+format = 2
+transport = "https"
+id = "aws_s3"
+version = "0.1.0"
+requires_core = ["api.https@1", "api.auth.aws_sigv4@1", "api.body.xml@1"]
+catalog = { id = "aws_s3", version = "0.1.0" }
+
+[[type]]
+name = "aws_s3.bucket"
+fields = { bucket = { kind = "name", max_len = 63 }, versioning = { kind = "enum", values = ["enabled", "suspended"] } }
+
+[[type.facet]]
+name = "exists"
+observe = "s3_bucket_exists"
+want = "present"
+ensure = { present = "s3_create_bucket" }
+
+[[type.facet]]
+name = "versioning"
+observe = "s3_bucket_versioning"
+want = "field:versioning"
+ensure = { enabled = "s3_enable_versioning", suspended = "s3_suspend_versioning" }
+
+# Declares that there is no such bucket. The profile must have allow_delete.
+[[type]]
+name = "aws_s3.bucket_absent"
+fields = { bucket = { kind = "name", max_len = 63 } }
+
+[[type.facet]]
+name = "exists"
+observe = "s3_bucket_exists"
+want = "absent"
+ensure = { absent = "s3_delete_bucket" }

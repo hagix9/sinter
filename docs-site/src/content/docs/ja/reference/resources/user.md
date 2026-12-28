@@ -58,6 +58,7 @@ description: ローカルの Linux ユーザーを存在（または不在）さ
 | `password_hash` | いいえ | `{ secret: <path> }` | 管理しない | パスワードの**ハッシュ**（パスワード自体ではない）。暗号化シークレットとして保持します。[パスワードハッシュ](#パスワードハッシュ)を参照。 |
 | `password_locked` | いいえ | boolean（リテラル） | 管理しない | *v1.18.0 から。* `true`: アカウントを最終的にロック状態にします。Sinter はロックを解除しません。`password_hash` ありは[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)を、v1.22.0 からの `password_hash` なしは[`password_hash` なしのロックと有効期限](#password_hash-なしのロックと有効期限)を参照。 |
 | `password_aging` | いいえ | map | 管理しない | *v1.18.0 から。* `password_hash` ありの場合、shadow の欄 3–8（`last_change`、`min_days`、`max_days`、`warn_days`、`inactive_days`、`expire_date`）を失効の柵のもとで適用します。対応は Rocky Linux 10（aarch64）と、v1.20.0 からは x86_64 の Rocky Linux 9 / 10、AlmaLinux 9 / 10、Ubuntu 24.04 / 26.04、v1.21.1 からは SSH の接続先として x86_64 の Rocky Linux 8 と AlmaLinux 8（8.10 で実測。RHEL 8 は対象外）、v1.22.0 からは x86_64 の RHEL 9 / 10（9.9 と 10.3 で実測）だけです。[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)を参照。v1.22.0 からは `password_hash` なしでも使え、欄 4–8 の 1 つ以上を柵なしで設定します。[`password_hash` なしのロックと有効期限](#password_hash-なしのロックと有効期限)を参照。 |
+| `expires` | いいえ | string | 管理しない | *v1.25.0 から。* **アカウント**を使えなくする日。`YYYY-MM-DD`、`never`（期限なし）、`expired`（今から使えない）のいずれか。パスワードの有効期限ではありません。[アカウントの有効期限](#アカウントの有効期限)を参照。 |
 
 未知のフィールドはスキーマエラーです。平文のパスワード、SSH 鍵、
 `move_home`、`remove_home`、`force`、`non_unique` のフィールドはありません。
@@ -257,7 +258,7 @@ Sinter は平文のパスワードを見ず、`password` フィールドもあ�
   with:
     name: legacy
     password_locked: true
-    password_aging: { max_days: 90, warn_days: 14, expire_date: 20800 }
+    password_aging: { max_days: 90, warn_days: 14 }
 ```
 
 - `password_locked: true` は、保存されている欄が `!` で始まらないとき（ハッシュ、
@@ -272,6 +273,9 @@ Sinter は平文のパスワードを見ず、`password` フィールドもあ�
   記録する欄のため）。apply は指定した欄について `chage [-m N] [-M N] [-W N] [-I N] -- <name>`
   を、`expire_date` を指定したときは続けて `chage -E N -- <name>` を実行します。
   実行するのは指定した欄が異なるとき（またはアカウントを作成した直後）だけです。
+- `expire_date` は `expires` と同じく**アカウント**を終了させ、同じ保護が働きます
+  （[アカウントの有効期限](#アカウントの有効期限)を参照）。日数ではなく日付で書ける
+  `expires` をお勧めします。
 - 順序: `useradd`/`usermod`（他の項目）、`usermod -L`、`chage`。失効の柵は使い
   ません。Sinter はパスワードを設定しないので、どの手順でもパスワードでログイン
   可能にはなりません。
@@ -283,9 +287,72 @@ Sinter は平文のパスワードを見ず、`password` フィールドもあ�
   `state: absent` の組み合わせはスキーマエラーです。
 - 先の手順がアカウントを変更した後の失敗は、変更ありかつ失敗として報告します
   （"run apply again to finish"）。ロールバックはしません。
-- `password_hash` がある場合は何も変わりません。`password_aging` は 6 つの欄を
-  ちょうど指定し、[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)
+- `password_hash` がある場合、`password_aging` は 6 つの欄をちょうど指定し（v1.25.0 からは、
+  `expires` を宣言したときに限り `expire_date` 以外の 5 つ）、[復元用のフィールド](/ja/reference/recipe-format/#復元用のフィールドv1180-から)
   のとおり失効の柵を使います。
+
+## アカウントの有効期限
+
+書き方は 2 つあります。`expires`（日付）と、`password_aging` の `expire_date`
+（shadow ファイルと同じ、1970-01-01 からの日数）です。どちらも同じ欄を設定し、v1.25.0 からは
+同じ規則が働きます。
+
+*v1.25.0 から。* `expires` は、パスワードの状態に関係なく、指定した日にアカウントを終了させます。
+
+```yaml
+- id: contractor
+  type: user
+  with:
+    name: contractor
+    expires: 2027-04-01
+```
+
+| 値 | 意味 |
+|---|---|
+| `YYYY-MM-DD` | この日の 00:00 **UTC** から、アカウントを使えません。最後に使える日は前日です。日本では、その日の 09:00 に終わります。 |
+| `never` | 有効期限なし。設定済みの期限は取り除きます。 |
+| `expired` | 今から使えません。未来でない日付がすでに設定されていれば、それで満たされます。そうでなければ 1 日目（1970-01-02）を設定します。 |
+
+- **パスワードの有効期限とは別です。** *パスワード*の期限が切れた人は、ログイン時に
+  新しいパスワードを決められ、SSH 鍵はそのまま使えることがあります。期限が切れた
+  *アカウント*は、日付を変えるまで、PAM に確認するすべてのログイン（パスワード、SSH 鍵、
+  `su`、`sudo`、cron）で拒否されます。例外: Rocky Linux、RHEL、AlmaLinux では、
+  PAM の規則が root を通すため、**root が**実行した `su` は使えます。パスワードの期限には `password_aging` を使います。
+- 実行中のセッションとプロセスは終了しません。systemd が `User=` で起動するサービスは
+  PAM に確認しないため、期限後も起動します。
+- 現在の日付は root として読み（`getent -s files shadow`。パスワードハッシュは表示しません）、
+  アカウントへの他の変更がすべて終わったあとに `chage -E` で変更します。`plan` と `audit` では
+  `expires` として表示します。記録を読めないときはエラーで、「変更なし」にはしません。
+- **未来でない日付は拒否します。** 入力の誤りでアカウントを閉じないためです。意図している
+  場合は `expires: expired` と書き、`password_aging` から `expire_date` を外します。`expire_date`
+  が 0 の場合と、西暦 9999 年より後になる場合（日数ではなく秒数を書いたなど）は、レシピの
+  読み込み時に拒否します。その日が過ぎても、レシピはそのまま使えます。宣言した
+  日付がすでに設定されているホストは変更しません。
+- **期限を付けないアカウント:** root、uid 0 のアカウント、Sinter が接続に使うアカウント、
+  `sudo` を呼び出したアカウント。また、ホスト自身の上で `sudo` を使わず root として実行し
+  （コンソール、タイマー）、対象が `sudo`、`wheel`、`admin` のメンバーで、ほかに確実に使える
+  管理者が残らない場合も拒否します。残る管理者と数えるのは、パスワードのある root か、
+  ログインシェルとロックされていないパスワードを持ち、期限がないか対象より後の、ほかの
+  メンバーです。同じレシピがロック、期限の設定、削除を行うメンバーと、`password_hash`、
+  `group`、`groups_absent`、ログインできないシェルを宣言しているメンバーは数えません。レシピが
+  管理者グループ自体を削除する場合、そのメンバーも数えません。Sinter を実行しているアカウントは、
+  それ自身が使える状態で残る場合だけ数えます。そのアカウントが属する管理者グループをレシピが
+  すべて削除する場合は、SSH 接続や `sudo` での実行でも数えません。sudoers ファイルで個別のアカウントに与えた権限は調べません。これらの拒否を
+  解除する指定はありません。別の管理者アカウントを使うか、コンソールで `chage` を使って
+  ください。`expires: never` はいつでも使えます。
+- `password_hash` を持つユーザーは sensitive なので、`apply` は拒否の理由の代わりに `<redacted>` と
+  表示します。理由は `sinter plan` で確認できます。
+- `max_days` と `inactive_days` の組み合わせも、パスワードが両方の合計より古くなると
+  アカウントのログインを終了させます。最後の管理者がすぐに使えなくなる値は拒否します。
+- **限界。** この保護の対象は、アカウントの終了だけです。最後の管理者をロックすること
+  （`password_locked`）、シェルやグループを外すこと、アカウントを削除することは止めません。
+  `file`、`ini_file`、`command` が `/etc/shadow`、PAM、sudoers に与える影響も調べません。LDAP や
+  SSSD のアカウントは、残る管理者として数えません。例外は Sinter を実行しているアカウント自身で、
+  使える状態で残るものとして扱います。ただし、レシピが管理者グループを削除する場合は数えません。
+- ローカルアカウントだけが対象です。ディレクトリサービスだけが提供するアカウントは拒否します。
+- root（root でのログインか `--sudo`）、`/usr/bin/chage`、`password_aging` と同じ実測済みの
+  プラットフォームが必要です。`state: absent` との併用、同じ欄を設定する
+  `password_aging.expire_date` との併用、operate トンネル・MCP 経由は拒否します。
 
 ## 依存関係
 
@@ -314,7 +381,7 @@ plan エラーはそのままです。保留は `plan` だけにあり、`apply`
 ## audit
 
 `audit` は宣言した項目 — `state`、`uid`、`group`、`groups`、`groups_absent`、`shell`、`home`、`comment`、
-`password_hash`、`password_locked`、宣言した `password_aging.<欄>` — を個別にドリフトとして報告します。通常のユーザーでは値を表示しますが、
+`password_hash`、`password_locked`、宣言した `password_aging.<欄>`、`expires` — を個別にドリフトとして報告します。通常のユーザーでは値を表示しますが、
 `password_hash` を持つユーザー（常に sensitive）では、すべての項目で両側が `[redacted]` になり、
 `password_hash` には値がありません。別の ID ソースだけが提供するアカウントは
 `ERROR` です。`create_home` と `system` は作成時のオプションで、監査されません。

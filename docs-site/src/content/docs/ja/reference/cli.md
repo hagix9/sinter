@@ -32,7 +32,8 @@ Commands:
 `secrets`サブコマンドについては[sinter secrets](/ja/reference/secrets/)を、
 `sinter plugin list`、`verify`、`install`、`remove`、`describe`、および v1.19.0 からの第三者向け
 `update`、`permit`、`unpermit`、`publisher` コマンドと `--unsigned` / `--dev-plugins` については
-[Resource Plugins](/ja/reference/resource-plugins/)を参照してください。
+[Resource Plugins](/ja/reference/resource-plugins/)を参照してください。`validate`、`plan`、`audit` の `--api` は、
+機能 `api` を付けてビルドした Sinter だけにあります。`apply` の `--api` は機能 `api-emulator-write` を付けた場合だけで、相手は同じマシンの AWS Emulator に限ります（[外部 HTTPS API のプラグイン](/ja/guides/api-plugins/#サービスの状態をレシピと比べる)）。
 `sinter serve`（v1.14.0 から）は[Secure MCP Tunnel 経由の ChatGPT](/ja/guides/chatgpt-tunnel/)で、名前付きプロファイル（`serve --name`、`serve list|check --all|start|stop|status`、v1.17.0 から）は[複数の tunnel](/ja/guides/multi-tunnel/)で説明します。
 `approve` と `approvals`（v1.15.0 から）、`discover`（v1.15.0 から）、`snapshot` と `inventory`（v1.19.0 から）、`convert`（v1.22.0 から）、`skills`（v1.17.0 から）は
 このページの下の各節で説明します。`vars`、`runner`、`runs` は [環境とコマンドラインの変数](#環境とコマンドラインの変数) と [Tunnel apply](/ja/guides/tunnel-apply/) で説明します。`help` は上の一覧またはサブコマンドのヘルプを表示します。
@@ -125,30 +126,73 @@ alias リンク、`system.conf`）に触れた場合、またはユニットが
 [service](/ja/reference/resources/service/#マネージャの自動同期)を参照して
 ください。
 
-### 1 台のホストへの apply は 1 つずつ
+### apply のホストロック
 
-**`sinter apply` は、対象ホストをロックしません。** 1 つの apply の実行中に、同じ管理端末や別の
-管理端末から同じホストへの apply を始めても、Sinter は止めません。2 つのレシピの設定が混ざる、
-もう一方の apply の途中でハンドラが動く、といった結果になることがあります。
+*v1.25.0 から。* `sinter apply`、`sinter backup restore`、`sinter runner` は、変更の前に
+**対象ホスト上のロック**を取り、ハンドラを含む最後のコマンドまで保持します。ロックは対象ホスト
+自身にあるので、管理端末、名前、アドレス、インベントリが違っても効きます。MCP や Tunnel から
+依頼した apply も、実行するのは runner なので同じです。ロックに当たった実行は、**何も変更する前に**
+終了コード 3 で拒否します。`plan`、`audit`、`backup list` はロックを取りません。
 
-- **1 台のホストへの apply は、順番に 1 つずつ実行してください。** apply を始める場所をすべて
-  数えます。管理端末、Jenkins などの CI のジョブ、TasukiFlow などのオーケストレーター、定期実行の
-  ジョブ、`sinter runner` です。ホストごとに実行元を 1 つに決めるか、ホストごとの待ち行列で
-  直列にします。
-- **1 台のホストが、いくつもの名前を持つことがあります。** ホスト名、IP アドレス、SSH の別名、
-  別のインベントリでの名前が、同じマシンを指すことがあります。名前ではなく、マシンごとに
-  直列にしてください。
-- **ほかの仕組みでは防げません。** `sinter runner` には
-  [ホストロック](/ja/guides/tunnel-apply/#runner-の起動と停止)がありますが、効くのは、ロック用
-  ディレクトリを共有する runner どうしで、固定したホスト鍵が同じ場合だけです。`sinter apply` は
-  このロックを見ません。1 つの承認を 2 回使うことはできませんが、別々の承認は同時に実行できます。
-- **接続が切れたとき、`sinter` が異常終了したとき、終了コード 6（indeterminate）のときは、対象で
-  コマンドがまだ動いていることがあります。** 次の変更を始める前に、その apply のパッケージ操作、
-  サービスの変更、そのほかのコマンドが残っていないことを、対象で確認してください。
-- **そのような apply を、自動で再実行しないでください。** 対象の状態を見て、`plan` を取り直して
-  から判断します。以前の plan や承認は、いまの対象の状態を表していません。
+**ホストロックは完全な排他ではありません。**
 
-別々のホストへの apply は互いに影響しないので、同時に実行できます。
+- root の実行どうしは排他します。同じ一般アカウントの実行どうしも排他します。
+- root の実行中に一般アカウントが後から始めた実行は、原則として拒否します。
+- 一般アカウントの実行中に始まる root の実行は、排他**しません**。
+- 異なる一般アカウントの実行どうしは、排他**しません**。
+- ロックは v1.25.0 で追加しました。それより前の Sinter は、どちらの向きでも検出できません。
+- ほかのツールと手作業は排他しません。
+
+このため、一般アカウントがこのロックで root の構成管理を妨げることはできません。1 台のホストは 1 つのアカウントで
+管理するか、異なるアカウントの apply は順番に実行してください。
+
+別々のホストへの apply は互いに影響しないので、同時に実行できます。バンドルでは、レシピごとに
+ロックを取り、終わるたびに解放します。その間に別の apply が入ることがあります。
+
+| オプション（`apply`、`backup restore`） | 意味 |
+|---|---|
+| `--host-lock-wait SECONDS` | 実行中の別の処理が終わるまで待つ秒数（0〜3600）。既定は 0（すぐに拒否） |
+| `--allow-no-host-lock` | **ロックを取れない**ホストで、今回だけロックなしで続けます。そのことを出力に表示します。ほかの理由の拒否には効きません |
+
+`--format json` では、エラーに `code` が付きます。
+
+| `error.code` | 終了コード | 意味 | 対処 |
+|---|---|---|---|
+| `host_lock_busy` | 3 | 別の apply か restore が実行中。メッセージに run とプロセスが出ます | 後でやり直すか、`--host-lock-wait` を使う |
+| `host_lock_unfinished` | 3 | 以前の実行が途中で切れ、そのコマンドがまだ動いている可能性がある | 対象を確認する（下記） |
+| `host_lock_unavailable` | 3 | ロックを取れない。`flock`（util-linux パッケージ）が無い、sshd が 1 セッションしか許さない（`MaxSessions 1`）など | 原因を直すか、`--allow-no-host-lock` を使う |
+| `host_lock_unsafe` | 3 | ロックのディレクトリやファイルが、Sinter が作る状態と違う | 誰が変えたかを調べる |
+| `handlers_owed_unknown` | 3 | [後から実行するハンドラ](/ja/concepts/execution-model/#途中で止まった-apply-のハンドラ)の記録を読めない（`apply` だけ） | 記録のあるディレクトリを調べる。`no-machine-id` のときは、ホストで `systemd-machine-id-setup` を実行するか、`--allow-no-host-lock` で記録なしで続ける |
+| `host_lock_lost` | 6 | 実行中にロックを失った。それ以降は何も変更していないが、結果は不明 | 対象を確認し、`plan` を取り直す |
+
+- **接続が切れたり `sinter` が強制終了されたりした後も**、対象でコマンドが動き続けることが
+  あります。その実行のものが何も残っていないと対象で確かめられるまで、次の apply は
+  `host_lock_unfinished` で拒否されます。確かめられるのは、対象が再起動した、その実行のログイン
+  セッションが終わった、そのプロセスが終わった、のいずれかの場合です。時間が過ぎただけでは
+  解除されません。何も残っていないことを対象で確認したら、メッセージが示す記録ファイルを削除するか、
+  対象を再起動してください。Sinter には、これを行うオプションはありません。
+- **SSH 経由の実行なら、通常はコマンドが終わると自然に解除されます。** 対象がログインセッションの終了を
+  確認できるためです（EL 8 を除く）。**対象の上で直接**、systemd のサービスとして動かした実行には
+  ログインセッションがありません。コマンドの実行中に停止または強制終了すると（`systemctl stop` でも）、
+  記録は、手で削除するか対象を再起動するまで残ります。すべてのプロセスが強制終了された cron のジョブも
+  同じです。無人で実行するときは、SSH 経由の apply にするか、サービスを最後まで動かしてください。
+  CI では実測していません。SSH 経由で apply するランナーは SSH と同じ、ランナー自身のマシンへ apply する
+  場合はサービスと同じ動きになる見込みです。
+- **ネットワークが切断の通知なしに途切れたときは**、対象がすぐには気付きません。対象の sshd が接続を
+  あきらめるまでロックは残り（`host_lock_busy`）、長くかかることがあります。対象の `sshd_config` で
+  `ClientAliveInterval` を設定すると早まります。手で終わらせるには、メッセージが示すプロセスを確認し、
+  そのログインセッションを終了します（`loginctl terminate-session`）。
+- **残っているロックファイルは、ロック中という意味ではありません。** `/run/sinter-apply/apply.lock`
+  （root）と `~/.sinter-apply` のファイル（一般アカウント）は、実行後も残ります。実行中には
+  削除しないでください。
+- **終了コード 6 の apply を、自動で再実行しないでください。** 対象の状態を見て、`plan` を
+  取り直してから判断します。ロックで拒否された apply の承認は使用済みになるので、取り直して
+  ください。
+
+- **ロックに頼る前に、そのホストへ apply するすべてのマシンを更新してください。** v1.24.0 までの
+  Sinter は、ロックを取らず、見もしません。それまでは、1 台のホストへの apply を順番に 1 つずつ実行するか、
+  ホストごとの待ち行列で直列にします。
+- **コマンドが別のサービスに任せた処理**（systemd のジョブなど）も対象外です。
 
 ### --accept-risk（*v1.22.0 から*）
 
@@ -546,6 +590,7 @@ sinter inventory list [SELECTOR]... [--inventory <PATH>] [--env <NAME>]
 
 ```sh
 sinter convert ansible <PLAYBOOK> --output <RECIPE> [--report <REPORT>]
+                       [--firewalld-plugin [--plugin-root <DIR>]]
 ```
 
 Ansible の playbook の最初の play にあるタスクとハンドラーをレシピ候補に変換し、変換
@@ -554,6 +599,9 @@ Ansible の playbook の最初の play にあるタスクとハンドラーを�
 ファイルは上書きしません。終了コードは、0 がすべて変換、2 が入力か出力先の拒否（何も
 書かない）、4 が両方のファイルを書いたが一部だけ変換した項目か変換しなかった項目がある、
 5 がファイルを書けなかった、または生成したレシピを読み込めなかった、です。
+`--firewalld-plugin`（v1.25.0 から）を付けると、`firewalld` モジュールのタスクを
+プラグイン `firewalld` 0.3.0 のリソースに変換します。プラグインが入っていなければ終了
+コード 2 です。別のプラグインルートは `--plugin-root` で指定します。
 [Ansible の playbook を変換する](/ja/guides/convert-ansible/)を参照してください。
 
 ## secrets
@@ -1746,9 +1794,10 @@ sinter backup restore /etc/ssh/sshd_config web01 --sudo \
 保存先を指定している場合は `--store` を付けてください。`list` は読み取りだけで、内容は表示しません。
 
 `restore` は、**ファイルまたはシンボリックリンクを 1 つ**、所有者、モード、時刻、ACL などの属性とともに
-戻します。`--from` が無ければ、`latest/` の下の最新のコピーを使います。`--from` には、以前の
-バージョンの形式も含めて、ホスト上のどのコピーでも指定できます。ディレクトリは復元しません。その場合は、
-手で行う `cp -a` のコマンドを表示します。
+戻します。SELinux のラベルはコピーのものを使わず、既にあるファイルはラベルを保ち、ないファイルは
+ポリシーのタイプになります（*v1.25.0 から*）。`--from` が無ければ、`latest/` の下の最新のコピーを
+使います。`--from` には、以前のバージョンの形式も含めて、ホスト上のどのコピーでも指定できます。
+ディレクトリは復元しません。その場合は、手で行う `cp -a` のコマンドを表示します。
 
 - 使うコピー、今のファイル、今のファイルの保存先を表示してから確認します。確認の方法は承認モードに
   従います（`--mode`、無ければ設定したモード、どちらも無ければ `confirm`）。`confirm` は `[y/N]` を
@@ -1777,6 +1826,8 @@ sinter backup restore /etc/ssh/sshd_config web01 --sudo \
   検査が終わるまでの一瞬に停電や強制終了が起きると、新しいファイルが残ります。`visudo` の検査には合格
   していますが、接続に使うアカウントの権限は確かめていません。`sudo` が使えなくなったときは
   [下の手順](#復元の後で-sudo-が使えないとき)で戻してください。
+- v1.25.0 から、回答の後、最初の変更の前に[対象ホストのロック](#apply-のホストロック)を
+  取ります。`--host-lock-wait` と `--allow-no-host-lock` を使えます。
 - **サービスの再読み込みや再起動は行いません。** 自分で行ってください。レシピも直してください。直さないと、
   次の `apply` がレシピの内容を書きます。
 - 端末が無い場合は `sinter backup restore PATH HOST --mode auto` を使います。`--format json` を付けると、
@@ -2141,9 +2192,10 @@ CHANGED  motd [template] known/normal          # -dd
 部分的に不明（`unknown`）かを示します。ハンドラは実行された場合に限り
 末尾の `handlers:` に列挙され、キューに入ったが実行されなかったハンドラは
 `pending handlers` に表示されます。`plan` では `apply` が実行する予定のもの、
-途中で止まった `apply` では実行しなかったものです。**後者は、次の `apply` でも
-実行されません。** そのときファイルはすでに一致していて、通知が出ないためです。
-ハンドラの操作（例：`systemctl reload nginx`）を手で行ってください。
+途中で止まった `apply` では実行しなかったものです。v1.25.0 からは、**次の `apply` が実行するか
+どうか**もこの行に表示します（[仕組み](/ja/concepts/execution-model/#途中で止まった-apply-のハンドラ)）。
+実行されないものは、その操作（例：`systemctl reload nginx`）を手で行ってください。以前の run から残っている
+ものは `handlers owed since an earlier change:` に並びます。
 
 ファイルの内容と一緒にモード、所有者、グループも変わるときは、`plan` の行にも
 `also changes: mode 0600 -> 0644` のように表示します。
@@ -2242,15 +2294,15 @@ not_auditable、not_applicable、errors）と `status:` 行
 |-----------|------|
 | `PASS` | 宣言した [check](/ja/reference/recipe-format/#checksv1230-から) が、期待どおりの状態を確認しました。 |
 | `UNHEALTHY` | 期待と違う状態を確認しました。終了コードは drift と同じ 7 です。drift がなければ `status: unhealthy` になります。 |
-| `NOT_CONFIRMED` | 確認できませんでした（権限がない、プログラムがない、応答が失敗したか不完全かもしれない）。終了コードは 0、`--audit-policy strict` では 8 です。 |
+| `NOT_CONFIRMED` | 確認できませんでした（権限がない、プログラムがない、応答が失敗したか不完全かもしれない）。終了コードは 0、`--audit-policy strict` では 8 です。`owed_handler` は常に 8 です（*v1.25.0 から*）。 |
 | `ERROR` | 接続が切れたなどの理由で、観測そのものができませんでした。終了コードは 6 です。 |
 
 `NOT_CONFIRMED <サービス> [loaded_config]` は、宣言なしで表示します。`file`、`template`、`file_merge`、
 `ini_file` が `service` ハンドラに通知していて、サービスは稼働中で、ファイルのほうが、サービスの最後の起動
-（`restart`）または最後の状態変化（`reload`）より新しい場合です。ファイルの変更とハンドラの間で apply が
-止まると、この状態になります。次の apply はファイルが正しいのでハンドラを実行せず、サービスは古い設定の
-まま動き続けます。サービスを再起動または再読み込みするか、別の方法で済んでいることを確認してください。
-audit が再起動や再読み込みをすることはなく、失われたハンドラを Sinter が後から実行することもありません。
+（`restart`）または最後の状態変化（`reload`）より新しい場合です。ほかの手段でファイルが変わったときや、
+ファイルの変更とハンドラの間で apply が止まったときに、この状態になります。サービスを再起動または
+再読み込みするか、別の方法で済んでいることを確認してください。audit が再起動や再読み込みをすることは
+なく、この結果だけを理由に apply がそれを行うこともありません。
 時刻は証明ではないので、次の限界があります。
 
 - **反映済みでも表示する場合**：プロセスに直接知らせた（`kill -HUP`）、プログラムが自分でファイルの変化を
@@ -2259,8 +2311,34 @@ audit が再起動や再読み込みをすることはなく、失われたハ�
   `notify` がない、ハンドラが command である、両方が同じ 1 秒の中で起きた、プログラムが再読み込みを拒否
   または無視した。
 
-表示されたら、サービスの状態（`systemctl status`、ログ）を見て、設定を検査し、安全なときに再読み込みか
+`NOT_CONFIRMED <ハンドラ> [owed_handler]`（*v1.25.0 から*）は、時刻による判定ではありません。apply が
+リソースを変更したという[記録](/ja/concepts/execution-model/#途中で止まった-apply-のハンドラ)があり、その後に
+ハンドラを実行した記録がない場合です。次の `apply` が実行します。名前が `handlers` のものは、このレシピに
+ないハンドラか、記録を読めないことを示します。これがある audit は、終了コード 0 になりません。drift、
+`UNHEALTHY`、エラーがなければ、`--audit-policy strict` なしでも 8 で、JUnit では失敗です（一般アカウントで、
+ホストに machine id がなく記録が存在し得ないときだけは 0 のままです）。`--sudo` を付けない audit には、root の apply の記録は
+見えません。
+
+`loaded_config` が表示されたら、サービスの状態（`systemctl status`、ログ）を見て、設定を検査し、安全なときに再読み込みか
 再起動をしてください。`nginx.site` と `apache.vhost` では、読み込まれている内容まで audit が確認します。
+
+#### `selinux_type`
+
+`NOT_CONFIRMED <パス> [selinux_type]`（*v1.25.0 から*）は、SELinux のあるホストで、リソースの `PASS` と並べて
+表示します。管理するファイル、ディレクトリ、リンクの SELinux タイプが、ポリシーがそのパスに定めたものと違い、
+レシピにその宣言がない場合です。次の 3 つは別の問いです。
+
+- **宣言どおりか。** リソースの結果です。タイプについては何も言いません。`selinux_relabel: true` を付けた
+  ときだけ比べ、違いは drift になり、この項目は出ません。
+- **ポリシーのタイプか。** この項目です。意図したものかもしれないので drift ではなく、終了コードは 0 のままです
+  （`--audit-policy strict` では 8）。意図したものなら `selinux_fcontext` で宣言してください。ポリシーがその
+  タイプを定めるようになります。そうでなければ、そのパスに `restorecon` を実行してください。Sinter は
+  どちらも自動では行いません。
+- **サービスは応答するか。** `http` などの宣言した[チェック](/ja/reference/recipe-format/#checksv1230-から)だけが
+  示します。サービスが拒否される原因は、タイプのほか、モード、ポート、サービス自身の設定のこともあります。
+
+比べられなかったタイプは、省かずに `not known` と表示します。すべてのファイルに 1 つのラベルしかない
+マウント（NFS、`context=` のマウント）は対象外です。
 
 ### 表示する量
 
@@ -2328,10 +2406,10 @@ sensitive リソースは生の値を一切出力しません：drift の詳細�
 | 2 | バリデーション/スキーマエラー |
 | 3 | ターゲット接続/capability/セキュリティエラー |
 | 4 | plan を安全に完了できなかった（v1.18.0 からは、あるリソースの `when` が失敗した plan も含む。そのリソースは `failed` になり、ほかは plan を続ける） |
-| 5 | apply が失敗 |
+| 5 | apply が失敗。v1.25.0 からは、レシピのハンドラが[未実行のまま残った](/ja/concepts/execution-model/#途中で止まった-apply-のハンドラ) apply も含む |
 | 6 | indeterminate — apply が indeterminate、または audit で 1 件以上の `ERROR` が記録された（エラーは drift より優先） |
 | 7 | audit が drift、または `UNHEALTHY` の check を検出（観測エラーなし） |
-| 8 | strict auditで監査不能があり、drift・観測エラーはない |
+| 8 | strict auditで監査不能があり、drift・観測エラーはない。v1.25.0 からは、ポリシーに関係なく、未実行のまま残ったハンドラがある（`owed_handler`） |
 
 ### CI で audit の結果を使う（JUnit XML）
 
@@ -2357,14 +2435,16 @@ sinter audit site.yaml --inventory hosts.yaml --format junit > audit-results.xml
   変わりません。
 - 標準出力に出るのは XML 文書だけです。メッセージは標準エラーに出ます。レシピの誤りや、接続できないホストで
   audit が終わったときも、`error` を含む文書を出力します。コマンドラインのオプションの誤りでは出力しません。
+  そのときファイルは空で、Jenkins は `[empty]` という名前の失敗したテスト 1 件として数えます。
 - テストケースのクラス名は `<ホスト>.<レシピ>`、名前は `<型> <id>` または `check <型> <名前>` です。CI 側で、
-  同じ項目の結果を続けて追えます。レシピ名の中のドットは `_` になります。`loaded_config` の項目は、知らせる
+  同じレシピと同じホストなら、同じ項目の結果を続けて追えます。レシピ名の中のドットは `_` になります。`loaded_config`、`owed_handler`、`selinux_type` の項目は、知らせる
   ことがあるときだけ現れます。
 - 処理時間は出力しません。Sinter は項目ごとの時間を測っていないためです。
 - `--skip-recipe` と `--skip-resource` で除いたものは、結果に入りません。スイートのプロパティ
   `sinter.excluded` に、除いたことを記録します。
 
 Jenkins Pipeline の例です。`post { always { … } }` に書くと、Sinter が 0 以外で終わったときも結果を集めます。
+`site.yaml` は `targets` でホストを指定します。指定がなければ、`@web` のような[セレクタ](#コマンドラインでホストを選ぶ)を付けます。
 
 ```groovy
 pipeline {
@@ -2384,7 +2464,8 @@ pipeline {
 
 この例では、ビルドの結果を決めるものが 2 つあります。Sinter の終了コードが 0 以外なら、`sh` が失敗し、ビルドも
 失敗します。`junit` は、失敗したテストがあるとビルドを unstable にしますが、終了コードは見ません。drift では
-unstable にとどめ、それ以外の異常だけ失敗にするときは、終了コードを自分で受け取ります。
+unstable にとどめ、それ以外の異常だけ失敗にするときは、終了コードを自分で受け取ります。次の部分を、
+`post` を使わずに、`sh` の行の代わりに `steps { … }` の中へ書きます。
 
 ```groovy
 script {
@@ -2453,6 +2534,7 @@ v1.0.0 以降、この節に記載した内容は 1.x 系全体を通じて安�
 | `handlers` | array | 実行された handler のオブジェクト（`plan` では常に空） |
 | `handlers_pending` | array of strings | 通知されたが実行されなかった handler の ID。`plan` では通知されたすべての handler がここに入る |
 | `manager_reloads` | array | マネージャ reload オブジェクト（下記）。常に存在し、空配列 `[]` の場合もある。追加的なフィールド |
+| `handlers_owed` | object | v1.25.0 から。伝えることがあるときだけ：`state`（`known`、対象の記録を読めない `unknown`、ホストのロックなしで実行した `not_recorded`）、`reason`（string または null）、`entries`。各要素は `resource` と `handler`（このレシピになければ null。複数のリソースをまとめた記録では、`resource` は null）、`run`、`result`（`due`、`made_up_for`、`not_needed`、`kept`）、`reason`。MCP の `plan` は記録を見ないので、このフィールドはない |
 | `install_weak_deps` | object | v1.22.0 から。`--install-weak-deps` を指定したときだけ（追加のフィールド）。`command_line`（boolean）と、このホストのリソース ID の一覧 `applied_to`（適用した）、`nothing_to_install`（インストールするものがない）、`not_applied`（`id` と `reason`: `apt_target` または `plugin_type` のオブジェクト） |
 
 リソースオブジェクト（`plan` と `apply`）:
@@ -2512,10 +2594,10 @@ handler オブジェクトのフィールド:
 | フィールド | 型 | 値 |
 |------------|----|----|
 | `mode` | string | `"audit"` |
-| `status` | string | `no_drift`（既定は0、strictでは8もあり得る）、`drift`（7）、`unhealthy`（7、*v1.23.0 から*、`checks` があるときだけ）、`indeterminate`（6） |
+| `status` | string | `no_drift`（既定は0、strictでは8もあり得る。`owed_handler` の check があるときは、ポリシーに関係なく8、*v1.25.0 から*）、`drift`（7）、`unhealthy`（7、*v1.23.0 から*、`checks` があるときだけ）、`indeterminate`（6） |
 | `summary` | object | 整数の `total`、`compliant`、`drifted`、`not_auditable`、`not_applicable`、`errors` |
 | `resources` | array | リソースごとに 1 つのオブジェクト（依存関係/実行順） |
-| `checks` | array | *v1.23.0 から*、1 件以上あるときだけ：`name`、`type`、`declared`（boolean。`loaded_config` では `false`）、`status`（`pass`、`unhealthy`、`not_confirmed`、`error`）、`subject`、`expected`、`observed`、`reason`（string または null） |
+| `checks` | array | *v1.23.0 から*、1 件以上あるときだけ：`name`、`type`、`declared`（boolean。`loaded_config`、`owed_handler`、`selinux_type` では `false`）、`status`（`pass`、`unhealthy`、`not_confirmed`、`error`）、`subject`、`expected`、`observed`、`reason`（string または null） |
 | `check_summary` | object | `checks` と一緒に出力：整数の `total`、`pass`、`unhealthy`、`not_confirmed`、`errors` |
 
 リソースオブジェクト（`audit`）のフィールド:

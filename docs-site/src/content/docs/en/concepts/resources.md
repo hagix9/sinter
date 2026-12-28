@@ -3,7 +3,7 @@ title: Resources
 description: The resource model — common fields, ordering, dependencies, notifications.
 ---
 
-Resources are the unit of desired state. v1.17.0 implements twenty-two built-in types:
+Resources are the unit of desired state. Sinter has 26 built-in types:
 `file`, `directory`, `link`, `template`, `command`, `package`, `service`,
 [`systemd_timer`](/en/reference/resources/systemd_timer/) and
 [`nm_connection`](/en/reference/resources/nm_connection/) (both new in v1.15.0),
@@ -11,7 +11,7 @@ for local Linux accounts [`group`](/en/reference/resources/group/) and
 [`user`](/en/reference/resources/user/), and
 [`postgresql_role`](/en/reference/resources/postgresql_role/) for a local
 PostgreSQL server, and, new in v1.16.0,
-[`file_merge`](/en/reference/resources/file_merge/), [`dnf_repository`](/en/reference/resources/dnf_repository/), [`dnf_module`](/en/reference/resources/dnf_module/), [`crypto_policy`](/en/reference/resources/crypto_policy/), [`sysctl`](/en/reference/resources/sysctl/), [`hostname`](/en/reference/resources/hostname/), [`tuned`](/en/reference/resources/tuned/), [`timezone`](/en/reference/resources/timezone/), [`locale`](/en/reference/resources/locale/) and [`kernel_module`](/en/reference/resources/kernel_module/); v1.22.0 adds [`selinux_boolean`](/en/reference/resources/selinux_boolean/). From v1.9.0 a recipe can also enable data-only
+[`file_merge`](/en/reference/resources/file_merge/), [`dnf_repository`](/en/reference/resources/dnf_repository/), [`dnf_module`](/en/reference/resources/dnf_module/), [`crypto_policy`](/en/reference/resources/crypto_policy/), [`sysctl`](/en/reference/resources/sysctl/), [`hostname`](/en/reference/resources/hostname/), [`tuned`](/en/reference/resources/tuned/), [`timezone`](/en/reference/resources/timezone/), [`locale`](/en/reference/resources/locale/) and [`kernel_module`](/en/reference/resources/kernel_module/); v1.19.0 adds [`ini_file`](/en/reference/resources/ini_file/) (single keys of an INI file, the rest stays as it is), v1.22.0 [`selinux_boolean`](/en/reference/resources/selinux_boolean/), and v1.25.0 [`selinux_fcontext`](/en/reference/resources/selinux_fcontext/) and [`selinux_port`](/en/reference/resources/selinux_port/). From v1.9.0 a recipe can also enable data-only
 [Resource Plugins](/en/reference/resource-plugins/), which add types named
 `<plugin>.<name>`.
 

@@ -1,7 +1,7 @@
 # Candidate Sinter recipe converted from an Ansible playbook by `sinter convert ansible`.
 # NOT APPLIED and nothing was contacted. Review it, run `sinter validate`, then
 # `sinter plan` against a test host, before any apply.
-# Source: 01-converted.yml (sha256 1b7a020d439b88d8fc9459d85137f96aa46b74e30c67d78331f3a47cc702f950)
+# Source: 01-converted.yml (sha256 5f4c4b9e968c22bd3513d1d75e87576cd792a709d513d4cae486839c53fbac24)
 # Report: 01-converted.report.json
 # Result: COMPLETE: all 21 items converted.
 # Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
@@ -31,12 +31,12 @@ resources:
     with:
       name: "chrony"
       state: "present"
-  # [4] 01-converted.yml:22 task "Remove telnet (yum)" (yum) CONVERTED
-  - id: "pkg-telnet"
+  # [4] 01-converted.yml:22 task "Install rsync (yum)" (yum) CONVERTED
+  - id: "pkg-rsync"
     type: package
     with:
-      name: "telnet"
-      state: "absent"
+      name: "rsync"
+      state: "present"
   # [5] 01-converted.yml:26 task "Application group" (ansible.builtin.group) CONVERTED
   - id: "group-appsvc"
     type: group
@@ -137,18 +137,21 @@ resources:
       name: "nginx"
       state: "running"
       enabled: true
+    depends_on: ["pkg-nginx"]
   # [17] 01-converted.yml:105 task "Chrony runs" (ansible.builtin.systemd) CONVERTED
   - id: "svc-chronyd-service"
     type: service
     with:
       name: "chronyd.service"
       state: "running"
+    depends_on: ["pkg-curl", "pkg-tree", "pkg-nginx", "pkg-chrony", "pkg-rsync"]
   # [18] 01-converted.yml:110 task "Debug shell is disabled" (ansible.builtin.systemd_service) CONVERTED
   - id: "svc-debug-shell-service"
     type: service
     with:
       name: "debug-shell.service"
       enabled: false
+    depends_on: ["pkg-curl", "pkg-tree", "pkg-nginx", "pkg-chrony", "pkg-rsync"]
   # [19] 01-converted.yml:114 task "Secret settings file" (copy) CONVERTED
   - id: "file-etc-appsvc-token-conf"
     type: file

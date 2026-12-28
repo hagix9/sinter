@@ -41,7 +41,13 @@ own results: `PASS` (only counted by default), `UNHEALTHY` (exit 7, not drift),
 (exit 6). `NOT_CONFIRMED <service>
 [loaded_config]` needs no declaration: a managed file is newer than the last
 start or reload of the service it notifies, so the service may run its earlier
-configuration. Say so; whether to restart is the operator's decision. `--detail`
+configuration. Say so; whether to restart is the operator's decision.
+`NOT_CONFIRMED <handler> [owed_handler]` (v1.25.0+): an earlier apply changed a
+resource and its handler has not run. The audit then exits 8, with every
+policy. `NOT_CONFIRMED <path> [selinux_type]` (v1.25.0+, exit 0, strict 8): a
+managed path has another SELinux type than the policy names. It is no drift, but
+do not call the host fine: a confined service may be refused, which only a
+declared `http` check shows. It can be on purpose; then `selinux_fcontext` declares it. `--detail`
 (`-d`) and `--full-detail` (`-dd`) show more of the same results. For Jenkins and
 other CI systems `--format junit` writes them as JUnit XML (v1.23.0+).
 
@@ -56,7 +62,7 @@ not_applicable, errors) and `status:` (`no_drift`, `drift`,
 | 0 | `no_drift` | No drift and no observation error. **Not** "everything verified". |
 | 6 | `indeterminate` | One or more `ERROR` results (errors dominate drift). |
 | 7 | `drift`, `unhealthy` | Drift or an unhealthy check, and no observation error. |
-| 8 | `no_drift` | Only with `--audit-policy strict`: at least one not-auditable resource (v1.8.0+). |
+| 8 | `no_drift` | With `--audit-policy strict`: at least one not-auditable resource (v1.8.0+). With every policy: an `owed_handler` finding (v1.25.0+). |
 
 Always mention `NOT_AUDITABLE` resources when reporting exit 0: they were not
 verified. Audit exit 6 means observations failed, not that a change is in

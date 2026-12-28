@@ -1,0 +1,114 @@
+# Synthetic playbook written for the Sinter converter tests: templates that
+# need no Jinja2, SSH public keys, and modules with a hint.
+- name: Templates and keys
+  hosts: web
+  become: true
+  vars:
+    http_port: 8080
+    doc_root: /srv/www/example
+    upstreams: [app1, app2]
+    admins:
+      - { name: opsa, key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic00 opsa@example.invalid" }
+      - { name: opsb, key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic01 opsb@example.invalid" }
+  tasks:
+    - name: Template without Jinja2
+      template:
+        src: 12-static.conf.j2
+        dest: /etc/webapp/static.conf
+        owner: root
+        group: root
+        mode: "0644"
+      notify: restart web
+    - name: Template with play variables
+      ansible.builtin.template:
+        src: 12-site.conf.j2
+        dest: /etc/webapp/site.conf
+        mode: "0644"
+        validate: /usr/bin/webapp-check %s
+      notify: restart web
+    - name: Template per loop item
+      template:
+        src: 12-upstream.conf.j2
+        dest: "/etc/webapp/{{ item }}.conf"
+        mode: "0644"
+      loop: "{{ upstreams }}"
+    - name: Template that needs Jinja2
+      template:
+        src: 12-dynamic.conf.j2
+        dest: /etc/webapp/dynamic.conf
+    - name: Template that could hold a secret
+      template:
+        src: 12-secret.conf.j2
+        dest: /etc/webapp/secret.conf
+    - name: Missing template
+      template:
+        src: 12-missing.j2
+        dest: /etc/webapp/missing.conf
+    - name: Template with Jinja2 options
+      template:
+        src: 12-static.conf.j2
+        dest: /etc/webapp/options.conf
+        trim_blocks: false
+    - name: Account with a home directory
+      user:
+        name: opsa
+        home: /srv/home/opsa
+        create_home: false
+    - name: Keys of the administrators
+      ansible.posix.authorized_key:
+        user: "{{ item.name }}"
+        key: "{{ item.key }}"
+        state: present
+      loop: "{{ admins }}"
+    - name: Second key of an administrator
+      authorized_key:
+        user: opsa
+        key: |
+          # comment
+          ssh-rsa   AAAAB3NzaC1yc2EAAAADAQABAAABsyntheticSYNTHETICsynthetic second  key
+
+          from="192.0.2.0/24" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic02
+    - name: Key of root
+      authorized_key:
+        user: root
+        key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic03 root@example.invalid"
+    - name: Key in a central file
+      authorized_key:
+        user: opsb
+        path: /etc/ssh/authorized_keys/opsb
+        manage_dir: false
+        key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic04"
+    - name: Central file with its directory
+      authorized_key:
+        user: opsb
+        path: /etc/ssh/keys/opsb
+        key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic05"
+    - name: Key removal
+      authorized_key:
+        user: opsa
+        state: absent
+        key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic06"
+    - name: Only these keys
+      authorized_key:
+        user: opsb
+        exclusive: true
+        key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic07"
+    - name: Keys from a URL
+      authorized_key:
+        user: opsb
+        key: https://example.com/opsb.keys
+    - name: Firewall port
+      ansible.posix.firewalld:
+        port: 8080/tcp
+        permanent: true
+        state: enabled
+    - name: A command
+      command: /usr/bin/webapp-init
+    - name: A message
+      debug:
+        msg: done
+  handlers:
+    - name: restart web
+      service:
+        name: webapp
+        state: restarted

@@ -1585,6 +1585,18 @@ def rc_file(repo, commit, path):
         return None
 
 
+def exit_note(e):
+    """How a helper program failed, for a refusal: never its output, which
+    holds local paths."""
+    if isinstance(e, subprocess.CalledProcessError):
+        if e.returncode < 0:
+            return f"ended by signal {-e.returncode}"
+        return f"exit status {e.returncode}"
+    if isinstance(e, OSError):
+        return f"not started, errno {e.errno}"
+    return "exit status 0, output not understood"
+
+
 def root_test_inventory(repo, commit):
     """Test harnesses and Linux-only suites of the root crate at `commit`.
 
@@ -1598,8 +1610,8 @@ def root_test_inventory(repo, commit):
             ["git", "-C", repo, "archive", "--format=tar", commit],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
         ).stdout
-    except (OSError, subprocess.CalledProcessError):
-        raise Invalid(f"{where}: cannot read commit {commit} from {repo} "
+    except (OSError, subprocess.CalledProcessError) as e:
+        raise Invalid(f"{where}: cannot read commit {commit} from {repo}: git archive: {exit_note(e)} "
                       "(run the checker from a clone that contains the candidate commit)")
     with tempfile.TemporaryDirectory(prefix="sinter-root-inventory-") as tmp:
         try:
@@ -1612,8 +1624,8 @@ def root_test_inventory(repo, commit):
                  "--manifest-path", os.path.join(tmp, "Cargo.toml")],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True,
             ).stdout)
-        except (OSError, subprocess.CalledProcessError, ValueError):
-            raise Invalid(f"{where}: cargo metadata failed at commit {commit}")
+        except (OSError, subprocess.CalledProcessError, ValueError) as e:
+            raise Invalid(f"{where}: cargo metadata failed at commit {commit}: {exit_note(e)}")
         root = os.path.realpath(tmp)
         pkgs = [p for p in meta.get("packages", [])
                 if os.path.realpath(os.path.dirname(p.get("manifest_path", ""))) == root]

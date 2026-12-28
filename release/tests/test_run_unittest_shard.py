@@ -195,5 +195,33 @@ class Records(unittest.TestCase):
         self.assertEqual(sorted(set(expected) - ids), [])
 
 
+class ReasonsAtOnce(unittest.TestCase):
+    def test_the_reason_is_written_before_the_next_test_runs(self):
+        out, seen = io.StringIO(), []
+
+        class T(unittest.TestCase):
+            def test_1_fails(self):
+                self.fail("reason-one")
+
+            def test_2_raises(self):
+                seen.append(out.getvalue())
+                raise OSError("reason-two")
+
+            def test_3_subtest(self):
+                seen.append(out.getvalue())
+                with self.subTest(n=7):
+                    self.fail("reason-three")
+
+            def test_4_passes(self):
+                seen.append(out.getvalue())
+
+        suite = unittest.TestSuite(T(n) for n in ("test_1_fails", "test_2_raises", "test_3_subtest", "test_4_passes"))
+        res = unittest.TextTestRunner(stream=out, resultclass=rus._Recorder).run(suite)
+        for text, reason in zip(seen, ("reason-one", "reason-two", "reason-three")):
+            self.assertIn(reason, text)
+        self.assertEqual((len(res.failures), len(res.errors)), (2, 1))
+        self.assertEqual([r["outcome"] for r in res.records.values()], ["fail", "error", "fail", "pass"])
+
+
 if __name__ == "__main__":
     unittest.main()

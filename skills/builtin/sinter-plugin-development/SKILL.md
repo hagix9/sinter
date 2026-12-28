@@ -55,9 +55,20 @@ checks it without a server, `package.sh` packages and signs it).
 
 External HTTPS APIs (v1.22.0+): a package with `compat.plugin_format = 2` and
 `transport = "https"` describes requests to a web API. Sinter checks,
-describes, installs and verifies it. **No operation of it can run**: a recipe that
-names it is refused, nothing is sent, no credential is read. Do not present it as a
-way to manage a service. Its `read` entries are the author's declaration, not a
+describes, installs and verifies it. **The released Sinter runs no operation of it**: a
+recipe that names it is refused, nothing is sent, no credential is read. A Sinter built
+with the cargo feature `api` (v1.25.0+) compares: `sinter validate`, `plan` and `audit`
+with `--api PROFILE`, `GET` only, profile in
+`~/.config/sinter/api.toml`. With `bearer` it reads public HTTPS hosts. With `aws-sigv4`
+it reads only S3 and only from an AWS Emulator on the same machine (`emulator =
+"https://127.0.0.1:PORT"`, keys made by the emulator); there is no way to reach AWS, so
+never put an AWS key there. MCP, the tunnel and the runner refuse it always, and `apply` too,
+except in a build with the cargo feature `api-emulator-write`: `sinter apply --api PROFILE`
+then makes, changes and deletes S3 buckets of that emulator only (profile keys
+`attest_writes`, `allow_delete`). Map only a code that
+proves absence to `absent`: when the service cannot tell "missing" from "not permitted",
+leave it out, and the result is `not_determined`. Do
+not present it as a way to change a real service. Its `read` entries are the author's declaration, not a
 proof. `aws` and `cloudflare` are reserved ids. Sample:
 `examples/plugin-starter-api/`.
 
@@ -218,7 +229,7 @@ not implemented in this Sinter:
 - A typed SQL channel.
 - A public plugin registry, downloading plugins, the nginx/apache kind of file
   format 2 (`config`, `expand`) for third-party plugins, and `sinter plugin test`.
-- Running the operations of an external HTTPS API plugin.
+- Changing anything through an external HTTPS API plugin.
 - Exposing plugin types through MCP or the tunnel.
 
 Do not describe any of these as usable. If a product is not covered by a

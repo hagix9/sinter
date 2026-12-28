@@ -3,13 +3,13 @@ title: Resource Reference
 description: All built-in Sinter resource types implemented in v1.24.0.
 ---
 
-Sinter v1.24.0 implements twenty-four built-in resource types (`selinux_boolean` is new in v1.22.0; `postgresql_role` is new in v1.5.1; `systemd_timer` and `nm_connection` are new in v1.15.0; `file_merge`, `dnf_repository`, `dnf_module`, `crypto_policy`, `sysctl`, `hostname`, `tuned`, `timezone`, `locale` and `kernel_module` are new in v1.16.0; `ini_file` and the `dnf_repository` options are new in v1.19.0); [Resource Plugins](/en/reference/resource-plugins/) can add more. Parameters below are the
+Sinter v1.24.0 implements twenty-six built-in resource types (`selinux_fcontext` and `selinux_port` are new in v1.25.0; `selinux_boolean` is new in v1.22.0; `postgresql_role` is new in v1.5.1; `systemd_timer` and `nm_connection` are new in v1.15.0; `file_merge`, `dnf_repository`, `dnf_module`, `crypto_policy`, `sysctl`, `hostname`, `tuned`, `timezone`, `locale` and `kernel_module` are new in v1.16.0; `ini_file` and the `dnf_repository` options are new in v1.19.0); [Resource Plugins](/en/reference/resource-plugins/) can add more. Parameters below are the
 complete supported set — unknown `with` fields are schema errors.
 
 | Type | Purpose | Key parameters |
 |------|---------|----------------|
-| [file](/en/reference/resources/file/) | Regular file content + metadata | `path`, `state`, `content`/`source`, `owner`, `group`, `mode` |
-| [directory](/en/reference/resources/directory/) | Directory presence + metadata | `path`, `state`, `owner`, `group`, `mode`, `parents` |
+| [file](/en/reference/resources/file/) | Regular file content + metadata | `path`, `state`, `content`/`source`/`url`, `owner`, `group`, `mode` |
+| [directory](/en/reference/resources/directory/) | Directory presence + metadata | `path`, `state`, `owner`, `group`, `mode`, `parents`, `archive` |
 | [link](/en/reference/resources/link/) | Symbolic links | `path`, `target`, `state` |
 | [template](/en/reference/resources/template/) | Rendered controller-side templates | `path`, `source`, `vars`, `mode` |
 | [command](/en/reference/resources/command/) | Exact-argv program execution | `program`, `args`, `creates`/`removes`, `changed_when`, `register` |
@@ -29,6 +29,8 @@ complete supported set — unknown `with` fields are schema errors.
 | [tuned](/en/reference/resources/tuned/) | The selected TuneD profile (since v1.16.0) | `profile` / `recommended` / `state: off`, `verify` |
 | [timezone](/en/reference/resources/timezone/) | The system time zone (since v1.16.0) | `name` |
 | [selinux_boolean](/en/reference/resources/selinux_boolean/) | One SELinux boolean, runtime and persistent (new in v1.22.0) | `name`, `value`, `persist` |
+| [selinux_fcontext](/en/reference/resources/selinux_fcontext/) | One local SELinux file context rule, and the labels of existing files (new in v1.25.0) | `target`, `setype`, `file_type`, `relabel`, `state` |
+| [selinux_port](/en/reference/resources/selinux_port/) | The SELinux type of one port or range (new in v1.25.0) | `port`, `protocol`, `setype`, `state` |
 | [locale](/en/reference/resources/locale/) | The system default locale (since v1.16.0) | `lang`, `lc` |
 | [kernel_module](/en/reference/resources/kernel_module/) | A kernel module loaded now and at boot, or blacklisted (since v1.16.0) | `name`, `state`, `runtime`, `persist` |
 | [postgresql_role](/en/reference/resources/postgresql_role/) | Role of a local PostgreSQL server (since v1.5.1) | `name`, `state`, `login`, `superuser`, …, `connection_limit`, `password_verifier` |

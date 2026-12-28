@@ -30,6 +30,7 @@ enum BackupCommand {
     /// copy is checked, the new file is prepared beside the destination, the
     /// present file is backed up, and only then is it replaced, in one step.
     /// No service is reloaded or restarted.
+    #[command(after_long_help = sinter::applylock::LIMITS)]
     Restore(Box<PutBackArgs>),
 }
 
@@ -121,6 +122,16 @@ struct PutBackArgs {
     /// results. Never file content.
     #[arg(short = 'd', long, action = clap::ArgAction::Count)]
     detail: u8,
+    /// Wait up to SECONDS (at most 3600) for an apply or restore that is
+    /// active on the host. Default 0: refused at once (exit 3,
+    /// host_lock_busy).
+    #[arg(long, value_name = "SECONDS", default_value_t = 0,
+          value_parser = clap::value_parser!(u32).range(0..=3600))]
+    host_lock_wait: u32,
+    /// Restore without a lock on a host that cannot give one, as `sinter
+    /// apply --allow-no-host-lock`.
+    #[arg(long)]
+    allow_no_host_lock: bool,
     #[command(flatten)]
     at: HostArgs,
 }
@@ -461,13 +472,33 @@ fn restore(a: &PutBackArgs) -> Result<u8> {
         }
         question(p, mode, w)
     };
+    let lock = sinter::applylock::Request::new(sinter::backup::new_run_id())
+        .wait(a.host_lock_wait)
+        .allow_unavailable(a.allow_no_host_lock);
     let done = br::restore(
         options(&a.at, Mode::Apply, r.spec),
         &req,
+        &lock,
         &mut keys,
         &mut ask,
-    )?;
-    let (backup, notes, checks) = match &done {
+    );
+    let done = match done {
+        Err(e) if json && e.code.is_some() => {
+            let mut v = crate::execution_error_json(&e);
+            v["schema"] = "sinter-backup-restore/1".into();
+            // Refused before anything was changed, or not known.
+            let refused = e.kind == sinter::error::ErrorKind::Connect;
+            v["restored"] = if refused {
+                false.into()
+            } else {
+                serde_json::Value::Null
+            };
+            out(&format!("{v:#}\n"))?;
+            return Err(e);
+        }
+        done => done?,
+    };
+    let (backup, notes, checks, lock) = match &done {
         Outcome::Declined => {
             if json {
                 let v = serde_json::json!({
@@ -485,6 +516,7 @@ fn restore(a: &PutBackArgs) -> Result<u8> {
             backup,
             notes,
             checks,
+            lock,
         } => (
             backup,
             notes,
@@ -492,21 +524,31 @@ fn restore(a: &PutBackArgs) -> Result<u8> {
                 .iter()
                 .map(|c| c.split('\t').map(sanitize_line).collect::<Vec<_>>())
                 .collect::<Vec<_>>(),
+            lock,
         ),
     };
+    for n in lock.notes_before() {
+        eprintln!("sinter: note: {}", sanitize_line(&n));
+    }
+    for n in lock.notes_after() {
+        eprintln!("sinter: warning: {}", sanitize_line(&n));
+    }
     let entry = backup.as_ref().and_then(|b| b.entries.first());
     let kept = entry.and_then(|e| e.destination.clone());
     let Some(p) = seen else {
         return Err(SinterError::apply("the restore was not shown"));
     };
     if json {
-        let v = serde_json::json!({
+        let mut v = serde_json::json!({
             "schema": "sinter-backup-restore/1", "restored": true, "host": r.place.host,
             "path": p.path, "from": p.copy, "type": p.kind, "encrypted": p.encrypted,
             "present_file_kept_at": kept,
             "present_file_status": entry.map(|e| e.status.label()),
             "approval": approval.json(), "notes": notes, "checks": checks,
         });
+        if lock.notable() {
+            v["host_lock"] = lock.to_json();
+        }
         out(&format!("{v:#}\n"))?;
         return Ok(0);
     }

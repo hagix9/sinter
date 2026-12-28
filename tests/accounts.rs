@@ -385,7 +385,8 @@ fn unsupported_fields_are_rejected() {
         // `password_hash` is supported since Phase D, as a secret reference
         // only (tests/password_hash.rs): a bare value is a schema error there.
         "locked",
-        "expires",
+        // `expires` is supported since v1.25.0 (tests/user_expires.rs): a value
+        // that is no date is a schema error of its own there.
         "ssh_keys",
         "move_home",
         "remove_home",

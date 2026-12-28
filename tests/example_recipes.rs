@@ -55,6 +55,7 @@ fn every_example_recipe_loads() {
         "start",
         "multihost",
         "recipes",
+        "from-ansible",
         "bundles/postgresql-pgdg17",
         "bundles/site",
         "bundles/site/os",

@@ -1,0 +1,36 @@
+# Synthetic playbook written for the Sinter converter tests: administrators
+# (one of the four samples measured first).
+- name: Administrators
+  hosts: all
+  become: true
+  vars:
+    admins:
+      - { name: alice, uid: 2001, key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic02 alice@example.invalid" }
+      - { name: bob, uid: 2002, key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic03 bob@example.invalid" }
+  tasks:
+    - name: Operators group
+      ansible.builtin.group:
+        name: ops
+        gid: 2000
+    - name: Accounts
+      ansible.builtin.user:
+        name: "{{ item.name }}"
+        uid: "{{ item.uid }}"
+        groups: ops
+        append: true
+        shell: /bin/bash
+      loop: "{{ admins }}"
+      loop_control:
+        label: "{{ item.name }}"
+    - name: SSH keys
+      ansible.posix.authorized_key:
+        user: "{{ item.name }}"
+        key: "{{ item.key }}"
+        state: present
+      loop: "{{ admins }}"
+    - name: Sudo rule
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/ops
+        content: "%ops ALL=(ALL) ALL\n"
+        mode: "0440"
+        validate: /usr/sbin/visudo -cf %s

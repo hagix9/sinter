@@ -1,0 +1,136 @@
+# Tomcat from the archive of its maker, with an account, settings and data of
+# its own (Rocky Linux, RHEL and AlmaLinux 9 / 10, Ubuntu 24.04 / 26.04). For
+# playbooks with get_url or unarchive, a recursive change of the owner, a link
+# to the version in use, an init script and wait_for. Other programs that come
+# as a tar archive work the same way.
+#
+# What is different here:
+#   * The program directory belongs to root and is not changed after it was
+#     unpacked: the service can read it (group tomcat), not rewrite it. So
+#     no recursive change of the owner is needed. A file written into it
+#     would be a difference that stops the next run.
+#   * Settings are in /etc/tomcat, and what Tomcat writes is in /var/lib/tomcat
+#     (CATALINA_BASE).
+#   * A new version is a new directory: change the version and the digest. The
+#     link changes in one step, and the old version stays for the way back.
+#
+# Apache publishes a SHA-512. Check it once and write down the SHA-256 of the
+# file you checked: sha256sum apache-tomcat-*.tar.gz
+version: 1
+
+vars:
+  tomcat_version: { value: "10.1.63" }
+  tomcat_sha256: { value: "3672298a13a4ae32ea0608cf90a570e1ee1b7301395af088178dc5c91383d72a" }
+
+resources:
+  - id: java
+    type: package
+    with: { name: java-21-openjdk-headless, state: present }
+    when: 'facts.os.family == "redhat"'
+
+  - id: java_debian
+    type: package
+    with: { name: openjdk-21-jre-headless, state: present }
+    when: 'facts.os.family == "debian"'
+
+  - id: group
+    type: group
+    with: { name: tomcat, system: true }
+
+  - id: account
+    type: user
+    depends_on: [group]
+    with: { name: tomcat, group: tomcat, system: true, shell: /usr/sbin/nologin, home: /var/lib/tomcat }
+
+  - id: dist
+    type: directory
+    with: { path: /opt/dist, owner: root, group: root, mode: "0755" }
+
+  - id: archive
+    type: file
+    depends_on: [dist]
+    with:
+      path: "/opt/dist/apache-tomcat-{{ vars.tomcat_version }}.tar.gz"
+      url: "https://archive.apache.org/dist/tomcat/tomcat-10/v{{ vars.tomcat_version }}/bin/apache-tomcat-{{ vars.tomcat_version }}.tar.gz"
+      sha256: "{{ vars.tomcat_sha256 }}"
+      owner: root
+      group: root
+      mode: "0644"
+
+  - id: program
+    type: directory
+    depends_on: [archive, account]
+    with:
+      path: "/opt/apache-tomcat-{{ vars.tomcat_version }}"
+      archive: "/opt/dist/apache-tomcat-{{ vars.tomcat_version }}.tar.gz"
+      sha256: "{{ vars.tomcat_sha256 }}"
+      strip_top: true
+      owner: root
+      group: tomcat
+
+  - id: in_use
+    type: link
+    depends_on: [program]
+    notify: [restart_tomcat]
+    with: { path: /opt/tomcat, target: "/opt/apache-tomcat-{{ vars.tomcat_version }}" }
+
+  - id: base
+    type: directory
+    with: { path: "{{ item.path }}", owner: "{{ item.owner }}", group: tomcat, mode: "0750" }
+    depends_on: [account]
+    loop:
+      - { path: /etc/tomcat, owner: root }
+      - { path: /var/lib/tomcat, owner: root }
+      - { path: /var/lib/tomcat/webapps, owner: root }
+      - { path: /var/lib/tomcat/logs, owner: tomcat }
+      - { path: /var/lib/tomcat/temp, owner: tomcat }
+      - { path: /var/lib/tomcat/work, owner: tomcat }
+
+  - id: base_conf
+    type: link
+    depends_on: [base]
+    with: { path: /var/lib/tomcat/conf, target: /etc/tomcat }
+
+  - id: settings
+    type: file
+    depends_on: [base]
+    notify: [restart_tomcat]
+    with: { path: "/etc/tomcat/{{ item }}", source: "files/tomcat-{{ item }}", owner: root, group: tomcat, mode: "0640" }
+    loop: [server.xml, web.xml]
+
+  - id: unit
+    type: file
+    notify: [restart_tomcat]
+    with:
+      path: /etc/systemd/system/tomcat.service
+      content: |
+        [Unit]
+        Description=Apache Tomcat
+        After=network.target
+
+        [Service]
+        User=tomcat
+        Group=tomcat
+        Environment=CATALINA_HOME=/opt/tomcat CATALINA_BASE=/var/lib/tomcat
+        ExecStart=/bin/sh /opt/tomcat/bin/catalina.sh run
+        SuccessExitStatus=143
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+      group: root
+      mode: "0644"
+
+  - id: service
+    type: service
+    depends_on: [unit, settings, base_conf, in_use]
+    with: { name: tomcat, state: running, enabled: true }
+
+handlers:
+  - id: restart_tomcat
+    service: tomcat
+    action: restart
+
+# Instead of a task that waits for the port: `sinter audit` looks.
+checks:
+  port: { type: port, port: 8080, service: tomcat }

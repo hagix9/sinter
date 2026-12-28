@@ -1,0 +1,194 @@
+{
+  "complete": false,
+  "items": [
+    {
+      "ids": [
+        "group-ops"
+      ],
+      "index": 1,
+      "kind": "task",
+      "line": 11,
+      "module": "ansible.builtin.group",
+      "name": "Operators group",
+      "notes": [
+        {
+          "code": "gid_never_renumbered",
+          "text": "Ansible renumbers an existing group to the declared gid; Sinter refuses a gid mismatch instead of changing it."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "user-alice",
+        "user-bob"
+      ],
+      "index": 2,
+      "kind": "task",
+      "line": 15,
+      "module": "ansible.builtin.user",
+      "name": "Accounts",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        },
+        {
+          "code": "uid_never_changed",
+          "text": "Ansible renumbers an existing user to the declared uid; Sinter refuses a uid mismatch instead of changing it."
+        },
+        {
+          "code": "loop_expanded",
+          "text": "The loop over a literal list was written out: one resource per iteration, in the list's order. Sinter stops at the first one that fails; Ansible runs the remaining iterations."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "home_created_for_existing_user",
+          "detail": null,
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "dir-home-alice-ssh",
+        "merge-home-alice-ssh-authorized-keys",
+        "dir-home-bob-ssh",
+        "merge-home-bob-ssh-authorized-keys"
+      ],
+      "index": 3,
+      "kind": "task",
+      "line": 25,
+      "module": "ansible.posix.authorized_key",
+      "name": "SSH keys",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        },
+        {
+          "code": "authorized_key_exact_line",
+          "text": "file_merge declares the exact line; other keys in the file stay. A line that already holds the same key with another comment or other options is not replaced: remove it if its options must not apply any more."
+        },
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        },
+        {
+          "code": "loop_expanded",
+          "text": "The loop over a literal list was written out: one resource per iteration, in the list's order. Sinter stops at the first one that fails; Ansible runs the remaining iterations."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "authorized_key_home_assumed",
+          "detail": "Ansible asks the host for the home directory; the recipe assumes it below /home. Check the path",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "file-etc-sudoers-d-ops"
+      ],
+      "index": 4,
+      "kind": "task",
+      "line": 31,
+      "module": "ansible.builtin.copy",
+      "name": "Sudo rule",
+      "notes": [
+        {
+          "code": "validate_converted",
+          "text": "validate was converted from Ansible's '<program> <arguments> %s' form: Sinter runs the same argv (no shell) with its staged file as the last argument and publishes only on exit 0. Sinter's default timeout of 300 seconds applies."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    }
+  ],
+  "next_steps": [
+    "sinter validate 15-users.recipe.yaml",
+    "sinter plan <recipe> --host <test host> (add --sudo when the play used become); review every change",
+    "convert or rewrite every partial and unconverted item by hand before relying on the recipe",
+    "sinter apply, then sinter audit"
+  ],
+  "play_notes": [
+    {
+      "code": "hosts_not_converted",
+      "play": 1,
+      "text": "hosts was not converted to targets; run with --host or add targets for an inventory."
+    },
+    {
+      "code": "vars_not_converted",
+      "play": 1,
+      "text": "Play vars did not become recipe variables: a plain reference to a literal one was replaced by its value, and a task that needs any other is unconverted."
+    },
+    {
+      "code": "run_with_sudo",
+      "play": 1,
+      "text": "The play uses become: run sinter plan, apply and audit with --sudo."
+    }
+  ],
+  "recipe": "15-users.recipe.yaml",
+  "recipe_sha256": "aca39e5276d1858c9944ace73308343234077237a201e23a51e4b37640a90ad8",
+  "schema": "sinter-ansible-convert-report/1",
+  "semantic_notes": [
+    {
+      "code": "candidate_only",
+      "text": "The recipe is a candidate. It was not applied and nothing was contacted. A converted task declares the same end state as the Ansible task; it is not proof that the playbook and the recipe behave the same on every host."
+    },
+    {
+      "code": "no_jinja2",
+      "text": "Jinja2 was never evaluated. Only a plain reference to a literal play variable or to the item of a literal loop was looked up in the playbook; a task with any other Jinja2 is unconverted."
+    },
+    {
+      "code": "fail_fast",
+      "text": "Sinter stops at the first failed resource; Ansible's ignore_errors, rescue and per-host continuation are not reproduced."
+    },
+    {
+      "code": "no_variable_precedence",
+      "text": "Inventories, group_vars, host_vars, variable files and --extra-vars were not read. A play variable is used only when nothing in the playbook can override it."
+    },
+    {
+      "code": "module_resolution",
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe, kernel_blacklist, sefcontext and seport); a local library/ or collection override was not detected."
+    }
+  ],
+  "source": {
+    "file": "15-users.yml",
+    "sha256": "261779ccd6d2fc2be51d2f7611eab18f74befe425d04ec503258eaab6378735d"
+  },
+  "summary": {
+    "converted": 2,
+    "items": 4,
+    "kinds": {
+      "block": 0,
+      "handler": 0,
+      "import_playbook": 0,
+      "include": 0,
+      "role": 0,
+      "task": 4
+    },
+    "levels": {
+      "confirmed_on_host": "not_checked",
+      "purpose_reached": "not_checked",
+      "same_meaning": 2,
+      "written": 4
+    },
+    "partial": 2,
+    "unconverted": 0
+  },
+  "validation": "passed"
+}

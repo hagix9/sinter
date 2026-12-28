@@ -505,7 +505,16 @@ pub fn check(f: &ApiFiles<'_>) -> std::result::Result<ApiPlugin, Problems> {
         file: f.plugin_shown,
         problems: &mut problems,
     };
-    let needed = needed_capabilities(&catalog.file);
+    let mut needed = needed_capabilities(&catalog.file);
+    if let Some(t) = plugin.types.iter().find(|t| t.read_only) {
+        needed.push((
+            "api.read_only@1",
+            format!("type {} is read_only", q(&t.name)),
+        ));
+    }
+    if let Some(t) = plugin.types.iter().find(|t| !t.within.is_empty()) {
+        needed.push(("api.within@1", format!("type {} has within", q(&t.name))));
+    }
     for (name, why) in &needed {
         if !requires.contains(*name) {
             r.at(
@@ -609,6 +618,15 @@ fn needed_capabilities(c: &ApiCatalogFile) -> Vec<(&'static str, String)> {
         out.push((
             "api.body.xml@1",
             format!("operation {} sends or reads XML", q(&o.id)),
+        ));
+    }
+    if let Some(o) =
+        c.op.iter()
+            .find(|o| o.extract.as_ref().is_some_and(|e| e.list.is_some()))
+    {
+        out.push((
+            "api.list@1",
+            format!("operation {} reads one element of a list", q(&o.id)),
         ));
     }
     if let Some(o) =
@@ -838,7 +856,10 @@ fn check_catalog(file: ApiCatalogFile, r: &mut Report<'_>, warnings: &mut Vec<St
 }
 
 /// A host name of the catalog; `{bind.x}` only as one whole label.
-fn host_name(name: &str, binds: &BTreeMap<String, Class>) -> std::result::Result<(), String> {
+pub(super) fn host_name(
+    name: &str,
+    binds: &BTreeMap<String, Class>,
+) -> std::result::Result<(), String> {
     if name.contains(':') || name.contains('/') || name.contains('@') {
         return Err(
             "only a DNS name is allowed: no scheme, port, path, user or IPv6 address".into(),
@@ -1709,6 +1730,9 @@ fn check_answers(
                 "extract does not fit success: a pointer needs json_equals or json_object, xml needs xml_root",
             );
         }
+        if let Some(l) = &e.list {
+            check_list(o, l, item, want == Some(BodyKind::Json), r);
+        }
         let is_enum = e.as_ == "enum";
         if !matches!(
             e.as_.as_str(),
@@ -1751,6 +1775,58 @@ fn check_answers(
                 }
             }
             None => {}
+        }
+    }
+}
+
+/// `extract.list`: the pointers, a proof that the answer is complete, and
+/// what each element must be. The request must filter by the same values.
+fn check_list(o: &ApiOpDef, l: &ListDef, item: &str, json: bool, r: &mut Report<'_>) {
+    if !json || o.class != "observe" {
+        r.at(
+            item,
+            "extract.list is only for an observe operation with extract.pointer (a pointer inside the element)",
+        );
+    }
+    for (key, p) in [
+        ("at", Some(&l.at)),
+        ("total", l.total.as_ref()),
+        ("pages", l.pages.as_ref()),
+    ] {
+        if p.is_some_and(|p| !value::pointer_ok(p)) {
+            r.at(
+                item,
+                format!("extract.list.{}: this is not a JSON Pointer", key),
+            );
+        }
+    }
+    if l.total.is_none() && l.pages.is_none() {
+        r.at(
+            item,
+            "extract.list needs total, pages or both: without them an incomplete answer looks complete",
+        );
+    }
+    if l.same.is_empty() || l.same.len() > MAX_QUERY {
+        r.at(
+            item,
+            format!("extract.list.same needs 1 to {} entries", MAX_QUERY),
+        );
+    }
+    for (p, v) in &l.same {
+        if !value::pointer_ok(p) {
+            r.at(
+                item,
+                format!("extract.list.same: {} is not a JSON Pointer", q(p)),
+            );
+        }
+        if value::whole(v).is_err() || !o.query.values().any(|x| x == v) {
+            r.at(
+                item,
+                format!(
+                    "extract.list.same: {} must be a value of query, so that the request asks for exactly these elements",
+                    q(v)
+                ),
+            );
         }
     }
 }
@@ -2130,6 +2206,20 @@ fn check_type(
         }
     }
 
+    for (field, bind) in &t.within {
+        let is_name = |c: Option<&Class>| matches!(c, Some(Class::Name(_)));
+        if !is_name(fields.get(field)) || !is_name(cat.binds.get(bind)) {
+            r.at(
+                item,
+                format!(
+                    "within: {} = {} needs a field and a binding of the class name",
+                    q(field),
+                    q(bind)
+                ),
+            );
+        }
+    }
+
     let mut ops: BTreeSet<&str> = BTreeSet::new();
     let mut effective: BTreeSet<String> = BTreeSet::new();
     if t.precheck.len() > MAX_PRECHECKS {
@@ -2163,6 +2253,9 @@ fn check_type(
         if !lower_ident(&f.name, 32) || !facet_names.insert(&f.name) {
             r.at(item, "name must be different for every facet of the type (a-z, 0-9 and _, beginning with a letter)");
         }
+        if t.read_only && !f.ensure.is_empty() {
+            r.at(item, "ensure is not allowed in a type with read_only");
+        }
         let mut ensure_ops = Vec::new();
         for (state, op) in &f.ensure {
             if let Some(o) = find_op(cat, op, "mutate", item, &format!("ensure.{}", q(state)), r) {
@@ -2181,7 +2274,7 @@ fn check_type(
         let rep = reports(o);
         match &rep.value {
             Some(v) => {
-                check_value_facet(f, v, &rep, &fields, item, r);
+                check_value_facet(f, t.read_only, v, &rep, &fields, item, r);
                 if let Some(w) = want_field {
                     for e in ensure_ops {
                         if !cat.slots(&e.id).contains_key(w) {
@@ -2194,7 +2287,7 @@ fn check_type(
                 }
             }
             None => {
-                check_state_facet(f, &rep, &fields, item, r);
+                check_state_facet(f, t.read_only, &rep, &fields, item, r);
                 if let Some(w) = want_field {
                     let values = match fields.get(w) {
                         Some(Class::Enum(v)) => v.clone(),
@@ -2293,6 +2386,7 @@ fn check_type(
 
 fn check_state_facet(
     f: &ApiFacetDef,
+    read_only: bool,
     rep: &Reports,
     fields: &BTreeMap<String, Class>,
     item: &str,
@@ -2322,7 +2416,7 @@ fn check_state_facet(
                     names(&rep.states)
                 ),
             );
-        } else if !f.ensure.contains_key(w) {
+        } else if !read_only && !f.ensure.contains_key(w) {
             r.at(
                 item,
                 format!("ensure has no operation for the wanted state \"{}\"", w),
@@ -2346,6 +2440,7 @@ fn check_state_facet(
 
 fn check_value_facet(
     f: &ApiFacetDef,
+    read_only: bool,
     class: &str,
     rep: &Reports,
     fields: &BTreeMap<String, Class>,
@@ -2374,7 +2469,7 @@ fn check_value_facet(
             ),
         );
     }
-    if f.ensure.is_empty() {
+    if f.ensure.is_empty() && !read_only {
         r.at(
             item,
             "ensure needs an operation for absent, differs or both",

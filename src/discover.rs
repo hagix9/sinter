@@ -1929,7 +1929,7 @@ pub mod hints;
 pub mod rpm;
 
 #[path = "discover_md5.rs"]
-mod md5;
+pub(crate) mod md5;
 
 #[path = "discover_inventory.rs"]
 pub mod inventory_candidate;

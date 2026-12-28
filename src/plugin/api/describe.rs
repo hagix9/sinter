@@ -10,6 +10,47 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The one line every view of an API plugin carries.
 pub const NOT_EXECUTABLE: &str = "No operation of this plugin can run in this Sinter: it has no HTTPS operations. The files were read and checked; no host was contacted and no credential was read.";
 
+/// The same line of a Sinter with the feature `api` for a plugin it can read
+/// with.
+pub const READABLE: &str = "This Sinter can read with this plugin: `sinter validate`, `plan` and `audit` with --api PROFILE send its GET operations. It cannot send any other operation. Here the files were only read and checked; no host was contacted and no credential was read.";
+
+/// The same for a plugin with `aws-sigv4`.
+#[cfg(feature = "api-emulator-write")]
+pub const READABLE_EMULATOR: &str = "This Sinter can use this plugin only with an AWS Emulator on this machine (S3 only), never with AWS: `sinter validate`, `plan` and `audit` with --api PROFILE send its GET operations, and `sinter apply` with a profile that admits it can make, change and delete a bucket there. It cannot send any other operation. Here the files were only read and checked; no host was contacted and no credential was read.";
+#[cfg(not(feature = "api-emulator-write"))]
+pub const READABLE_EMULATOR: &str = "This Sinter can read with this plugin only from an AWS Emulator on this machine (S3 only), never from AWS: `sinter validate`, `plan` and `audit` with --api PROFILE send its GET operations. It cannot send any other operation. Here the files were only read and checked; no host was contacted and no credential was read.";
+
+/// `read only` when this build has every capability the plugin needs, else
+/// `not available`.
+pub fn execution(requires_core: &[String]) -> &'static str {
+    let have = |c: &String| {
+        CAPABILITIES
+            .iter()
+            .any(|k| k.execution && format!("{}@{}", k.name, k.version) == *c)
+    };
+    if requires_core.iter().all(have) {
+        "read only"
+    } else {
+        "not available"
+    }
+}
+
+/// The same for the bytes of an installed plugin file that names the API
+/// transport; `None` for every other file.
+pub fn execution_of_file(bytes: &[u8]) -> Option<&'static str> {
+    if !super::is_api_plugin(bytes) {
+        return None;
+    }
+    let t: toml::Table = toml::from_str(std::str::from_utf8(bytes).ok()?).ok()?;
+    let needs = t.get("requires_core").and_then(toml::Value::as_array);
+    let needs: Option<Vec<String>> = needs.map(|l| {
+        l.iter()
+            .map(|v| v.as_str().unwrap_or_default().to_string())
+            .collect()
+    });
+    Some(needs.map_or("not available", |n| execution(&n)))
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CapabilityRow {
     /// `name@N`.
@@ -121,7 +162,7 @@ pub struct ApiTypeRow {
 pub struct ApiDescription {
     pub plugin_format: u32,
     pub transport: &'static str,
-    /// `not available` in this Sinter.
+    /// See [`execution`].
     pub execution: &'static str,
     pub auth: String,
     pub capabilities: Vec<CapabilityRow>,
@@ -276,7 +317,7 @@ pub fn describe(p: &ApiPlugin) -> ApiDescription {
     ApiDescription {
         plugin_format: super::FORMAT,
         transport: TRANSPORT,
-        execution: "not available",
+        execution: execution(&p.plugin.requires_core),
         auth: api.auth.clone(),
         capabilities: CAPABILITIES
             .iter()
@@ -353,10 +394,16 @@ pub fn text(d: &ApiDescription) -> String {
     };
     let mut t = format!(
         "External API plugin (format {}, transport {}). {}\n",
-        d.plugin_format, d.transport, NOT_EXECUTABLE
+        d.plugin_format,
+        d.transport,
+        match (d.execution, d.auth.as_str()) {
+            ("read only", "aws-sigv4") => READABLE_EMULATOR,
+            ("read only", _) => READABLE,
+            _ => NOT_EXECUTABLE,
+        }
     );
     t.push_str(
-        "Capabilities it needs (schema: this Sinter can check it; execution: it can run it):\n",
+        "Capabilities it needs (schema: this Sinter can check it; execution: it can read with it):\n",
     );
     for c in &d.capabilities {
         let yn = |b: bool| if b { "yes" } else { "no" };

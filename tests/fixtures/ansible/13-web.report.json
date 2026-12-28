@@ -1,0 +1,271 @@
+{
+  "complete": false,
+  "items": [
+    {
+      "ids": [
+        "pkg-nginx",
+        "pkg-openssl"
+      ],
+      "index": 1,
+      "kind": "task",
+      "line": 11,
+      "module": "ansible.builtin.dnf",
+      "name": "Install packages",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        },
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_list_split",
+          "text": "Ansible installs the list in one transaction; Sinter declares one package resource per name and stops at the first failure."
+        },
+        {
+          "code": "package_weak_deps_host_default",
+          "text": "install_weak_deps was not given: Ansible's dnf module then passes install_weak_deps=True and installs weak dependencies, while Sinter leaves the choice to the host's DNF configuration (dnf.conf). The result differs only on a host whose dnf.conf sets install_weak_deps=False; add install_weak_deps: true to the resource for Ansible's behaviour."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "dir-srv-www",
+        "dir-srv-www-example",
+        "dir-etc-nginx-snippets"
+      ],
+      "index": 2,
+      "kind": "task",
+      "line": 15,
+      "module": "ansible.builtin.file",
+      "name": "Create directories",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        },
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        },
+        {
+          "code": "loop_expanded",
+          "text": "The loop over a literal list was written out: one resource per iteration, in the list's order. Sinter stops at the first one that fails; Ansible runs the remaining iterations."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "file-etc-nginx-conf-d-site-conf"
+      ],
+      "index": 3,
+      "kind": "task",
+      "line": 26,
+      "module": "ansible.builtin.template",
+      "name": "Write the site",
+      "notes": [
+        {
+          "code": "template_rendered",
+          "text": "The template names literal play variables or the loop item only: the text Ansible writes for them became the content of a file. Change the values in the recipe from now on, or write a template resource with recipe variables."
+        },
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        },
+        {
+          "code": "handler_runs_at_end_of_apply",
+          "text": "Sinter runs notified handlers once at the end of apply; Ansible flushes them after pre_tasks, roles/tasks and post_tasks."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "file-etc-nginx-snippets-gzip-conf"
+      ],
+      "index": 4,
+      "kind": "task",
+      "line": 32,
+      "module": "ansible.builtin.template",
+      "name": "Write the gzip snippet",
+      "notes": [
+        {
+          "code": "copy_src_resolved",
+          "text": "src was looked up as Ansible looks it up for a playbook task (files/ beside the playbook, then the playbook's directory) when the recipe was converted; source names that file relative to the recipe. Sinter reads it again at plan and apply: keep the recipe and the file where they are."
+        },
+        {
+          "code": "template_static",
+          "text": "The template holds no Jinja2, so it became a file with the template as its source. Jinja2 added to it later would be copied as it is."
+        },
+        {
+          "code": "handler_runs_at_end_of_apply",
+          "text": "Sinter runs notified handlers once at the end of apply; Ansible flushes them after pre_tasks, roles/tasks and post_tasks."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "file-srv-www-example-health-html"
+      ],
+      "index": 5,
+      "kind": "task",
+      "line": 40,
+      "module": "ansible.builtin.copy",
+      "name": "Write the health page",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 6,
+      "kind": "task",
+      "line": 45,
+      "module": "ansible.posix.firewalld",
+      "name": "Open the firewall",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_module",
+          "detail": "Sinter's first-party plugin firewalld has firewalld.service, firewalld.port, firewalld.source and more; convert again with --firewalld-plugin to get its resources (the recipe then loads only where the plugin is installed)",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "svc-nginx"
+      ],
+      "index": 7,
+      "kind": "task",
+      "line": 51,
+      "module": "ansible.builtin.service",
+      "name": "Start nginx",
+      "notes": [
+        {
+          "code": "systemd_only",
+          "text": "Sinter manages systemd units only."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "handler-restart-nginx"
+      ],
+      "index": 8,
+      "kind": "handler",
+      "line": 57,
+      "module": "ansible.builtin.service",
+      "name": "Restart nginx",
+      "notes": [],
+      "play": 1,
+      "reasons": [],
+      "section": "handlers",
+      "status": "converted"
+    }
+  ],
+  "next_steps": [
+    "sinter validate 13-web.recipe.yaml",
+    "sinter plan <recipe> --host <test host> (add --sudo when the play used become); review every change",
+    "convert or rewrite every partial and unconverted item by hand before relying on the recipe",
+    "sinter apply, then sinter audit"
+  ],
+  "play_notes": [
+    {
+      "code": "hosts_not_converted",
+      "play": 1,
+      "text": "hosts was not converted to targets; run with --host or add targets for an inventory."
+    },
+    {
+      "code": "vars_not_converted",
+      "play": 1,
+      "text": "Play vars did not become recipe variables: a plain reference to a literal one was replaced by its value, and a task that needs any other is unconverted."
+    },
+    {
+      "code": "run_with_sudo",
+      "play": 1,
+      "text": "The play uses become: run sinter plan, apply and audit with --sudo."
+    }
+  ],
+  "recipe": "13-web.recipe.yaml",
+  "recipe_sha256": "e3c165ffbdd3e5965c035f3cf02332ec486e2d312ddec22f7f03ebbb31ae097c",
+  "schema": "sinter-ansible-convert-report/1",
+  "semantic_notes": [
+    {
+      "code": "candidate_only",
+      "text": "The recipe is a candidate. It was not applied and nothing was contacted. A converted task declares the same end state as the Ansible task; it is not proof that the playbook and the recipe behave the same on every host."
+    },
+    {
+      "code": "no_jinja2",
+      "text": "Jinja2 was never evaluated. Only a plain reference to a literal play variable or to the item of a literal loop was looked up in the playbook; a task with any other Jinja2 is unconverted."
+    },
+    {
+      "code": "fail_fast",
+      "text": "Sinter stops at the first failed resource; Ansible's ignore_errors, rescue and per-host continuation are not reproduced."
+    },
+    {
+      "code": "no_variable_precedence",
+      "text": "Inventories, group_vars, host_vars, variable files and --extra-vars were not read. A play variable is used only when nothing in the playbook can override it."
+    },
+    {
+      "code": "module_resolution",
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe, kernel_blacklist, sefcontext and seport); a local library/ or collection override was not detected."
+    }
+  ],
+  "source": {
+    "file": "13-web.yml",
+    "sha256": "2f77cfc5593055681713bb06bc447c0804cf31b4cefaa332cf0cec2de8c08420"
+  },
+  "summary": {
+    "converted": 7,
+    "items": 8,
+    "kinds": {
+      "block": 0,
+      "handler": 1,
+      "import_playbook": 0,
+      "include": 0,
+      "role": 0,
+      "task": 7
+    },
+    "levels": {
+      "confirmed_on_host": "not_checked",
+      "purpose_reached": "not_checked",
+      "same_meaning": 7,
+      "written": 7
+    },
+    "partial": 0,
+    "unconverted": 1
+  },
+  "validation": "passed"
+}

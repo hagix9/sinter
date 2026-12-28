@@ -3,15 +3,15 @@ title: リソース
 description: リソースモデル — 共通フィールド、順序、依存関係、通知。
 ---
 
-リソースは目的の状態の単位です。v1.17.0 では 22 の組み込みタイプが実装されて
-います: `file`、`directory`、`link`、`template`、`command`、`package`、
+リソースは目的の状態の単位です。組み込みタイプは 26 種類
+です: `file`、`directory`、`link`、`template`、`command`、`package`、
 `service`、v1.15.0 で加わった
 [`systemd_timer`](/ja/reference/resources/systemd_timer/) と
 [`nm_connection`](/ja/reference/resources/nm_connection/)、ローカル Linux アカウントを扱う
 [`group`](/ja/reference/resources/group/) と
 [`user`](/ja/reference/resources/user/)、ローカルの PostgreSQL サーバーを扱う
 [`postgresql_role`](/ja/reference/resources/postgresql_role/)、v1.16.0 で加わった
-[`file_merge`](/ja/reference/resources/file_merge/)、[`dnf_repository`](/ja/reference/resources/dnf_repository/)、[`dnf_module`](/ja/reference/resources/dnf_module/)、[`crypto_policy`](/ja/reference/resources/crypto_policy/)、[`sysctl`](/ja/reference/resources/sysctl/)、[`hostname`](/ja/reference/resources/hostname/)、[`tuned`](/ja/reference/resources/tuned/)、[`timezone`](/ja/reference/resources/timezone/)、[`locale`](/ja/reference/resources/locale/)、[`kernel_module`](/ja/reference/resources/kernel_module/) です。v1.22.0 で [`selinux_boolean`](/ja/reference/resources/selinux_boolean/) を追加しました。v1.9.0 からは、
+[`file_merge`](/ja/reference/resources/file_merge/)、[`dnf_repository`](/ja/reference/resources/dnf_repository/)、[`dnf_module`](/ja/reference/resources/dnf_module/)、[`crypto_policy`](/ja/reference/resources/crypto_policy/)、[`sysctl`](/ja/reference/resources/sysctl/)、[`hostname`](/ja/reference/resources/hostname/)、[`tuned`](/ja/reference/resources/tuned/)、[`timezone`](/ja/reference/resources/timezone/)、[`locale`](/ja/reference/resources/locale/)、[`kernel_module`](/ja/reference/resources/kernel_module/) です。v1.19.0 で [`ini_file`](/ja/reference/resources/ini_file/)（INI 形式のファイルのキーだけを管理し、残りはそのまま残す）、v1.22.0 で [`selinux_boolean`](/ja/reference/resources/selinux_boolean/)、v1.25.0 で [`selinux_fcontext`](/ja/reference/resources/selinux_fcontext/) と [`selinux_port`](/ja/reference/resources/selinux_port/) を追加しました。v1.9.0 からは、
 `<plugin>.<name>` というタイプを追加する、データのみの
 [Resource Plugins](/ja/reference/resource-plugins/) もレシピで有効にできます。
 

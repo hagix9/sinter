@@ -638,7 +638,7 @@ impl Area {
                 "/etc/resolv.conf",
             ],
             "dnf_module" => &["/etc/dnf", "/etc/yum.repos.d"],
-            "selinux_boolean" => &["/etc/selinux"],
+            "selinux_boolean" | "selinux_fcontext" | "selinux_port" => &["/etc/selinux"],
             "kernel_module" => &["/etc/modprobe.d", "/etc/modules-load.d", "/etc/modules"],
             "postgresql_role" => return Area::PostgresData,
             _ => return Area::Anywhere,
@@ -1201,7 +1201,7 @@ fn ensure_dir(fs: &mut TargetFs, dir: &str) -> Result<()> {
     let st = fs.inspect(dir)?;
     match st.kind {
         ObjKind::Dir => check_existing_store_dir(fs, dir, &st),
-        ObjKind::Absent => match fs.mkdir_private(&permit, dir) {
+        ObjKind::Absent => match fs.mkdir_store(&permit, dir) {
             Ok(()) => fs.chmod(&permit, dir, 0o700),
             Err(e) => {
                 // A concurrent invocation may have created it between the
@@ -1384,7 +1384,7 @@ fn perform_in(
             // Plain (non `-p`) mkdir, mode 0700 from the start: an existing run
             // directory is a collision and fails. It is not ours, so the failure
             // report does not name it.
-            fs.mkdir_private(&permit, &run_dir).map_err(|e| {
+            fs.mkdir_store(&permit, &run_dir).map_err(|e| {
                 fail(
                     &failing,
                     SinterError::apply(format!(
@@ -1405,7 +1405,7 @@ fn perform_in(
                 .map_err(|e| fail(&created, e))?;
             if run_dir.ends_with(&stage_dir(run_id)) {
                 let dir = format!("{run_dir}/{LATEST}");
-                fs.mkdir_private(&permit, &dir)
+                fs.mkdir_store(&permit, &dir)
                     .and_then(|()| fs.chmod(&permit, &dir, 0o700))
                     .map_err(|e| fail(&created, e))?;
             }

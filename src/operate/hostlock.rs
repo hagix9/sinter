@@ -40,10 +40,50 @@ pub struct HostLockDir {
     uid: u32,
 }
 
+/// A lock file whose `flock` is held. Dropping unlocks it explicitly before
+/// the descriptor closes: a program that another thread starts holds a copy
+/// of every descriptor until its `exec`, and a `flock` lives as long as any
+/// copy, so closing alone could leave the lock held for that window (the same
+/// as `plugin::protect`'s `DirLock`).
+#[derive(Debug)]
+pub(super) struct HeldLock(std::fs::File);
+
+impl HeldLock {
+    /// Take the exclusive lock without waiting (`WouldBlock`: held already).
+    pub(super) fn try_new(f: std::fs::File) -> std::io::Result<HeldLock> {
+        // SAFETY: flock on a descriptor we own.
+        let rc = unsafe {
+            libc::flock(
+                std::os::fd::AsRawFd::as_raw_fd(&f),
+                libc::LOCK_EX | libc::LOCK_NB,
+            )
+        };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(HeldLock(f))
+    }
+
+    /// Another descriptor of the same open file, as a forked child has it.
+    #[cfg(test)]
+    pub(super) fn inherited_copy(&self) -> std::fs::File {
+        self.0.try_clone().unwrap()
+    }
+}
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        // SAFETY: the descriptor is owned and still open.
+        unsafe {
+            libc::flock(std::os::fd::AsRawFd::as_raw_fd(&self.0), libc::LOCK_UN);
+        }
+    }
+}
+
 /// Locks held for one approval; dropping releases them.
 #[derive(Debug)]
 pub struct HostLocks {
-    _files: Vec<std::fs::File>,
+    pub(super) _files: Vec<HeldLock>,
     pub keys: Vec<String>,
 }
 
@@ -186,23 +226,12 @@ impl HostLockDir {
                     shown
                 )));
             }
-            // SAFETY: flock on a descriptor we own.
-            let rc = unsafe {
-                libc::flock(
-                    std::os::fd::AsRawFd::as_raw_fd(&f),
-                    libc::LOCK_EX | libc::LOCK_NB,
-                )
-            };
-            if rc != 0 {
-                let e = std::io::Error::last_os_error();
-                if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
-                    // Release what was taken (dropping closes the descriptors).
-                    drop(files);
-                    return Ok(None);
-                }
-                return Err(err(format!("{}: flock: {}", shown, e)));
+            match HeldLock::try_new(f) {
+                Ok(l) => files.push(l),
+                // Dropping `files` releases what was taken.
+                Err(e) if e.raw_os_error() == Some(libc::EWOULDBLOCK) => return Ok(None),
+                Err(e) => return Err(err(format!("{}: flock: {}", shown, e))),
             }
-            files.push(f);
         }
         Ok(Some(HostLocks {
             _files: files,

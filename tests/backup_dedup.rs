@@ -715,16 +715,19 @@ fn only_a_directory_copy_waits_for_the_whole_file_system() {
     let (bin, log) = (s.root.join("bin"), s.root.join("log"));
     std::fs::create_dir(&bin).unwrap();
     let real = std::env::var("PATH").unwrap();
+    // The one the script asks: the GNU program (`src/ondisk.sh`).
+    let name = if has("gnusync") { "gnusync" } else { "sync" };
     std::fs::write(
-        bin.join("sync"),
+        bin.join(name),
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n[ ! -e '{}/fail' ] || exit 1\nPATH='{real}'\nexec sync \"$@\"\n",
+            "#!/bin/sh\nPATH='{real}'\n[ \"$1\" = --version ] && exec {name} --version\nprintf '%s\\n' \"$*\" >> '{}'\n[ ! -e '{}/fail' ] || exit 1\ncase \"$*\" in */.sinter-paths) [ ! -e '{}/fail-names' ] || exit 1;; esac\nexec {name} \"$@\"\n",
             log.display(),
+            s.root.display(),
             s.root.display()
         ),
     )
     .unwrap();
-    std::fs::set_permissions(bin.join("sync"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
     for d in real.split(':') {
         for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
             let _ = std::os::unix::fs::symlink(e.path(), bin.join(e.file_name()));
@@ -746,35 +749,137 @@ fn only_a_directory_copy_waits_for_the_whole_file_system() {
     let new_dirs = s.dir.join("etc").exists();
     s.write("f", "one");
     let c = calls("r0", "f");
-    assert_eq!(c.len(), 2, "{c:?}");
+    // The copy, its record as not confirmed, the names, the record.
+    assert_eq!(c.len(), 4, "{c:?}");
     assert_eq!(c[0], format!("-- {}", at(".sinter-stage-r0/etc/f")));
+    for r in [&c[1], &c[3]] {
+        assert!(
+            r.contains("/.sinter-paths/") && r.ends_with(".new"),
+            "{c:?}"
+        );
+    }
     assert!(
         new_dirs
-            || c[1].starts_with(&format!(
+            || c[2].starts_with(&format!(
                 "-- {} {} ",
                 at("").trim_end_matches('/'),
                 at("etc")
             )),
         "{c:?}"
     );
-    // Unchanged: nothing.
-    assert_eq!(calls("r1", "f"), Vec::<String>::new());
+    // Unchanged: only the content of the record with the new time.
+    let c = calls("r1", "f");
+    assert_eq!(c.len(), 1, "{c:?}");
+    assert!(c[0].ends_with(".new"), "{c:?}");
     s.write("f", "two");
     let c = calls("r2", "f");
-    assert_eq!(c.len(), 2, "{c:?}");
-    assert!(c[1].starts_with(&format!("-- {} ", at("etc"))), "{c:?}");
+    assert_eq!(c.len(), 5, "{c:?}");
+    assert!(c[3].starts_with(&format!("-- {} ", at("etc"))), "{c:?}");
     assert!(c.iter().all(|l| !l.contains("-f")), "{c:?}");
     std::fs::create_dir(s.src.join("d")).unwrap();
     s.write("d/x", "one");
     let c = calls("r3", "d");
     let whole: Vec<_> = c.iter().filter(|l| l.starts_with("-f ")).collect();
-    assert_eq!((c.len(), whole.len()), (2, 1), "{c:?}");
+    assert_eq!((c.len(), whole.len()), (7, 1), "{c:?}");
+    // The directory before and after it: that call can miss a failed journal.
+    for i in [0, 2] {
+        assert_eq!(
+            c[i],
+            format!("-- {}", at(".sinter-stage-r3/etc/d")),
+            "{c:?}"
+        );
+    }
+    // Then the one file of it, for a kernel whose file system call does not
+    // report a failed write of its data.
+    assert_eq!(
+        c[3],
+        format!("-d -- {}", at(".sinter-stage-r3/etc/d/x")),
+        "{c:?}"
+    );
     // A copy that is not on disk is not published.
     std::fs::write(s.root.join("fail"), "").unwrap();
     s.write("f", "three");
     let g = s.stage("r4", "f");
     refused(&sh("settle", &s.dir, &[&g, "etc/f"], Some(&bin)));
     assert_eq!(s.kept("f"), "two");
+    std::fs::remove_file(s.root.join("fail")).unwrap();
+    // Nor is one whose name did not get there taken for kept: said, and the
+    // backup before it is still there. The same for the first copy of a path.
+    std::fs::write(s.root.join("fail-names"), "").unwrap();
+    let g = s.stage("r5", "f");
+    let said = refused(&sh("settle", &s.dir, &[&g, "etc/f"], Some(&bin)));
+    assert!(said.contains("did not confirm"), "{said}");
+    assert_eq!(s.kept("f"), "three");
+    assert!(s
+        .names()
+        .iter()
+        .any(|n| n.starts_with("f.") && s.kept(n) == "two"));
+    s.write("g", "one");
+    let g = s.stage("r6", "g");
+    let said = refused(&sh("settle", &s.dir, &[&g, "etc/g"], Some(&bin)));
+    assert!(said.contains("did not confirm"), "{said}");
+    // The next run finds the same content there and does not believe it: still
+    // refused while the disk fails, then a new copy and all the names again.
+    for (run, rel) in [("r7", "f"), ("r8", "g")] {
+        let g = s.stage(run, rel);
+        let rel = format!("etc/{rel}");
+        refused(&sh("settle", &s.dir, &[&g, &rel], Some(&bin)));
+    }
+    std::fs::remove_file(s.root.join("fail-names")).unwrap();
+    for (run, rel) in [("r9", "f"), ("r10", "g")] {
+        let c = calls(run, rel);
+        // One more: the disk is asked before another copy is stored.
+        assert_eq!(c.len(), 6, "{c:?}");
+        assert!(
+            c[4].starts_with(&format!(
+                "-- {} {} ",
+                at("").trim_end_matches('/'),
+                at("etc")
+            )),
+            "{c:?}"
+        );
+        // Now it counts.
+        assert_eq!(calls(&format!("{run}b"), rel).len(), 1);
+    }
+    // A run that staged first and settles last keeps its copy under a dated name:
+    // after the other one failed, all the names are its business too.
+    s.write("o", "older");
+    let first = s.stage("o0", "o");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    s.write("o", "newer");
+    let second = s.stage("o1", "o");
+    std::fs::write(s.root.join("fail-names"), "").unwrap();
+    refused(&sh("settle", &s.dir, &[&second, "etc/o"], Some(&bin)));
+    refused(&sh("settle", &s.dir, &[&first, "etc/o"], Some(&bin)));
+    let copies = |name: &str| {
+        let n = s.names();
+        n.iter().filter(|n| n.starts_with(name)).count()
+    };
+    assert_eq!(copies("o"), 1, "no further copy while the disk fails");
+    std::fs::remove_file(s.root.join("fail-names")).unwrap();
+    let _ = std::fs::remove_file(&log);
+    assert!(line(&sh("settle", &s.dir, &[&first, "etc/o"], Some(&bin))).starts_with("OK OLDER "));
+    let c = std::fs::read_to_string(&log).unwrap();
+    let top = format!("-- {} {} ", at("").trim_end_matches('/'), at("etc"));
+    assert_eq!(c.lines().filter(|l| l.starts_with(&top)).count(), 2, "{c}");
+    // An encrypted copy, which is compared by what its record says of the source.
+    let (to, src) = ("a".repeat(64), s.src.join("h").display().to_string());
+    s.write("h", "one");
+    std::fs::write(s.root.join("fail-names"), "").unwrap();
+    let settle = |run: &str| {
+        let g = s.stage(run, "h");
+        sh(
+            "settle",
+            &s.dir,
+            &[&g, "etc/h", &src, "99999999999", &to],
+            Some(&bin),
+        )
+    };
+    refused(&settle("e0"));
+    refused(&settle("e1"));
+    std::fs::remove_file(s.root.join("fail-names")).unwrap();
+    assert!(line(&settle("e2")).starts_with("OK UPDATED "));
+    assert_eq!(line(&settle("e3")), "OK UNCHANGED -");
 }
 
 /// The old password hashes are never read: an empty file is made empty, one that

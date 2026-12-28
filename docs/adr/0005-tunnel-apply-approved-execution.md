@@ -102,7 +102,7 @@ MCP configuration; `serve` passes the profile only if configured).
 | Tool | Effect on hosts | Notes |
 |---|---|---|
 | `sinter_list_inventory` | none | names, groups, OS facts from the targets file; never addresses, users, keys |
-| `sinter_list_recipes`, `sinter_get_recipe` | none | only recipes/bundles under administrator-published roots; secrets shown as references |
+| `sinter_list_recipes`, `sinter_get_recipe` | none | only recipes/bundles under administrator-published roots; secrets shown as references. Since v1.25.0 (Owner decision) a file that declares anything `sensitive` is refused as a whole; a plain secret without that mark cannot be recognised and is returned |
 | `sinter_validate_manifest`, `sinter_plan`, `sinter_plan_host`, `sinter_audit_host` | read-only (existing) | unchanged boundary tests |
 | `sinter_request_apply` | none | inputs: published recipe/bundle name (or an inline proposal if `allow_inline_proposals`), target names, vars file name; runs the proposal policy (ADR 0003 §5.3 + this §6), plans read-only, stores a request; returns request id, content digest prefix and the exact human instruction for approval (expiry is chosen by the approver, §10) |
 | `sinter_get_request`, `sinter_list_requests` | none | status, digest, policy findings |

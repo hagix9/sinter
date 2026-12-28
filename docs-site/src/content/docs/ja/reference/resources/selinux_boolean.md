@@ -79,8 +79,9 @@ value = true
 ## Sinter がしないこと
 
 - SELinux の有効化やモードの変更、ファイルのラベル付け直し、ポリシーモジュール
-  の読み込み、ポートやファイルコンテキストの管理（`semanage port`、
-  `semanage fcontext`）はしません。
+  の読み込み、ポートやファイルコンテキストの管理はしません（
+  [`selinux_port`](/ja/reference/resources/selinux_port/) と
+  [`selinux_fcontext`](/ja/reference/resources/selinux_fcontext/) を参照）。
 - ローカルのカスタマイズを削除しません（`state: absent` はありません）。
 - `persist: false` では永続の値を読まず、変えません。実行時の値は、次の起動や
   ポリシーの読み込み直しでその値に戻ります。

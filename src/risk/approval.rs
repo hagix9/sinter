@@ -310,6 +310,22 @@ impl Store {
         Ok(self.root.join("approvals").join(format!("{}.json", id)))
     }
 
+    /// The lock file `name` of the store, or `None` while another run holds
+    /// it. It is free again when the file is closed.
+    #[cfg(feature = "api-emulator-write")]
+    pub fn try_lock(&self, name: &str) -> Result<Option<File>> {
+        self.ensure()?;
+        let f = open_private(&self.root.join(name), true)?;
+        // SAFETY: flock on a file descriptor we own; released on drop.
+        let r = unsafe {
+            libc::flock(
+                std::os::unix::io::AsRawFd::as_raw_fd(&f),
+                libc::LOCK_EX | libc::LOCK_NB,
+            )
+        };
+        Ok((r == 0).then_some(f))
+    }
+
     /// Append one event to the ledger (hash-chained, under a lock).
     pub fn ledger(&self, event: &str, fields: J) -> Result<()> {
         self.ensure()?;

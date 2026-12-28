@@ -1366,7 +1366,11 @@ fn users_hash_lock_aging_existing_only_and_deploy() {
     assert!(y.contains("type: group") && y.contains("gid: 1001"));
     assert!(y.contains("password_hash: { secret: \"secrets/user-0.age\" }"));
     assert!(y.contains("password_locked: true"));
-    assert!(y.contains("expire_date: 1 }"));
+    // Expired on the source: the form apply accepts for that.
+    assert!(
+        y.contains("inactive_days: null }\n      expires: expired\n"),
+        "{y}"
+    );
     // bob and carol: users without password fields.
     assert_eq!(y.matches("password_hash").count(), 1);
     let ct = std::fs::read(fx.dir.path().join("out/secrets/user-0.age")).unwrap();

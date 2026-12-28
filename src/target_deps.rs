@@ -71,6 +71,8 @@ pub const ACCESS_METADATA_TYPES: &[&str] = &[
     "locale",
     "timezone",
     "selinux_boolean",
+    "selinux_fcontext",
+    "selinux_port",
     "crypto_policy",
 ];
 
@@ -1736,6 +1738,16 @@ mod tests {
                 "selinux_boolean",
                 "name: virt_use_nfs, value: true",
                 plain().with_selinux_booleans("Enforcing", &[("virt_use_nfs", false)], None),
+            ),
+            (
+                "selinux_fcontext",
+                "target: /srv/a, setype: var_t",
+                plain().with_selinux_rules("Enforcing", "", ""),
+            ),
+            (
+                "selinux_port",
+                "port: 8181, setype: http_port_t",
+                plain().with_selinux_rules("Enforcing", "", ""),
             ),
             (
                 "crypto_policy",

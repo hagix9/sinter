@@ -103,7 +103,8 @@ uses any other type is rejected at validation instead of being ignored.
 
 `service` is the **systemd unit name on the target** — it is not resolved from
 a Sinter resource id. Handlers run once at the end of an apply, only when
-notified by a resource that actually changed. Multiple notifications of the
+notified by a resource that actually changed (from v1.25.0 also when an
+[earlier apply that stopped](/en/concepts/execution-model/#handlers-of-an-apply-that-stopped) owes them). Multiple notifications of the
 same handler are deduplicated. If a systemd unit input changed or the unit
 reports `NeedDaemonReload=yes`, Sinter reloads the system manager
 (`systemctl daemon-reload`) before the handler runs; a reload is not a
@@ -209,6 +210,9 @@ sensitive resource) is redacted completely.
 pending handlers. Handlers run in declaration order, so declare a command
 handler after the `ca_trust` or `service` handler it depends on, and the other
 way round.
+
+From v1.25.0 the program must stand being run twice: when an apply is cut off right after
+it, the [next apply runs it again](/en/concepts/execution-model/#handlers-of-an-apply-that-stopped).
 
 Verified on real hosts: none yet (tested against a scripted target only).
 

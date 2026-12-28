@@ -1,0 +1,124 @@
+# Candidate Sinter recipe converted from an Ansible playbook by `sinter convert ansible`.
+# NOT APPLIED and nothing was contacted. Review it, run `sinter validate`, then
+# `sinter plan` against a test host, before any apply.
+# Source: 11-literals.yml (sha256 115d81c28db703db8b527d2281076e089ad4134eabff0fd667e9c316f60b5ca5)
+# Report: 11-literals.report.json
+# Result: INCOMPLETE: 7 converted, 1 partial, 15 unconverted of 23 items. This recipe does NOT do everything the playbook does.
+# Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
+# Play 1: Play vars did not become recipe variables: a plain reference to a literal one was replaced by its value, and a task that needs any other is unconverted.
+# Play 1: The play uses become: run sinter plan, apply and audit with --sudo.
+version: 1
+resources:
+  # [1] 11-literals.yml:22 task "Package list from a variable" (apt) CONVERTED
+  - id: "pkg-webapp"
+    type: package
+    with:
+      name: "webapp"
+      state: "present"
+  - id: "pkg-openssl"
+    type: package
+    with:
+      name: "openssl"
+      state: "present"
+  # [2] 11-literals.yml:26 task "Directories" (file) CONVERTED
+  - id: "dir-srv-www"
+    type: directory
+    with:
+      path: "/srv/www"
+      mode: "0755"
+    notify: ["handler-restart-web"]
+  - id: "dir-srv-www-example"
+    type: directory
+    with:
+      path: "/srv/www/example"
+      mode: "0755"
+    notify: ["handler-restart-web"]
+  - id: "dir-srv-www-example-static"
+    type: directory
+    with:
+      path: "/srv/www/example/static"
+      mode: "0755"
+    notify: ["handler-restart-web"]
+  # [3] 11-literals.yml:36 task "Text with a number" (copy) CONVERTED
+  - id: "file-srv-www-example-port-txt"
+    type: file
+    with:
+      path: "/srv/www/example/port.txt"
+      content: "port 8080\n"
+      mode: "0644"
+  # [4] 11-literals.yml:41 task "Admin group" (group) CONVERTED
+  - id: "group-ops"
+    type: group
+    with:
+      name: "ops"
+  # [5] 11-literals.yml:44 task "Accounts" (user) PARTIAL: password_not_embedded, home_created_for_existing_user
+  - id: "user-opsa"
+    type: user
+    with:
+      name: "opsa"
+      uid: 2001
+      groups: ["ops"]
+      create_home: true
+    depends_on: ["group-ops"]
+  - id: "user-opsb"
+    type: user
+    with:
+      name: "opsb"
+      uid: 2002
+      groups: ["ops"]
+      create_home: true
+    depends_on: ["group-ops"]
+  # [6] 11-literals.yml:56 task "Options of one file" (ini_file) CONVERTED
+  - id: "ini-etc-webapp-limits-ini"
+    type: ini_file
+    with:
+      path: "/etc/webapp/limits.ini"
+      create: true
+      create_sections: true
+      mode: "0644"
+      settings:
+        - { section: "limits", key: "nofile", value: "4096" }
+        - { section: "limits", key: "core", value: "0" }
+  # [7] 11-literals.yml:64 task "Flattened list" (systemd) CONVERTED
+  - id: "svc-cups"
+    type: service
+    with:
+      name: "cups"
+      state: "stopped"
+      enabled: false
+    depends_on: ["pkg-webapp", "pkg-openssl"]
+  - id: "svc-avahi-daemon"
+    type: service
+    with:
+      name: "avahi-daemon"
+      state: "stopped"
+      enabled: false
+    depends_on: ["pkg-webapp", "pkg-openssl"]
+  - id: "svc-bluetooth"
+    type: service
+    with:
+      name: "bluetooth"
+      state: "stopped"
+      enabled: false
+    depends_on: ["pkg-webapp", "pkg-openssl"]
+  # [8] 11-literals.yml:70 task "Filter" (file) UNCONVERTED: jinja_template (only {{ name }}, {{ name.key }} and {{ name['key'] }} are resolved, no filter or expression)
+  # [9] 11-literals.yml:74 task "Expression in a variable" (copy) UNCONVERTED: jinja_template (only {{ name }}, {{ name.key }} and {{ name['key'] }} are resolved, no filter or expression)
+  # [10] 11-literals.yml:76 task "Unknown variable" (copy) UNCONVERTED: jinja_template ({{ inventory_value }} is not a literal of the play)
+  # [11] 11-literals.yml:78 task "Fact" (copy) UNCONVERTED: jinja_template ({{ ansible_hostname }} is not a literal of the play)
+  # [12] 11-literals.yml:80 task "Named like a secret" (copy) UNCONVERTED: jinja_template ({{ db_password }} is named like a secret; use a Sinter secret instead)
+  # [13] 11-literals.yml:82 task "Octal integer" (file) UNCONVERTED: jinja_template ({{ octal }} is neither a text, a decimal integer nor a boolean (quote it))
+  # [14] 11-literals.yml:84 task "Boolean in a text" (copy) UNCONVERTED: jinja_template (a list, map or boolean inside a text is not converted)
+  # [15] 11-literals.yml:86 task "Text that reads as a list" (copy) UNCONVERTED: jinja_template ({{ listing }} looks like a Python literal)
+  # [16] 11-literals.yml:88 task "Statement" (copy) UNCONVERTED: jinja_template (a Jinja2 statement or comment is not evaluated)
+  # [17] 11-literals.yml:90 task "One item cannot be converted" (apt) UNCONVERTED: package_name_spec (name; loop item 2)
+  # [18] 11-literals.yml:95 task "The same object twice" (apt) UNCONVERTED: duplicate_target (package)
+  # [19] 11-literals.yml:100 task "Empty list" (apt) UNCONVERTED: loop_not_converted (loop: the list is empty, the task does nothing)
+  # [20] 11-literals.yml:105 task "Other lookup" (file) UNCONVERTED: loop_not_converted (with_fileglob)
+  # [21] 11-literals.yml:110 task "Loop with an index" (file) UNCONVERTED: loop_not_converted (loop_control other than label and loop_var)
+  # [22] 11-literals.yml:117 task "Loop with a condition" (apt) UNCONVERTED: conditional_not_converted (only comparisons of the OS family, the distribution or its major version with a literal are converted; write the condition as when: of the resource)
+handlers:
+  # [23] 11-literals.yml:124 handler "restart web" (service) CONVERTED
+  - id: "handler-restart-web"
+    type: service
+    service: "webapp"
+    action: restart

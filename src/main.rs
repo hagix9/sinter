@@ -1,6 +1,8 @@
 mod backup_cli;
 mod limited;
 
+mod api_cli;
+
 use clap::{Args, Parser, Subcommand};
 use limited::Limited;
 use sinter::audit::{run_audit, AuditReport};
@@ -78,6 +80,7 @@ enum Command {
     /// Ends with a summary per host and the list of changed resources. Set
     /// SINTER_PROGRESS=plain to get progress lines where stderr is not a
     /// terminal (CI, tee).
+    #[command(after_long_help = sinter::applylock::LIMITS)]
     Apply(TargetArgs),
     /// Audit whether a target already satisfies a recipe. Read-only.
     Audit(AuditArgs),
@@ -1491,6 +1494,16 @@ struct ExecOpts {
     /// (no project file, environment variable or recipe can).
     #[arg(long)]
     dev_plugins: bool,
+    /// validate, plan and audit, in a Sinter built with the cargo feature
+    /// `api`: compare the recipe with an external HTTPS API (one external API
+    /// plugin, no host). NAME is a table [api.NAME] of api.toml in Sinter's
+    /// configuration directory ($XDG_CONFIG_HOME/sinter, else
+    /// ~/.config/sinter); it holds the hosts, the account and the age file of
+    /// the token. Only GET requests are sent. apply refuses it, except in a
+    /// Sinter built with the feature `api-emulator-write`, for an AWS Emulator
+    /// on this machine.
+    #[arg(long, value_name = "NAME", hide = !cfg!(feature = "api"))]
+    api: Option<String>,
     /// plan and apply only: install every built-in `package` resource of the
     /// run that installs on a DNF target with (true) or without (false) its
     /// weak dependencies (DNF install_weak_deps), over the recipe's own
@@ -2640,6 +2653,18 @@ struct TargetArgs {
     /// Sinter never installs it on its own.
     #[arg(long)]
     require_target_tools: bool,
+    /// apply only: wait up to SECONDS (at most 3600) for another apply that
+    /// is active on the host. Default 0: refused at once (exit 3,
+    /// host_lock_busy).
+    #[arg(long, value_name = "SECONDS", default_value_t = 0,
+          value_parser = clap::value_parser!(u32).range(0..=3600))]
+    host_lock_wait: u32,
+    /// apply only: run without a lock on a host that cannot give one (no
+    /// flock, one session per SSH connection). Nothing then keeps another
+    /// apply from changing it at the same time. An active or unfinished
+    /// apply is refused all the same.
+    #[arg(long)]
+    allow_no_host_lock: bool,
     /// The approvals of this run, per host, once checked and spent.
     #[arg(skip)]
     risk_run: std::cell::OnceCell<std::collections::BTreeMap<String, serde_json::Value>>,
@@ -2736,6 +2761,7 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<u8, SinterError> {
     match cli.command {
+        Command::Validate(a) if a.exec.api.is_some() => api_cli::validate(&a),
         Command::Validate(a) => {
             a.exec.refuse_install_weak_deps("validate")?;
             let (recipe, selector, mut exec) = apply_project(
@@ -2781,6 +2807,7 @@ fn run(cli: Cli) -> Result<u8, SinterError> {
         Command::Vars(VarsArgs {
             command: VarsCommand::Explain(a),
         }) => {
+            api_cli::refuse(&a.exec)?;
             a.exec.refuse_install_weak_deps("vars explain")?;
             let (recipe, selector, mut exec) = apply_project(
                 None,
@@ -4966,6 +4993,9 @@ fn consumer_factory_for(mode: ProgressMode) -> ConsumerFactory {
 fn run_phase(phase: Phase, a: &TargetArgs) -> Result<u8, SinterError> {
     // An invalid --format is refused before the project file is read.
     parse_format(&a.format)?;
+    if a.exec.api.is_some() {
+        return api_cli::phase(phase, a);
+    }
     if phase == Phase::Audit {
         a.exec.refuse_install_weak_deps("audit")?;
     }
@@ -4976,6 +5006,11 @@ fn run_phase(phase: Phase, a: &TargetArgs) -> Result<u8, SinterError> {
     if a.mode.is_some() && phase != Phase::Apply {
         return Err(SinterError::schema(
             "--mode is for apply and approve; plan and audit never need an approval",
+        ));
+    }
+    if phase != Phase::Apply && (a.host_lock_wait > 0 || a.allow_no_host_lock) {
+        return Err(SinterError::schema(
+            "--host-lock-wait and --allow-no-host-lock are for apply; plan and audit take no lock on the host",
         ));
     }
     let (recipe, selector, mut exec) = apply_project(
@@ -5025,6 +5060,8 @@ fn run_phase(phase: Phase, a: &TargetArgs) -> Result<u8, SinterError> {
         accept_risk: a.accept_risk.clone(),
         require_target_tools: a.require_target_tools,
         mode: a.mode.clone(),
+        host_lock_wait: a.host_lock_wait,
+        allow_no_host_lock: a.allow_no_host_lock,
         risk_run: Default::default(),
         approval_setting: Default::default(),
         approvals_used: Default::default(),
@@ -5171,6 +5208,12 @@ fn run_one_target(
                         let entry = summary::Entry::of_error(&host, &e);
                         println!();
                         print_summary(phase, &[entry], a, ro, false);
+                    }
+                    // An error with a code is for programs too.
+                    if ro.format == OutputFormat::Json && e.code.is_some() {
+                        let mut doc = execution_error_json(&e);
+                        doc["mode"] = serde_json::json!(phase.name());
+                        println!("{}", serde_json::to_string_pretty(&doc).unwrap());
                     }
                     return Err(e);
                 }
@@ -7073,6 +7116,7 @@ fn execute(
                 .with_observation_batching(false)
                 .with_install_weak_deps(a.exec.install_weak_deps())
                 .with_plan_package_simulation(true)
+                .with_owed_handlers()
                 .with_secrets(sinter::secret_source::process_secrets())
                 .with_approval_binding(sinter::approved_plan::Binding::Keyed(
                     zeroize::Zeroizing::new(key.clone()),
@@ -7136,6 +7180,10 @@ fn execute(
             }
         });
     }
+    let lock_run_id = backup_run_id.map_or_else(sinter::backup::new_run_id, str::to_string);
+    let lock = sinter::applylock::Request::new(lock_run_id.clone())
+        .wait(a.host_lock_wait)
+        .allow_unavailable(a.allow_no_host_lock);
     // SR1 (design §11.8): the apply of an approval runs only with the
     // re-plan's snapshot (same facts, same controller files, same host and
     // boot); nothing is collected or read again.
@@ -7147,7 +7195,9 @@ fn execute(
                 rec,
                 zeroize::Zeroizing::new(st.key()?),
             )
-            .and_then(|plan| Engine::new_approved_apply(model, opts, progress, snap, plan))
+            .and_then(|plan| {
+                Engine::new_approved_apply_locked(model, opts, progress, snap, plan, lock)
+            })
         }
         (Phase::Apply, Some(_), Some(_), None) => Err(SinterError::apply(
             "internal error: an approval without its store; nothing was changed",
@@ -7160,6 +7210,7 @@ fn execute(
         // Re-audit N-01: an audit takes no backup, so it is built without
         // `backup.paths` and is never refused by the backup secret boundary.
         (Phase::Audit, ..) => Engine::new_with_progress(model.for_audit(), opts, progress),
+        (Phase::Apply, None, ..) => Engine::new_locked(model, opts, progress, lock),
         _ => Engine::new_with_progress(model, opts, progress),
     };
     if let (Err(e), Some(rec), Some(st)) = (&built, &approval, &store) {
@@ -7184,7 +7235,16 @@ fn execute(
     if phase == Phase::Plan {
         engine = engine.with_plan_package_simulation(true);
     }
-    if let Some(id) = backup_run_id {
+    if phase != Phase::Apply {
+        engine = engine.with_owed_handlers();
+    }
+    if phase == Phase::Apply {
+        // The record on the host and the backup name the same run.
+        engine = engine.with_backup_run_id(lock_run_id);
+        for n in engine.host_lock_notes() {
+            eprintln!("sinter: note: {}", sanitize_line(&n));
+        }
+    } else if let Some(id) = backup_run_id {
         engine = engine.with_backup_run_id(id.to_string());
     }
     engine = engine
@@ -7268,7 +7328,11 @@ fn execute(
                     );
                 }
             }
-            Outcome::Run(Box::new(run?))
+            let run = run?;
+            for n in run.host_lock.iter().flat_map(|l| l.notes_after()) {
+                eprintln!("sinter: warning: {}", sanitize_line(&n));
+            }
+            Outcome::Run(Box::new(run))
         }
     };
     #[cfg(test)]
@@ -7391,6 +7455,8 @@ fn own_approval(
         accept_risk: a.accept_risk.clone(),
         require_target_tools: false,
         mode: None,
+        host_lock_wait: 0,
+        allow_no_host_lock: false,
         risk_run: Default::default(),
         approval_setting: Default::default(),
         approvals_used: Default::default(),
@@ -8678,7 +8744,12 @@ fn kind_label(kind: ErrorKind) -> &'static str {
 
 /// The error of one execution in JSON documents.
 fn execution_error_json(e: &SinterError) -> serde_json::Value {
-    serde_json::json!({ "error": { "kind": kind_label(e.kind), "message": e.message } })
+    let mut v =
+        serde_json::json!({ "error": { "kind": kind_label(e.kind), "message": e.message } });
+    if let Some(c) = e.code {
+        v["error"]["code"] = serde_json::json!(c);
+    }
+    v
 }
 
 /// The one document of `audit --format junit`.
@@ -12141,6 +12212,35 @@ resources:
             assert!(stops_remaining(Phase::Apply, code), "apply, exit {code}");
         }
         assert!(!stops_remaining(Phase::Apply, 0));
+    }
+
+    /// v1.25.0: every recipe of a bundle takes the lock of the host for itself
+    /// and finds it free after the one before; a host in use is exit code 3
+    /// and does not touch the other hosts.
+    #[test]
+    fn each_recipe_of_a_bundle_applies_under_its_own_lock() {
+        let dir = fixture();
+        for n in ["a", "b"] {
+            write(&dir, &format!("{n}.yaml"), &format!("version: 1\nresources:\n  - id: {n}\n    type: file\n    with:\n      path: /etc/perf/{n}\n      content: x\n"));
+        }
+        let site = write(&dir, "site.yaml", "version: 1\nrecipes: [a.yaml, b.yaml]\n");
+        let w = wiring(ProgressMode::Disabled);
+        let t = base();
+        let two = || vec![t.clone(), t.clone()];
+        assert_eq!(drive(Phase::Plan, &[&site], &w, two()).unwrap(), 0);
+        assert_eq!(t.host_lock.state().taken, 0);
+        assert_eq!(drive(Phase::Apply, &[&site], &w, two()).unwrap(), 0);
+        assert_eq!(t.host_lock.state().taken, 2);
+        assert_eq!(t.host_lock.state().holder, None);
+        t.host_lock.state().holder = Some("run-x".into());
+        let e = drive(Phase::Apply, &[&site], &w, two());
+        let code = e.unwrap_or_else(|e| e.kind.exit_code() as u8);
+        assert_eq!(code, 3);
+        assert_eq!(t.host_lock.state().taken, 2, "neither recipe went on");
+        let other = base();
+        let both = vec![other.clone(), other.clone()];
+        assert_eq!(drive(Phase::Apply, &[&site], &w, both).unwrap(), 0);
+        assert_eq!(other.host_lock.state().taken, 2);
     }
 
     #[test]
@@ -15921,7 +16021,30 @@ resources:
             ] {
                 assert!(!text.contains(word), "{rel}: {word}");
             }
+            // Not under another name either. Only the test that puts `auto` in
+            // force and shows that it changes nothing imports the module.
+            if rel != "operate/tests.rs" {
+                assert!(!text.contains("approval_mode"), "{rel}");
+            }
         }
         assert!(seen > 10, "{seen}");
+        // Nor do the commands of this file that start or serve those paths.
+        let main = std::fs::read_to_string(src.join("main.rs")).unwrap();
+        for f in [
+            "serve_command",
+            "confirm_digest",
+            "approve_tunnel",
+            "runner_command",
+            "runs_command",
+        ] {
+            let body = main
+                .split_once(&format!("\nfn {f}("))
+                .unwrap_or_else(|| panic!("no fn {f}"))
+                .1;
+            let body = body.split_once("\n}\n").unwrap().0;
+            for word in ["approval_mode", "am::", "own_approval", "load_project"] {
+                assert!(!body.contains(word), "{f}: {word}");
+            }
+        }
     }
 }

@@ -116,16 +116,24 @@ class _Recorder(unittest.TextTestResult):
         if prev is None or prev["outcome"] == "pass":
             self.records[test.id()] = {"seconds": round(time.monotonic() - t0, 3), "outcome": outcome}
 
+    def _show(self, test, err):
+        # unittest prints the reasons only at the end of the run; a run that is
+        # stopped before would lose them.
+        self.stream.write("\nNOT PASSED %s\n%s\n" % (test.id(), self._exc_info_to_string(err, test)))
+        self.stream.flush()
+
     def addSuccess(self, test):
         super().addSuccess(test)
         self._done(test, "pass")
 
     def addFailure(self, test, err):
         super().addFailure(test, err)
+        self._show(test, err)
         self._done(test, "fail")
 
     def addError(self, test, err):
         super().addError(test, err)
+        self._show(test, err)
         self._done(test, "error")
 
     def addSkip(self, test, reason):
@@ -143,6 +151,7 @@ class _Recorder(unittest.TextTestResult):
     def addSubTest(self, test, subtest, err):
         super().addSubTest(test, subtest, err)
         if err is not None:
+            self._show(subtest, err)
             self._done(test, "fail")
 
 

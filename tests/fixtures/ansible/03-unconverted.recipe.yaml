@@ -3,16 +3,16 @@
 # `sinter plan` against a test host, before any apply.
 # Source: 03-unconverted.yml (sha256 bbdc76122e7fa24a9289ff046aea075cb4c99f6302404734227c759da0fc69da)
 # Report: 03-unconverted.report.json
-# Result: INCOMPLETE: 2 converted, 1 partial, 28 unconverted of 31 items. This recipe does NOT do everything the playbook does.
+# Result: INCOMPLETE: 3 converted, 2 partial, 26 unconverted of 31 items. This recipe does NOT do everything the playbook does.
 # Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
 # Play 1: The play does not use become: Ansible ran the tasks as the connecting user. Run Sinter as that user without --sudo, or check the owner of files it creates.
 version: 1
 resources:
-  # [1] 03-unconverted.yml:6 task "Shell pipeline" (ansible.builtin.shell) UNCONVERTED: unsupported_module
-  # [2] 03-unconverted.yml:8 task "Command" (command) UNCONVERTED: unsupported_module
-  # [3] 03-unconverted.yml:10 task "Template" (template) UNCONVERTED: unsupported_module
-  # [4] 03-unconverted.yml:14 task "Line in file" (lineinfile) UNCONVERTED: lineinfile_regexp_unsupported (only ^KEY\s*= (or [ \t]*, : ) and ^KEY\s / ^KEY\s+ name exactly the lines of one key)
-  # [5] 03-unconverted.yml:19 task "Remove a path of unknown kind" (file) CONVERTED
+  # [1] 03-unconverted.yml:6 task "Shell pipeline" (ansible.builtin.shell) UNCONVERTED: unsupported_module (a command is never converted; use a declarative resource, or write a command resource with a guard (creates, removes) yourself)
+  # [2] 03-unconverted.yml:8 task "Command" (command) UNCONVERTED: unsupported_module (a command is never converted; use a declarative resource, or write a command resource with a guard (creates, removes) yourself)
+  # [3] 03-unconverted.yml:10 task "Template" (template) UNCONVERTED: copy_src_not_found (no file at templates/<src> or <src> beside the playbook)
+  # [4] 03-unconverted.yml:14 task "Line in file" (lineinfile) UNCONVERTED: lineinfile_regexp_unsupported (only ^KEY= , ^KEY\s*= (or [ \t]*, : ) and ^KEY\s / ^KEY\s+ name the lines of one key)
+  # [5] 03-unconverted.yml:19 task "Remove a path of unknown kind" (file) PARTIAL: removes_regular_file_only (Ansible removes whatever is at the path, also a directory with everything in it or a symbolic link; Sinter removes a regular file and stops with an error at anything else. For a link, write a link resource with state: absent)
   - id: "file-tmp-old"
     type: file
     with:
@@ -39,16 +39,27 @@ resources:
   # [14] 03-unconverted.yml:57 task "Version pinned package" (dnf) UNCONVERTED: package_name_spec (name)
   # [15] 03-unconverted.yml:61 task "Group of packages" (dnf) UNCONVERTED: package_name_spec (a package group (@name))
   # [16] 03-unconverted.yml:65 task "Package without state" (package) UNCONVERTED: missing_argument (state)
-  # [17] 03-unconverted.yml:68 task "Free-form arguments" (apt) UNCONVERTED: free_form_arguments
+  # [17] 03-unconverted.yml:68 task "Free-form arguments" (apt) CONVERTED
+  - id: "pkg-git"
+    type: package
+    with:
+      name: "git"
+      state: "present"
   # [18] 03-unconverted.yml:70 task "Decimal mode" (file) UNCONVERTED: unsupported_value (mode)
-  # [19] 03-unconverted.yml:75 task "Symbolic mode" (copy) UNCONVERTED: unsupported_value (mode)
+  # [19] 03-unconverted.yml:75 task "Symbolic mode" (copy) CONVERTED
+  - id: "file-etc-sym-conf"
+    type: file
+    with:
+      path: "/etc/sym.conf"
+      content: "x\n"
+      mode: "0644"
   # [20] 03-unconverted.yml:80 task "Recursive ownership" (file) UNCONVERTED: recursive_not_supported
   # [21] 03-unconverted.yml:86 task "Link with a mode" (file) UNCONVERTED: link_attributes (mode)
-  # [22] 03-unconverted.yml:92 task "Remove a sysctl key" (sysctl) UNCONVERTED: sysctl_absent_file_differs (/etc/sysctl.conf), duplicate_target (declared again by a later task)
+  # [22] 03-unconverted.yml:92 task "Remove a sysctl key" (sysctl) UNCONVERTED: sysctl_absent_file_differs (Ansible removes the line from /etc/sysctl.conf; Sinter removes only its own file in /etc/sysctl.d, so a line there still counts at the next boot. Remove it with file_merge), duplicate_target (declared again by a later task)
   # [23] 03-unconverted.yml:96 task "Sysctl in another file" (sysctl) UNCONVERTED: sysctl_persistent_file_differs (sysctl_file), duplicate_target (sysctl)
   # [24] 03-unconverted.yml:101 task "Remove an INI section" (ini_file) UNCONVERTED: ini_section_removal
   # [25] 03-unconverted.yml:106 task "Unknown argument" (service) UNCONVERTED: unsupported_argument (masked)
-  # [26] 03-unconverted.yml:111 task "Jinja2 in an argument" (apt) UNCONVERTED: jinja_template (arguments)
+  # [26] 03-unconverted.yml:111 task "Jinja2 in an argument" (apt) UNCONVERTED: jinja_template ({{ web_package }} is not a literal of the play)
   # [27] 03-unconverted.yml:115 task "Numeric owner" (file) UNCONVERTED: unsupported_value (owner)
   # [28] 03-unconverted.yml:120 task "Service with nothing to declare" (systemd) UNCONVERTED: nothing_to_declare
   # [29] 03-unconverted.yml:124 task "Group with a non-numeric gid" (group) UNCONVERTED: unsupported_value (gid)

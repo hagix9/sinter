@@ -47,9 +47,15 @@ full_scope = [
   # v1.22.0 Phase 2-D: package side effects (package-manager core) and target dependency notices (file-safety core)
   "src/package_effects.rs", "src/package_effects_tests.rs", "src/target_deps.rs",
   "src/package_removal/mod.rs", "src/package_removal/inventory.rs", "src/targetfs.rs", "src/fsstage.rs", "src/fsstage.sh",
+  # v1.25.0: the SELinux type of every new file, directory and link, and the audit of it
+  "src/fslabel.rs", "src/fslabel.sh",
+  # v1.25.0: the part of the fixed scripts that waits for the disk and tells of a failed write
+  "src/ondisk.rs", "src/ondisk.sh",
   "src/fsbackup.rs", "src/fsbackup.sh", "src/fsdedup.rs", "src/fsdedup.sh", "src/fsvtree.rs", "src/fsvtree.sh", "src/securefile.rs", "src/paths.rs",
   # v1.24.0: restore of backups (writes the destination, decrypts secrets) and the check and replacement of sudoers and sshd_config
   "src/backup_restore.rs", "src/backup_cli.rs", "src/fsaccess.rs", "src/fsaccess.sh",
+  # v1.25.0: the lock of an apply on its target and the record of owed handlers (every apply of every target)
+  "src/applylock.rs", "src/applylock.sh", "src/owed.rs", "src/owed.sh",
   # read-only probes of the target: fixed argv over the SSH / observation core (v1.18.0 F3, PG1a)
   "src/probes.rs", "src/probes/**",
   # register values made during the run: the values of every producer type and their field rules (v1.18.0 R1)
@@ -74,6 +80,7 @@ full_scope = [
   # archive contents, checked by verify-artifact.sh. Explicit paths: a new file there is "unknown" (full scope).
   "release/third-party/THIRD-PARTY-LICENSES", "release/third-party/THIRD-PARTY-LICENSES-rust-std.html",
   "release/third-party/gen_third_party.py",
+  "release/third-party/THIRD-PARTY-LICENSES-feature-api", "release/third-party/gen_api_feature.py",
   "release/third-party/gen_sbom.py", "release/third-party/elfinfo.py", "release/third-party/policy.json",
   "release/third-party/standard/MIT.txt",
   "release/third-party/README.md",
@@ -274,7 +281,7 @@ globs = ["src/inventory_detect.rs"]
 areas = ["platform"]
 
 [[path]]
-globs = ["src/backup.rs", "src/filemerge.rs", "src/filemerge_engine.rs", "src/inifile.rs"]
+globs = ["src/backup.rs", "src/fetch.rs", "src/filemerge.rs", "src/filemerge_engine.rs", "src/inifile.rs", "src/unpack.rs", "src/fsunpack.sh"]
 areas = ["file-safety"]
 
 # v1.22.0 (safe-system-config-edit): the administrator allowance (declaration, run flag, approval
@@ -320,7 +327,7 @@ areas = ["system-config"]
 
 # v1.22.0 (Track R2): selinux_boolean (core type; refused through MCP and the tunnel).
 [[path]]
-globs = ["src/selinux_boolean.rs", "src/selinux_boolean_engine.rs"]
+globs = ["src/selinux_boolean.rs", "src/selinux_boolean_engine.rs", "src/selinux_cover.rs", "src/selinux_rules.rs", "src/selinux_rules_engine.rs"]
 areas = ["system-config", "mcp", "tunnel"]
 
 [[path]]
@@ -329,6 +336,11 @@ areas = ["network"]
 
 [[path]]
 globs = ["src/plugin/**", "plugins/**"]
+areas = ["plugin"]
+
+# v1.25.0: the command line of `--api` (cargo feature `api`, not in the released program).
+[[path]]
+globs = ["src/api_cli.rs"]
 areas = ["plugin"]
 
 # v1.19.0 G-1 S1: the SSHSIG verification moved out of src/operate (tunnel approvals) and is

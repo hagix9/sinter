@@ -177,3 +177,4 @@ unsupported platforms are capability errors — Sinter does not guess a backend.
 - Rocky Linux 9.9 and 10.3 are the v1.24.0 acceptance references — other 9.x and 10.x minors share the same
   interfaces but are not individually verified.
 - Hashed `known_hosts` entries are not supported (same as all targets).
+- Runs over SSH can be faster when the login shell skips its start files for commands. This is optional, and Sinter never sets it: see [Faster SSH runs](/en/guides/ssh-speed/).

@@ -1,0 +1,684 @@
+{
+  "complete": false,
+  "items": [
+    {
+      "ids": [
+        "user-guest1"
+      ],
+      "index": 1,
+      "kind": "task",
+      "line": 9,
+      "module": "ansible.builtin.user",
+      "name": "An account that ends in 2099",
+      "notes": [
+        {
+          "code": "user_expires_day",
+          "text": "The expiry is a day in UTC: the time of day in expires is dropped, as Ansible does. Sinter refuses to end root, the account it connects with or that called sudo, and the last administrator; and a day that is not in the future any more when the recipe is applied for the first time."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "user-guest2"
+      ],
+      "index": 2,
+      "kind": "task",
+      "line": 11,
+      "module": "ansible.builtin.user",
+      "name": "An account without an end",
+      "notes": [
+        {
+          "code": "user_expires_day",
+          "text": "The expiry is a day in UTC: the time of day in expires is dropped, as Ansible does. Sinter refuses to end root, the account it connects with or that called sudo, and the last administrator; and a day that is not in the future any more when the recipe is applied for the first time."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "dir-srv-site"
+      ],
+      "index": 3,
+      "kind": "task",
+      "line": 13,
+      "module": "ansible.builtin.file",
+      "name": "Directory of the site",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "fcontext-srv-site"
+      ],
+      "index": 4,
+      "kind": "task",
+      "line": 15,
+      "module": "community.general.sefcontext",
+      "name": "Label of the site",
+      "notes": [
+        {
+          "code": "selinux_existing_files",
+          "text": "The rule alone does not change files that exist, as in Ansible. relabel: true gives them the type; declare the directory before this resource and new files after it."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "selinux_target_of_policy_refused",
+          "detail": "a local rule goes before the rules of the policy. When the policy has rules of another type for the target or something in it, or the target reaches a .ssh directory, Ansible covers them; Sinter refuses in plan and changes nothing. For a directory of its own, such as /srv/app(/.*)?, the result is the same",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [],
+      "index": 5,
+      "kind": "task",
+      "line": 19,
+      "module": "ansible.builtin.command",
+      "name": "Label the files that exist",
+      "notes": [
+        {
+          "code": "selinux_relabel_in_rule",
+          "text": "The restorecon command became relabel: true of the selinux_fcontext resource before it: Sinter runs restorecon on the same tree when a label differs, not in every run."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "selinux_relabel_one_file_system",
+          "detail": "Sinter's relabel stays on the file system of the tree (restorecon -x); the command also goes into file systems mounted below it",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "fcontext-srv-site-up-d"
+      ],
+      "index": 6,
+      "kind": "task",
+      "line": 21,
+      "module": "community.general.sefcontext",
+      "name": "Label of the uploads",
+      "notes": [
+        {
+          "code": "selinux_existing_files",
+          "text": "The rule alone does not change files that exist, as in Ansible. relabel: true gives them the type; declare the directory before this resource and new files after it."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "selinux_target_of_policy_refused",
+          "detail": "a local rule goes before the rules of the policy. When the policy has rules of another type for the target or something in it, or the target reaches a .ssh directory, Ansible covers them; Sinter refuses in plan and changes nothing. For a directory of its own, such as /srv/app(/.*)?, the result is the same",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [],
+      "index": 7,
+      "kind": "task",
+      "line": 27,
+      "module": "ansible.builtin.command",
+      "name": "Label the uploads on this file system",
+      "notes": [
+        {
+          "code": "selinux_relabel_in_rule",
+          "text": "The restorecon command became relabel: true of the selinux_fcontext resource before it: Sinter runs restorecon on the same tree when a label differs, not in every run."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "fcontext-srv-old"
+      ],
+      "index": 8,
+      "kind": "task",
+      "line": 30,
+      "module": "community.general.sefcontext",
+      "name": "An old label goes",
+      "notes": [],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "fcontext-srv-older"
+      ],
+      "index": 9,
+      "kind": "task",
+      "line": 32,
+      "module": "community.general.sefcontext",
+      "name": "An old label and perhaps an equivalence",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "selinux_equivalence_not_removed",
+          "detail": "without setype Ansible also removes a substitution (equivalence) of this path; Sinter removes the local rule only",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "seport-tcp-28080",
+        "seport-tcp-28100-28110"
+      ],
+      "index": 10,
+      "kind": "task",
+      "line": 34,
+      "module": "community.general.seport",
+      "name": "Ports of the site",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "selinux_port_of_policy_refused",
+          "detail": "when the policy itself gives the port to another type (for example 8080 to http_cache_port_t), Ansible covers that with a local rule; Sinter refuses in plan and changes nothing. For any other port the result is the same",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "seport-udp-28090"
+      ],
+      "index": 11,
+      "kind": "task",
+      "line": 39,
+      "module": "community.general.seport",
+      "name": "A port goes",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "selinux_port_absent_any_type",
+          "detail": "Ansible removes the port only from the type the task names; Sinter removes the local rule of the port whatever its type is. Check it with semanage port -l -C",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "file-etc-site-conf"
+      ],
+      "index": 12,
+      "kind": "task",
+      "line": 41,
+      "module": "ansible.builtin.get_url",
+      "name": "Settings from the web",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        },
+        {
+          "code": "download_limits",
+          "text": "The managed host downloads with /usr/bin/curl, without a proxy, at most 100 MiB in 300 seconds; for more, add max_bytes and timeout_seconds. Ansible uses a proxy from the environment, and its timeout is for a single answer. Nothing is downloaded when the file already has the SHA-256."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "file-opt-exporter-1-0-tar-gz"
+      ],
+      "index": 13,
+      "kind": "task",
+      "line": 49,
+      "module": "ansible.builtin.get_url",
+      "name": "Program archive",
+      "notes": [
+        {
+          "code": "download_limits",
+          "text": "The managed host downloads with /usr/bin/curl, without a proxy, at most 100 MiB in 300 seconds; for more, add max_bytes and timeout_seconds. Ansible uses a proxy from the environment, and its timeout is for a single answer. Nothing is downloaded when the file already has the SHA-256."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 14,
+      "kind": "task",
+      "line": 57,
+      "module": "ansible.builtin.user",
+      "name": "An account that ended long ago",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "user_expires_past",
+          "detail": "expires names a day that is not in the future: Ansible ends the account at once. If that is meant, write expires: expired in the recipe, else a later date",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 15,
+      "kind": "task",
+      "line": 59,
+      "module": "ansible.builtin.user",
+      "name": "An end that is no number",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "expires",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 16,
+      "kind": "task",
+      "line": 61,
+      "module": "community.general.sefcontext",
+      "name": "One tree counts as another",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "selinux_equivalence",
+          "detail": "substitute makes one path count as another; selinux_fcontext declares the type of a path pattern only",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 17,
+      "kind": "task",
+      "line": 63,
+      "module": "community.general.sefcontext",
+      "name": "A label with a level",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "selinux_type_only",
+          "detail": "selevel: selinux_fcontext declares the type, not the SELinux user or level",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 18,
+      "kind": "task",
+      "line": 65,
+      "module": "community.general.sefcontext",
+      "name": "No label at all",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "setype",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 19,
+      "kind": "task",
+      "line": 67,
+      "module": "ansible.builtin.command",
+      "name": "Labels of everything",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_module",
+          "detail": "a command is not converted. To label existing files, set relabel: true on the selinux_fcontext resource of the tree; the converter does it itself only for restorecon -R (with -i, -v, -x) of exactly the tree of the sefcontext task right before it",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 20,
+      "kind": "task",
+      "line": 69,
+      "module": "community.general.seport",
+      "name": "An SCTP port",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "proto",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 21,
+      "kind": "task",
+      "line": 71,
+      "module": "ansible.builtin.get_url",
+      "name": "Without a checksum",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "download_checksum_missing",
+          "detail": "Sinter accepts a download only with its digest; add checksum: sha256:<64 hexadecimal digits> to the task and convert again",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 22,
+      "kind": "task",
+      "line": 73,
+      "module": "ansible.builtin.get_url",
+      "name": "Without encryption",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "download_url_refused",
+          "detail": "url must begin with https://",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 23,
+      "kind": "task",
+      "line": 75,
+      "module": "ansible.builtin.get_url",
+      "name": "With a checksum file",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "download_checksum_unsupported",
+          "detail": "only sha256: followed by the 64 hexadecimal digits is converted, no other algorithm and no address of a checksum file; look the SHA-256 up once and write it into the task",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 24,
+      "kind": "task",
+      "line": 77,
+      "module": "ansible.builtin.get_url",
+      "name": "With another algorithm",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "download_checksum_unsupported",
+          "detail": "only sha256: followed by the 64 hexadecimal digits is converted, no other algorithm and no address of a checksum file; look the SHA-256 up once and write it into the task",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 25,
+      "kind": "task",
+      "line": 79,
+      "module": "ansible.builtin.get_url",
+      "name": "With credentials",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "download_request_option",
+          "detail": "url_username: Sinter downloads without credentials, headers or TLS settings of its own; download the file on the controller and use a file resource with source",
+          "effect": "unconverted"
+        },
+        {
+          "code": "download_request_option",
+          "detail": "url_password: Sinter downloads without credentials, headers or TLS settings of its own; download the file on the controller and use a file resource with source",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 26,
+      "kind": "task",
+      "line": 86,
+      "module": "ansible.builtin.get_url",
+      "name": "A repository file",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "download_package_trust",
+          "detail": "the file decides which packages are trusted, so its content must be known before the change; write it with content or source",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 27,
+      "kind": "task",
+      "line": 88,
+      "module": "ansible.builtin.get_url",
+      "name": "Into a directory",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "dest_is_directory",
+          "detail": "Ansible then takes the file name from the server or the URL; write the full path of the file as dest",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 28,
+      "kind": "task",
+      "line": 90,
+      "module": "ansible.builtin.unarchive",
+      "name": "Unpack it",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unarchive_not_equal",
+          "detail": "Ansible unpacks over an existing directory, keeps what is in it and checks no digest; Sinter makes a new directory from an archive whose SHA-256 the recipe names. Write a directory resource with path (the new directory), archive, sha256 and, if the archive has one top directory, strip_top: true",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 29,
+      "kind": "task",
+      "line": 92,
+      "module": "ansible.builtin.unarchive",
+      "name": "Unpack a zip file from the web",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unarchive_not_equal",
+          "detail": "Ansible unpacks over an existing directory, keeps what is in it and checks no digest; Sinter makes a new directory from an archive whose SHA-256 the recipe names. Write a directory resource with path (the new directory), archive, sha256 and, if the archive has one top directory, strip_top: true; before it a file resource with url and sha256 that downloads the archive (https only). The archive must be a .tar, .tar.gz, .tgz, .tar.xz or .txz file; this name is none of them",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    }
+  ],
+  "next_steps": [
+    "sinter validate 19-expiry-selinux-download.recipe.yaml",
+    "sinter plan <recipe> --host <test host> (add --sudo when the play used become); review every change",
+    "convert or rewrite every partial and unconverted item by hand before relying on the recipe",
+    "sinter apply, then sinter audit"
+  ],
+  "play_notes": [
+    {
+      "code": "hosts_not_converted",
+      "play": 1,
+      "text": "hosts was not converted to targets; run with --host or add targets for an inventory."
+    },
+    {
+      "code": "vars_not_converted",
+      "play": 1,
+      "text": "Play vars did not become recipe variables: a plain reference to a literal one was replaced by its value, and a task that needs any other is unconverted."
+    },
+    {
+      "code": "run_with_sudo",
+      "play": 1,
+      "text": "The play uses become: run sinter plan, apply and audit with --sudo."
+    }
+  ],
+  "recipe": "19-expiry-selinux-download.recipe.yaml",
+  "recipe_sha256": "b0c98aa4b32aec155f54d30f6393557c68437efd6a1a04659d19c5a691b4391c",
+  "schema": "sinter-ansible-convert-report/1",
+  "semantic_notes": [
+    {
+      "code": "candidate_only",
+      "text": "The recipe is a candidate. It was not applied and nothing was contacted. A converted task declares the same end state as the Ansible task; it is not proof that the playbook and the recipe behave the same on every host."
+    },
+    {
+      "code": "no_jinja2",
+      "text": "Jinja2 was never evaluated. Only a plain reference to a literal play variable or to the item of a literal loop was looked up in the playbook; a task with any other Jinja2 is unconverted."
+    },
+    {
+      "code": "fail_fast",
+      "text": "Sinter stops at the first failed resource; Ansible's ignore_errors, rescue and per-host continuation are not reproduced."
+    },
+    {
+      "code": "no_variable_precedence",
+      "text": "Inventories, group_vars, host_vars, variable files and --extra-vars were not read. A play variable is used only when nothing in the playbook can override it."
+    },
+    {
+      "code": "module_resolution",
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe, kernel_blacklist, sefcontext and seport); a local library/ or collection override was not detected."
+    }
+  ],
+  "source": {
+    "file": "19-expiry-selinux-download.yml",
+    "sha256": "21a3b7f323b9b78953e62a3edc82064af2350bade91cc711545c6e027ec3ab57"
+  },
+  "summary": {
+    "converted": 7,
+    "items": 29,
+    "kinds": {
+      "block": 0,
+      "handler": 0,
+      "import_playbook": 0,
+      "include": 0,
+      "role": 0,
+      "task": 29
+    },
+    "levels": {
+      "confirmed_on_host": "not_checked",
+      "purpose_reached": "not_checked",
+      "same_meaning": 7,
+      "written": 13
+    },
+    "partial": 6,
+    "unconverted": 16
+  },
+  "validation": "passed"
+}

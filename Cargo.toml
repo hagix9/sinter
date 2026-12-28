@@ -38,6 +38,20 @@ zeroize = "1"
 # untrusted input. Exact pin: reviewed in v1.19.0 G-1 S2 (licences,
 # advisories, unsafe, build.rs); it moves only by a deliberate change.
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+# HTTPS client of external API plugins (ADR 0012 Stage 2a, v1.25.0 B-1). Only
+# with the feature `api`, which is off by default. Exact pins: reviewed when
+# they were added; src/plugin/api/net.rs is the one module that uses them
+# (the resolver interface of ureq has no version promise).
+ureq = { version = "=3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+
+[features]
+default = []
+# Read-only use of external API plugins: validate, plan and audit with --api.
+api = ["dep:ureq", "dep:rustls"]
+# With it `sinter apply --api` can also create, change and delete S3 buckets of
+# an AWS Emulator on this machine (DESIGN §77.9). Nothing else can be written.
+api-emulator-write = ["api"]
 
 [dev-dependencies]
 libc = "0.2"

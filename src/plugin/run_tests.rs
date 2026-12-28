@@ -878,7 +878,7 @@ fn call_values_require_the_right_class_and_trust() {
 fn a_read_only_target_has_no_permit_for_the_mutate_channel() {
     let s = Setup::new();
     let fw = firewalld();
-    let e = Engine::new(s.model(ALLOW_HTTP).unwrap(), opts(Mode::Plan, &fw)).unwrap();
+    let mut e = Engine::new(s.model(ALLOW_HTTP).unwrap(), opts(Mode::Plan, &fw)).unwrap();
     assert!(e.fs.mutation_permit().is_err());
     // Audit refuses a mutation-capable engine before observing anything.
     let e = Engine::new(s.model(ALLOW_HTTP).unwrap(), opts(Mode::Apply, &fw)).unwrap();

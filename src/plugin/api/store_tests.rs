@@ -24,11 +24,22 @@ const A_PLG: &str = starter!("plugins/example_api-0.1.0.plugin.toml");
 const A: &str = "example_api";
 const PUBLISHER: &str = "example-publisher";
 const VERSION: &str = "1.22.0";
+/// The starter needs only what a Sinter with the feature `api` can read with.
+const EXECUTION: &str = if super::READS {
+    "read only"
+} else {
+    "not available"
+};
+const NOTE: &str = if super::READS {
+    super::describe::READABLE
+} else {
+    super::NOT_EXECUTABLE
+};
 
-struct Env {
-    r: Root,
-    work: tempfile::TempDir,
-    n: std::cell::Cell<u32>,
+pub(super) struct Env {
+    pub r: Root,
+    pub work: tempfile::TempDir,
+    pub n: std::cell::Cell<u32>,
 }
 
 /// A root whose store has only the publisher key `k`.
@@ -51,12 +62,12 @@ fn env(k: &Key) -> Env {
 
 /// The three files with other ids, versions or contents; the digests of the
 /// manifest are computed.
-struct Files {
-    id: String,
-    version: String,
-    manifest: String,
-    cat: String,
-    plg: String,
+pub(super) struct Files {
+    pub id: String,
+    pub version: String,
+    pub manifest: String,
+    pub cat: String,
+    pub plg: String,
 }
 
 fn files(id: &str, version: &str) -> Files {
@@ -99,7 +110,7 @@ impl Env {
         std::fs::create_dir(&d).unwrap();
         d
     }
-    fn pkg(&self, f: &Files, k: Option<&Key>) -> PathBuf {
+    pub fn pkg(&self, f: &Files, k: Option<&Key>) -> PathBuf {
         write_package(
             &self.dir(),
             &f.sealed(),
@@ -164,13 +175,13 @@ impl Env {
     }
 }
 
-fn req(p: &Path, update: bool) -> InstallRequest {
+pub(super) fn req(p: &Path, update: bool) -> InstallRequest {
     let mut r = InstallRequest::new(p.to_path_buf(), update);
     r.this_version = VERSION.into();
     r
 }
 
-fn run(e: &Env, r: &InstallRequest) -> TpReport {
+pub(super) fn run(e: &Env, r: &InstallRequest) -> TpReport {
     let plan = plan_install(&e.spec(), r).unwrap_or_else(|x| panic!("{}", x.message));
     let out = execute_install(&e.spec(), r, &plan);
     assert_ne!(
@@ -212,7 +223,7 @@ fn the_starter_is_described_and_differs_from_a_format_1_document() {
     assert_eq!((d.core_rules.as_str(), d.exit_code()), ("ok", 0));
     assert!(d.api.is_some() && d.operations.is_empty() && d.types.is_empty());
     let t = describe_text(&d);
-    assert!(t.contains(super::NOT_EXECUTABLE), "{}", t);
+    assert!(t.contains(NOTE), "{}", t);
     assert!(t.contains("os none (no target host)"), "{}", t);
     // A format-1 document has none of the new keys.
     let one = describe_package(&e.sebool(&k), VERSION).unwrap();
@@ -320,9 +331,9 @@ fn install_list_verify_update_remove() {
     let r = row(&rows, A);
     assert_eq!(
         (r.status, r.kind, r.execution, rows.problems),
-        ("installed", Some("api"), Some("not available"), 0)
+        ("installed", Some("api"), Some(EXECUTION), 0)
     );
-    assert!(stores_text(&rows).contains("execution not available"));
+    assert!(stores_text(&rows).contains(&format!("execution {}", EXECUTION)));
 
     // Installed again: nothing to do.
     assert!(plan_install(&e.spec(), &req(&p1, false))
@@ -560,7 +571,10 @@ fn a_revoked_key_refuses_the_plugin() {
     write_store(&e.r, &s);
     let t = stores_text(&e.rows());
     assert!(
-        t.contains("external API plugin: checked, execution not available"),
+        t.contains(&format!(
+            "external API plugin: checked, execution {}",
+            EXECUTION
+        )),
         "{}",
         t
     );

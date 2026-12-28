@@ -1,0 +1,114 @@
+# Candidate Sinter recipe converted from an Ansible playbook by `sinter convert ansible`.
+# NOT APPLIED and nothing was contacted. Review it, run `sinter validate`, then
+# `sinter plan` against a test host, before any apply.
+# Source: 19-expiry-selinux-download.yml (sha256 21a3b7f323b9b78953e62a3edc82064af2350bade91cc711545c6e027ec3ab57)
+# Report: 19-expiry-selinux-download.report.json
+# Result: INCOMPLETE: 7 converted, 6 partial, 16 unconverted of 29 items. This recipe does NOT do everything the playbook does.
+# Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
+# Play 1: Play vars did not become recipe variables: a plain reference to a literal one was replaced by its value, and a task that needs any other is unconverted.
+# Play 1: The play uses become: run sinter plan, apply and audit with --sudo.
+version: 1
+resources:
+  # [1] 19-expiry-selinux-download.yml:9 task "An account that ends in 2099" (ansible.builtin.user) CONVERTED
+  - id: "user-guest1"
+    type: user
+    with:
+      name: "guest1"
+      expires: "2099-01-01"
+      create_home: false
+  # [2] 19-expiry-selinux-download.yml:11 task "An account without an end" (ansible.builtin.user) CONVERTED
+  - id: "user-guest2"
+    type: user
+    with:
+      name: "guest2"
+      expires: "never"
+      create_home: false
+  # [3] 19-expiry-selinux-download.yml:13 task "Directory of the site" (ansible.builtin.file) CONVERTED
+  - id: "dir-srv-site"
+    type: directory
+    with:
+      path: "/srv/site"
+      mode: "0755"
+  # [4] 19-expiry-selinux-download.yml:15 task "Label of the site" (community.general.sefcontext) PARTIAL: selinux_target_of_policy_refused (a local rule goes before the rules of the policy. When the policy has rules of another type for the target or something in it, or the target reaches a .ssh directory, Ansible covers them; Sinter refuses in plan and changes nothing. For a directory of its own, such as /srv/app(/.*)?, the result is the same)
+  - id: "fcontext-srv-site"
+    type: selinux_fcontext
+    with:
+      target: "/srv/site(/.*)?"
+      setype: "httpd_sys_content_t"
+      relabel: true
+  # [5] 19-expiry-selinux-download.yml:19 task "Label the files that exist" (ansible.builtin.command) PARTIAL: selinux_relabel_one_file_system (Sinter's relabel stays on the file system of the tree (restorecon -x); the command also goes into file systems mounted below it)
+  # [6] 19-expiry-selinux-download.yml:21 task "Label of the uploads" (community.general.sefcontext) PARTIAL: selinux_target_of_policy_refused (a local rule goes before the rules of the policy. When the policy has rules of another type for the target or something in it, or the target reaches a .ssh directory, Ansible covers them; Sinter refuses in plan and changes nothing. For a directory of its own, such as /srv/app(/.*)?, the result is the same)
+  - id: "fcontext-srv-site-up-d"
+    type: selinux_fcontext
+    with:
+      target: "/srv/site/up\\.d/.*\\.png"
+      file_type: "file"
+      setype: "httpd_sys_rw_content_t"
+      relabel: true
+  # [7] 19-expiry-selinux-download.yml:27 task "Label the uploads on this file system" (ansible.builtin.command) CONVERTED
+  # [8] 19-expiry-selinux-download.yml:30 task "An old label goes" (community.general.sefcontext) CONVERTED
+  - id: "fcontext-srv-old"
+    type: selinux_fcontext
+    with:
+      target: "/srv/old(/.*)?"
+      state: "absent"
+  # [9] 19-expiry-selinux-download.yml:32 task "An old label and perhaps an equivalence" (community.general.sefcontext) PARTIAL: selinux_equivalence_not_removed (without setype Ansible also removes a substitution (equivalence) of this path; Sinter removes the local rule only)
+  - id: "fcontext-srv-older"
+    type: selinux_fcontext
+    with:
+      target: "/srv/older(/.*)?"
+      state: "absent"
+  # [10] 19-expiry-selinux-download.yml:34 task "Ports of the site" (community.general.seport) PARTIAL: selinux_port_of_policy_refused (when the policy itself gives the port to another type (for example 8080 to http_cache_port_t), Ansible covers that with a local rule; Sinter refuses in plan and changes nothing. For any other port the result is the same)
+  - id: "seport-tcp-28080"
+    type: selinux_port
+    with:
+      port: 28080
+      protocol: "tcp"
+      setype: "http_port_t"
+  - id: "seport-tcp-28100-28110"
+    type: selinux_port
+    with:
+      port: "28100-28110"
+      protocol: "tcp"
+      setype: "http_port_t"
+  # [11] 19-expiry-selinux-download.yml:39 task "A port goes" (community.general.seport) PARTIAL: selinux_port_absent_any_type (Ansible removes the port only from the type the task names; Sinter removes the local rule of the port whatever its type is. Check it with semanage port -l -C)
+  - id: "seport-udp-28090"
+    type: selinux_port
+    with:
+      port: 28090
+      protocol: "udp"
+      state: "absent"
+  # [12] 19-expiry-selinux-download.yml:41 task "Settings from the web" (ansible.builtin.get_url) CONVERTED
+  - id: "file-etc-site-conf"
+    type: file
+    with:
+      path: "/etc/site.conf"
+      url: "https://dl.example.com/site.conf"
+      sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      owner: "root"
+      group: "root"
+      mode: "0644"
+  # [13] 19-expiry-selinux-download.yml:49 task "Program archive" (ansible.builtin.get_url) CONVERTED
+  - id: "file-opt-exporter-1-0-tar-gz"
+    type: file
+    with:
+      path: "/opt/exporter-1.0.tar.gz"
+      url: "https://dl.example.com/exporter-1.0.tar.gz"
+      sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      mode: "0644"
+  # [14] 19-expiry-selinux-download.yml:57 task "An account that ended long ago" (ansible.builtin.user) UNCONVERTED: user_expires_past (expires names a day that is not in the future: Ansible ends the account at once. If that is meant, write expires: expired in the recipe, else a later date)
+  # [15] 19-expiry-selinux-download.yml:59 task "An end that is no number" (ansible.builtin.user) UNCONVERTED: unsupported_value (expires)
+  # [16] 19-expiry-selinux-download.yml:61 task "One tree counts as another" (community.general.sefcontext) UNCONVERTED: selinux_equivalence (substitute makes one path count as another; selinux_fcontext declares the type of a path pattern only)
+  # [17] 19-expiry-selinux-download.yml:63 task "A label with a level" (community.general.sefcontext) UNCONVERTED: selinux_type_only (selevel: selinux_fcontext declares the type, not the SELinux user or level)
+  # [18] 19-expiry-selinux-download.yml:65 task "No label at all" (community.general.sefcontext) UNCONVERTED: unsupported_value (setype)
+  # [19] 19-expiry-selinux-download.yml:67 task "Labels of everything" (ansible.builtin.command) UNCONVERTED: unsupported_module (a command is not converted. To label existing files, set relabel: true on the selinux_fcontext resource of the tree; the converter does it itself only for restorecon -R (with -i, -v, -x) of exactly the tree of the sefcontext task right before it)
+  # [20] 19-expiry-selinux-download.yml:69 task "An SCTP port" (community.general.seport) UNCONVERTED: unsupported_value (proto)
+  # [21] 19-expiry-selinux-download.yml:71 task "Without a checksum" (ansible.builtin.get_url) UNCONVERTED: download_checksum_missing (Sinter accepts a download only with its digest; add checksum: sha256:<64 hexadecimal digits> to the task and convert again)
+  # [22] 19-expiry-selinux-download.yml:73 task "Without encryption" (ansible.builtin.get_url) UNCONVERTED: download_url_refused (url must begin with https://)
+  # [23] 19-expiry-selinux-download.yml:75 task "With a checksum file" (ansible.builtin.get_url) UNCONVERTED: download_checksum_unsupported (only sha256: followed by the 64 hexadecimal digits is converted, no other algorithm and no address of a checksum file; look the SHA-256 up once and write it into the task)
+  # [24] 19-expiry-selinux-download.yml:77 task "With another algorithm" (ansible.builtin.get_url) UNCONVERTED: download_checksum_unsupported (only sha256: followed by the 64 hexadecimal digits is converted, no other algorithm and no address of a checksum file; look the SHA-256 up once and write it into the task)
+  # [25] 19-expiry-selinux-download.yml:79 task "With credentials" (ansible.builtin.get_url) UNCONVERTED: download_request_option (url_username: Sinter downloads without credentials, headers or TLS settings of its own; download the file on the controller and use a file resource with source), download_request_option (url_password: Sinter downloads without credentials, headers or TLS settings of its own; download the file on the controller and use a file resource with source)
+  # [26] 19-expiry-selinux-download.yml:86 task "A repository file" (ansible.builtin.get_url) UNCONVERTED: download_package_trust (the file decides which packages are trusted, so its content must be known before the change; write it with content or source)
+  # [27] 19-expiry-selinux-download.yml:88 task "Into a directory" (ansible.builtin.get_url) UNCONVERTED: dest_is_directory (Ansible then takes the file name from the server or the URL; write the full path of the file as dest)
+  # [28] 19-expiry-selinux-download.yml:90 task "Unpack it" (ansible.builtin.unarchive) UNCONVERTED: unarchive_not_equal (Ansible unpacks over an existing directory, keeps what is in it and checks no digest; Sinter makes a new directory from an archive whose SHA-256 the recipe names. Write a directory resource with path (the new directory), archive, sha256 and, if the archive has one top directory, strip_top: true)
+  # [29] 19-expiry-selinux-download.yml:92 task "Unpack a zip file from the web" (ansible.builtin.unarchive) UNCONVERTED: unarchive_not_equal (Ansible unpacks over an existing directory, keeps what is in it and checks no digest; Sinter makes a new directory from an archive whose SHA-256 the recipe names. Write a directory resource with path (the new directory), archive, sha256 and, if the archive has one top directory, strip_top: true; before it a file resource with url and sha256 that downloads the archive (https only). The archive must be a .tar, .tar.gz, .tgz, .tar.xz or .txz file; this name is none of them)

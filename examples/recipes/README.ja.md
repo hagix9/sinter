@@ -34,6 +34,15 @@ v1.20.0 からのプラットフォーム共通レシピ（既存のリソース
 | `rsyslog-dropin.yaml` | 1 つの facility のメッセージを専用のログに書く。`/etc/rsyslog.d` のファイルと再起動ハンドラ |
 | `logrotate-app.yaml` | そのログを回転させる `/etc/logrotate.d` の規則 |
 
+v1.25.0 からのレシピ（この版で加わった機能を使います。機能は実機で確認済みですが、
+このファイル自体は `sinter validate` だけで確認しています）:
+
+| ファイル | 設定するもの |
+|----------|--------------|
+| `contractor-account.yaml` | 期限付きのアカウント（`user` の `expires`） |
+| `selinux-web-content.yaml` | SELinux が enforcing のまま、Web サーバーが使うディレクトリとポート（`selinux_fcontext`、`selinux_port`。Red Hat 系 9 / 10） |
+| `app-from-archive.yaml` | tar アーカイブからのアプリケーション。SHA-256 で確認するダウンロードと展開（先に URL とダイジェストを置き換える） |
+
 シークレットは同梱していません。apply の前に作ってください。
 
 - `secrets/app-verifier.age` — PostgreSQL のロール `app` の SCRAM-SHA-256 の

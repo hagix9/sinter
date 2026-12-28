@@ -439,7 +439,28 @@ fn capabilities_are_checked_before_everything_else() {
     )
     .unwrap();
     assert!(p.warnings[0].contains("api.body.xml@1"), "{:?}", p.warnings);
-    assert!(CAPABILITIES.iter().all(|c| c.schema && !c.execution));
+    // Only a Sinter with the feature `api` runs any, and then only these.
+    let runs: Vec<&str> = CAPABILITIES
+        .iter()
+        .filter(|c| c.execution)
+        .map(|c| c.name)
+        .collect();
+    let want: &[&str] = if READS {
+        &[
+            "api.https",
+            "api.auth.bearer",
+            "api.auth.aws_sigv4",
+            "api.body.json",
+            "api.body.xml",
+            "api.list",
+            "api.read_only",
+            "api.within",
+        ]
+    } else {
+        &[]
+    };
+    assert_eq!(runs, want);
+    assert!(CAPABILITIES.iter().all(|c| c.schema));
 }
 
 #[test]
@@ -2176,6 +2197,125 @@ fn a_digest_changes_with_meaning_only() {
     // The text of an operation that is not asked for the identity is not.
     let c = edit(STARTER_CAT, "#mode-get", "#other");
     assert_eq!(d(&c, "mode_set"), set);
+}
+
+// ---------------------------------------------------------------------------
+// v1.25.0: lists, read-only types and names within a zone
+// ---------------------------------------------------------------------------
+
+const DNS_CAT: &str = include_str!("testdata/cloudflare_dns_read-0.1.0.catalog.toml");
+const DNS_PLG: &str = include_str!("testdata/cloudflare_dns_read-0.1.0.plugin.toml");
+
+fn dns(cat: &str, plg: &str) -> std::result::Result<ApiPlugin, Problems> {
+    run(
+        cat.as_bytes(),
+        plg.as_bytes(),
+        "cloudflare_dns_read",
+        "0.1.0",
+    )
+}
+
+#[test]
+fn a_list_must_prove_that_it_is_complete_and_what_was_asked() {
+    let p = dns(DNS_CAT, DNS_PLG).unwrap();
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    let total = r#"total = "/result_info/total_count", "#;
+    let pages = r#"pages = "/result_info/total_pages", "#;
+    let c = DNS_CAT.replace(total, "");
+    assert!(dns(&c, DNS_PLG).is_ok(), "pages alone is enough");
+    for (from, to, want) in [
+        (
+            format!("{total}{pages}"),
+            String::new(),
+            "needs total, pages or both",
+        ),
+        (
+            total.into(),
+            r#"total = "count", "#.into(),
+            "extract.list.total: this is not a JSON Pointer",
+        ),
+        (
+            r#"at = "/result""#.into(),
+            r#"at = "result""#.into(),
+            "extract.list.at",
+        ),
+        (
+            r#""/name" = "{name}""#.into(),
+            r#""/name" = "other""#.into(),
+            "must be a value of query",
+        ),
+        (
+            r#""/name" = "{name}""#.into(),
+            r#"name = "{name}""#.into(),
+            "is not a JSON Pointer",
+        ),
+        (
+            r#"same = { "/name" = "{name}", "/type" = "{record_type}" }"#.into(),
+            "same = {}".into(),
+            "extract.list.same needs 1 to",
+        ),
+        (
+            r#"same = { "/name" = "{name}", "/type" = "{record_type}" }"#.into(),
+            "first = true".into(),
+            "unknown field `first`",
+        ),
+    ] {
+        let e = dns(&edit(DNS_CAT, &from, &to), DNS_PLG).err().unwrap();
+        assert!(
+            e.message().contains(want),
+            "{}\n  want {}",
+            e.message(),
+            want
+        );
+    }
+}
+
+#[test]
+fn a_read_only_type_has_no_way_to_change_and_a_name_stays_in_its_zone() {
+    for (from, to, want) in [
+        (
+            "want = \"field:ttl\"\n",
+            "want = \"field:ttl\"\nensure = { differs = \"dns_record_ttl\" }\n",
+            "ensure is not allowed in a type with read_only",
+        ),
+        ("read_only = true\n", "", "ensure"),
+        (
+            "name = \"zone_name\"",
+            "name = \"zone_id\"",
+            "a binding of the class name",
+        ),
+        (
+            "name = \"zone_name\"",
+            "name = \"nothing\"",
+            "a binding of the class name",
+        ),
+        (
+            "within = { name",
+            "within = { content",
+            "a field and a binding",
+        ),
+        (", \"api.list@1\"", "", "api.list@1"),
+        (", \"api.read_only@1\"", "", "api.read_only@1"),
+        (", \"api.within@1\"", "", "api.within@1"),
+    ] {
+        let e = dns(DNS_CAT, &edit(DNS_PLG, from, to)).err().unwrap();
+        assert!(
+            e.message().contains(want),
+            "{}\n  want {}",
+            e.message(),
+            want
+        );
+    }
+}
+
+#[test]
+fn a_list_is_part_of_the_digest() {
+    let d = |c: &str| {
+        let p = dns(c, DNS_PLG).unwrap();
+        digest::def_sha256(&p.catalog, p.catalog.op("dns_record_content").unwrap())
+    };
+    let other = edit(DNS_CAT, r#"total = "/result_info/total_count", "#, "");
+    assert_ne!(d(DNS_CAT), d(&other));
 }
 
 // ---------------------------------------------------------------------------

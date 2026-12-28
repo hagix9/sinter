@@ -1,0 +1,53 @@
+# Candidate Sinter recipe converted from an Ansible playbook by `sinter convert ansible`.
+# NOT APPLIED and nothing was contacted. Review it, run `sinter validate`, then
+# `sinter plan` against a test host, before any apply.
+# Source: 14-chrony.yml (sha256 c66bd9dfff0daad5d0e80ba1963ea297f2281168743069976cc6d2ebf751e76b)
+# Report: 14-chrony.report.json
+# Result: COMPLETE: all 5 items converted.
+# Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
+# Play 1: Play vars did not become recipe variables: a plain reference to a literal one was replaced by its value, and a task that needs any other is unconverted.
+# Play 1: The play uses become: run sinter plan, apply and audit with --sudo.
+version: 1
+resources:
+  # [1] 14-chrony.yml:11 task "Install chrony" (package) CONVERTED
+  - id: "pkg-chrony"
+    type: package
+    with:
+      name: "chrony"
+      state: "present"
+  # [2] 14-chrony.yml:13 task "Add the servers" (lineinfile) CONVERTED
+  - id: "merge-etc-chrony-conf"
+    type: file_merge
+    with:
+      path: "/etc/chrony.conf"
+      merge: "line"
+      line: "server ntp1.example.com iburst"
+      create: false
+    notify: ["handler-restart-chronyd"]
+  - id: "merge-etc-chrony-conf-2"
+    type: file_merge
+    with:
+      path: "/etc/chrony.conf"
+      merge: "line"
+      line: "server ntp2.example.com iburst"
+      create: false
+    notify: ["handler-restart-chronyd"]
+  # [3] 14-chrony.yml:19 task "Set the timezone" (community.general.timezone) CONVERTED
+  - id: "timezone-asia-tokyo"
+    type: timezone
+    with:
+      name: "Asia/Tokyo"
+  # [4] 14-chrony.yml:22 task "Start chronyd" (service) CONVERTED
+  - id: "svc-chronyd"
+    type: service
+    with:
+      name: "chronyd"
+      state: "running"
+      enabled: true
+    depends_on: ["pkg-chrony"]
+handlers:
+  # [5] 14-chrony.yml:25 handler "restart chronyd" (service) CONVERTED
+  - id: "handler-restart-chronyd"
+    type: service
+    service: "chronyd"
+    action: restart

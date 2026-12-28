@@ -1,0 +1,200 @@
+{
+  "complete": false,
+  "items": [
+    {
+      "ids": [
+        "sysctl-net-ipv4-ip-forward",
+        "sysctl-vm-swappiness"
+      ],
+      "index": 1,
+      "kind": "task",
+      "line": 7,
+      "module": "ansible.posix.sysctl",
+      "name": "Kernel parameters",
+      "notes": [
+        {
+          "code": "loop_expanded",
+          "text": "The loop over a literal list was written out: one resource per iteration, in the list's order. Sinter stops at the first one that fails; Ansible runs the remaining iterations."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "sysctl_persistent_file_differs",
+          "detail": "/etc/sysctl.conf",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "ini-etc-systemd-journald-conf"
+      ],
+      "index": 2,
+      "kind": "task",
+      "line": 15,
+      "module": "community.general.ini_file",
+      "name": "Limit the journal",
+      "notes": [
+        {
+          "code": "ini_strict_reader",
+          "text": "Sinter refuses an INI file it cannot read with certainty (duplicate keys, valueless options, indented keys); Ansible would edit it."
+        },
+        {
+          "code": "loop_expanded",
+          "text": "The loop over a literal list was written out: one resource per iteration, in the list's order. Sinter stops at the first one that fails; Ansible runs the remaining iterations."
+        },
+        {
+          "code": "ini_settings_merged",
+          "text": "The iterations of the loop set several options of one file: they became one ini_file resource with all settings, because a recipe declares each file once."
+        },
+        {
+          "code": "handler_runs_at_end_of_apply",
+          "text": "Sinter runs notified handlers once at the end of apply; Ansible flushes them after pre_tasks, roles/tasks and post_tasks."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "svc-cups",
+        "svc-avahi-daemon"
+      ],
+      "index": 3,
+      "kind": "task",
+      "line": 26,
+      "module": "ansible.builtin.systemd",
+      "name": "Stop unused services",
+      "notes": [
+        {
+          "code": "systemd_only",
+          "text": "Sinter manages systemd units only."
+        },
+        {
+          "code": "loop_expanded",
+          "text": "The loop over a literal list was written out: one resource per iteration, in the list's order. Sinter stops at the first one that fails; Ansible runs the remaining iterations."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "pkg-policycoreutils-python-utils"
+      ],
+      "index": 4,
+      "kind": "task",
+      "line": 32,
+      "module": "ansible.builtin.dnf",
+      "name": "SELinux tools",
+      "notes": [
+        {
+          "code": "when_os_family",
+          "text": "The condition on the OS family became when: on every resource of the task; on another family the resource is skipped. An inventory variable that overrides the fact in Ansible is not seen here."
+        },
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_weak_deps_host_default",
+          "text": "install_weak_deps was not given: Ansible's dnf module then passes install_weak_deps=True and installs weak dependencies, while Sinter leaves the choice to the host's DNF configuration (dnf.conf). The result differs only on a host whose dnf.conf sets install_weak_deps=False; add install_weak_deps: true to the resource for Ansible's behaviour."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "handler-restart-journald"
+      ],
+      "index": 5,
+      "kind": "handler",
+      "line": 37,
+      "module": "ansible.builtin.service",
+      "name": "restart journald",
+      "notes": [],
+      "play": 1,
+      "reasons": [],
+      "section": "handlers",
+      "status": "converted"
+    }
+  ],
+  "next_steps": [
+    "sinter validate 16-sysctl.recipe.yaml",
+    "sinter plan <recipe> --host <test host> (add --sudo when the play used become); review every change",
+    "convert or rewrite every partial and unconverted item by hand before relying on the recipe",
+    "sinter apply, then sinter audit"
+  ],
+  "play_notes": [
+    {
+      "code": "hosts_not_converted",
+      "play": 1,
+      "text": "hosts was not converted to targets; run with --host or add targets for an inventory."
+    },
+    {
+      "code": "run_with_sudo",
+      "play": 1,
+      "text": "The play uses become: run sinter plan, apply and audit with --sudo."
+    }
+  ],
+  "recipe": "16-sysctl.recipe.yaml",
+  "recipe_sha256": "82c14b28535f4cf0d8534db7c25e6703186aceba26143f243ea4c31129819e4f",
+  "schema": "sinter-ansible-convert-report/1",
+  "semantic_notes": [
+    {
+      "code": "candidate_only",
+      "text": "The recipe is a candidate. It was not applied and nothing was contacted. A converted task declares the same end state as the Ansible task; it is not proof that the playbook and the recipe behave the same on every host."
+    },
+    {
+      "code": "no_jinja2",
+      "text": "Jinja2 was never evaluated. Only a plain reference to a literal play variable or to the item of a literal loop was looked up in the playbook; a task with any other Jinja2 is unconverted."
+    },
+    {
+      "code": "fail_fast",
+      "text": "Sinter stops at the first failed resource; Ansible's ignore_errors, rescue and per-host continuation are not reproduced."
+    },
+    {
+      "code": "no_variable_precedence",
+      "text": "Inventories, group_vars, host_vars, variable files and --extra-vars were not read. A play variable is used only when nothing in the playbook can override it."
+    },
+    {
+      "code": "module_resolution",
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe, kernel_blacklist, sefcontext and seport); a local library/ or collection override was not detected."
+    }
+  ],
+  "source": {
+    "file": "16-sysctl.yml",
+    "sha256": "42af65bdf3d8154212abd3d2a23e4916f6a8d7ffd5124fbdc04fabeba1478b5c"
+  },
+  "summary": {
+    "converted": 4,
+    "items": 5,
+    "kinds": {
+      "block": 0,
+      "handler": 1,
+      "import_playbook": 0,
+      "include": 0,
+      "role": 0,
+      "task": 4
+    },
+    "levels": {
+      "confirmed_on_host": "not_checked",
+      "purpose_reached": "not_checked",
+      "same_meaning": 4,
+      "written": 5
+    },
+    "partial": 1,
+    "unconverted": 0
+  },
+  "validation": "passed"
+}

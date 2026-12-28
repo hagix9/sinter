@@ -25,6 +25,16 @@ const FIXTURES: &[&str] = &[
     "08-conflicts",
     "09-phase2b",
     "10-new-features",
+    "11-literals",
+    "12-templates-keys",
+    "13-web",
+    "14-chrony",
+    "15-users",
+    "16-sysctl",
+    "17-task-forms",
+    "18-task-forms-refused",
+    "19-expiry-selinux-download",
+    "20-password-age",
 ];
 
 fn fixture_dir() -> PathBuf {
@@ -101,16 +111,32 @@ fn golden_recipes_and_reports_match_exactly() {
 #[test]
 fn corpus_counts() {
     let want: &[(&str, usize, usize, usize)] = &[
+        // The removal of a package moved from 01 to 02 in v1.25.0: a package
+        // that others depend on stays. Two in 10 became partial for it.
         ("01-converted", 21, 0, 0),
-        ("02-partial", 0, 11, 1),
-        ("03-unconverted", 2, 1, 28),
-        ("04-constructs", 1, 0, 33),
+        ("02-partial", 0, 12, 1),
+        // One removal each in 03 and 09 became partial in v1.25.0 (IA-02).
+        ("03-unconverted", 3, 2, 26),
+        ("04-constructs", 5, 0, 29),
         ("05-fail-closed", 0, 0, 2),
         ("06-empty", 0, 0, 0),
         ("07-become-user", 0, 0, 3),
         ("08-conflicts", 0, 1, 4),
-        ("09-phase2b", 19, 10, 21),
-        ("10-new-features", 17, 0, 24),
+        ("09-phase2b", 18, 12, 20),
+        ("10-new-features", 15, 2, 24),
+        ("11-literals", 7, 1, 15),
+        ("12-templates-keys", 8, 1, 11),
+        // The four samples measured for v1.24.0: 18 converted, 3 partial,
+        // 1 unconverted. A new file gets the SELinux type of the policy since
+        // v1.25.0, as with Ansible, so a page below /srv/www is no exception.
+        ("13-web", 7, 0, 1),
+        ("14-chrony", 5, 0, 0),
+        ("15-users", 2, 2, 0),
+        ("16-sysctl", 4, 1, 0),
+        ("17-task-forms", 14, 2, 0),
+        ("18-task-forms-refused", 0, 0, 30),
+        ("19-expiry-selinux-download", 7, 6, 16),
+        ("20-password-age", 3, 0, 5),
     ];
     for (stem, c, p, u) in want {
         let r = run(stem);
@@ -374,6 +400,9 @@ fn conservation_no_unreported_drops() {
             let marker = format!("[{}] {}.yml:{} ", it.index, stem, it.line);
             assert_eq!(c.recipe.matches(&marker).count(), 1, "{}: {}", stem, marker);
             let comment = c.recipe.lines().find(|l| l.contains(&marker)).unwrap();
+            // A block has no resource of its own, nor has a restorecon command
+            // that became relabel: true of the rule before it.
+            let none = it.kind == "block" || it.notes.contains(&"selinux_relabel_in_rule");
             let shown = match it.status {
                 Status::Converted => " CONVERTED",
                 Status::Partial => " PARTIAL: ",
@@ -390,11 +419,12 @@ fn conservation_no_unreported_drops() {
                     );
                 }
                 Status::Partial => {
-                    assert!(!it.ids.is_empty());
+                    assert_eq!(it.ids.is_empty(), none);
                     assert!(!it.reasons.is_empty() && it.reasons.iter().all(|r| !r.unconverted));
                 }
                 Status::Converted => {
-                    assert!(!it.ids.is_empty());
+                    // A plain block is converted through the tasks in it.
+                    assert_eq!(it.ids.is_empty(), none);
                     assert!(it.reasons.is_empty());
                 }
             }
@@ -458,6 +488,9 @@ fn never_a_command_resource_and_no_secret_values() {
             "66616b6566616b65",
             "Synthetic message of the day",
             "setting = synthetic",
+            // Text of templates that are not taken into the recipe (12).
+            "synthetic-value-in-template",
+            "static-template-text",
         ] {
             assert!(!c.recipe.contains(secret), "{}: {} in recipe", stem, secret);
             assert!(!c.report.contains(secret), "{}: {} in report", stem, secret);
@@ -497,11 +530,12 @@ fn specific_semantic_decisions() {
         st("03-unconverted", "Restart in a task").1,
         vec!["state_not_declarative"]
     );
-    // Since Phase 2-B: file absent is a file resource with state absent
-    // (Sinter refuses a non-regular file instead of removing it).
+    // file absent is a file resource with state absent. Since v1.25.0 it is
+    // partial: Sinter refuses a directory or a link, which Ansible removes
+    // (audit finding IA-02: it was counted as converted).
     assert_eq!(
         st("03-unconverted", "Remove a path of unknown kind"),
-        (Status::Converted, vec![])
+        (Status::Partial, vec!["removes_regular_file_only"])
     );
     assert_eq!(
         st("03-unconverted", "File without state").1,
@@ -528,8 +562,8 @@ fn specific_semantic_decisions() {
         vec!["sinter_validation_failed"]
     );
     assert_eq!(
-        st("04-constructs", "Conditional").1,
-        vec!["conditional_not_converted"]
+        st("04-constructs", "Conditional"),
+        (Status::Converted, vec![])
     );
     assert_eq!(st("04-constructs", "Vault value").1, vec!["yaml_tag"]);
     assert_eq!(
@@ -622,7 +656,7 @@ fn phase2b_mapping_decisions() {
                 "touch_timestamps_not_updated",
             ],
         ),
-        ("Remove an old file", C, &[]),
+        ("Remove an old file", P, &["removes_regular_file_only"]),
         ("Metadata of an existing file", U, &["file_metadata_only"]),
         ("Line in a file that may be created", C, &[]),
         ("Remove an exact line", C, &[]),
@@ -635,8 +669,8 @@ fn phase2b_mapping_decisions() {
         ),
         (
             "Regexp without blanks before the separator",
-            U,
-            &["lineinfile_regexp_unsupported"],
+            P,
+            &["lineinfile_key_match_wider"],
         ),
         (
             "Insert after a comment",
@@ -759,7 +793,11 @@ fn new_feature_mapping_decisions() {
     let want: &[(&str, Status, &[&str])] = &[
         ("Without weak dependencies", C, &[]),
         ("With weak dependencies (yum)", C, &[]),
-        ("Weak dependencies on removal", C, &[]),
+        (
+            "Weak dependencies on removal",
+            Status::Partial,
+            &["package_dependents_not_removed"],
+        ),
         ("Weak dependencies as text", U, &["unsupported_value"]),
         (
             "Weak dependencies with a module stream",
@@ -767,7 +805,11 @@ fn new_feature_mapping_decisions() {
             &["unsupported_argument"],
         ),
         ("Without recommended packages", C, &[]),
-        ("Recommends on removal", C, &[]),
+        (
+            "Recommends on removal",
+            Status::Partial,
+            &["package_dependents_not_removed"],
+        ),
         ("Recommends on a dnf task", U, &["unsupported_argument"]),
         (
             "Weak dependencies on an apt task",
@@ -1227,6 +1269,520 @@ fn one_task(task: &str) -> (Status, Vec<&'static str>, String) {
     )
 }
 
+/// The only item of a play with these play keywords and this task: status,
+/// `code (detail)` of each reason, note codes and the recipe.
+fn play_task(play: &str, task: &str) -> (Status, Vec<String>, Vec<&'static str>, String) {
+    let input = format!(
+        "- hosts: all\n{}  tasks:\n    - name: probe\n{}",
+        play, task
+    );
+    let c = convert_bytes(input.as_bytes()).unwrap_or_else(|e| panic!("{}", e.message));
+    let it = c
+        .items
+        .iter()
+        .find(|i| i.name.as_deref() == Some("probe"))
+        .unwrap();
+    (
+        it.status,
+        it.reasons
+            .iter()
+            .map(|r| format!("{} ({})", r.code, r.detail.as_deref().unwrap_or("")))
+            .collect(),
+        it.notes.clone(),
+        c.recipe,
+    )
+}
+
+const PROBE: &str = "      file: { path: \"{{ d }}\", state: directory, mode: \"0755\" }\n";
+
+#[test]
+fn play_variables_are_resolved_only_when_nothing_can_override_them() {
+    let vars = "  vars: { d: /srv/d }\n";
+    let (st, _, notes, recipe) = play_task(vars, PROBE);
+    assert_eq!(st, Status::Converted);
+    assert!(notes.contains(&"play_vars_resolved"));
+    assert!(recipe.contains("path: \"/srv/d\""));
+    // Whatever can set the variable with a higher precedence.
+    for (play, extra) in [
+        ("  vars_files: [x.yml]\n", ""),
+        ("  roles: [common]\n", ""),
+        ("", "    - set_fact: { d: /srv/other }\n"),
+        ("", "    - ansible.builtin.include_vars: x.yml\n"),
+        ("", "    - include_tasks: x.yml\n"),
+        ("", "    - import_role: { name: x }\n"),
+        ("", "    - action: set_fact d=/srv/other\n"),
+        ("", "    - command: /bin/true\n      register: d\n"),
+        ("", "    - block:\n        - set_fact: { d: /srv/other }\n"),
+        ("  handlers:\n    - set_fact: { d: /srv/other }\n", ""),
+    ] {
+        let (st, why, _, recipe) =
+            play_task(&format!("{}{}", vars, play), &format!("{}{}", PROBE, extra));
+        assert_eq!(st, Status::Unconverted, "{}{}", play, extra);
+        assert!(
+            why[0].starts_with("jinja_template ({{ d }}"),
+            "{:?} for {}{}",
+            why,
+            play,
+            extra
+        );
+        assert!(!recipe.contains("type: directory"));
+    }
+    // A playbook imported before the play can set facts; one after it cannot.
+    let play = format!("- hosts: all\n{}  tasks:\n    -{}", vars, &PROBE[5..]);
+    let c = convert_bytes(format!("- import_playbook: a.yml\n{}", play).as_bytes()).unwrap();
+    assert_eq!(c.items[1].status, Status::Unconverted);
+    let c = convert_bytes(format!("{}- import_playbook: a.yml\n", play).as_bytes()).unwrap();
+    assert_eq!(c.items[0].status, Status::Converted);
+    // The loop variable hides a play variable of the same name.
+    let (st, _, _, recipe) = play_task(
+        vars,
+        &format!(
+            "{}      loop: [/srv/l]\n      loop_control: {{ loop_var: d }}\n",
+            PROBE
+        ),
+    );
+    assert_eq!(st, Status::Converted);
+    assert!(recipe.contains("path: \"/srv/l\"") && !recipe.contains("path: \"/srv/d\""));
+}
+
+#[test]
+fn references_that_need_jinja2_are_not_resolved() {
+    let vars = "  vars: { d: /srv/d, m: { items: /srv/i, k: /srv/k }, a: \"{{ b }}\", b: \"{{ a }}\", v: !vault x }\n";
+    // A tagged variable stops the whole play (as before).
+    assert_eq!(play_task(vars, PROBE).1[0], "yaml_tag (vars)");
+    let vars = vars.replace(", v: !vault x", "");
+    let path = |e: &str| {
+        play_task(
+            &vars,
+            &format!("      file: {{ path: \"{}\", state: directory }}\n", e),
+        )
+    };
+    for ok in ["{{ m.k }}", "{{m['k']}}", "{{ m['items'] }}/x", "{{ d }}/x"] {
+        assert_eq!(path(ok).0, Status::Converted, "{}", ok);
+    }
+    for bad in [
+        "{{ m.items }}", // a method of a Python dict
+        "{{ m.none }}",
+        "{{ m }}",
+        "/srv{{ m }}",
+        "{{ a }}", // a cycle
+        "{{ d | default('/x') }}",
+        "{{ d + '/x' }}",
+        "{{ lookup('env', 'HOME') }}",
+        "{{- d }}",
+        "{{ d }",
+        "{# c #}{{ d }}",
+        "{{ inventory_hostname }}",
+        "{{ item }}",
+    ] {
+        let (st, why, _, recipe) = path(bad);
+        assert_eq!(st, Status::Unconverted, "{}", bad);
+        assert_eq!(why.len(), 1, "{:?}", why);
+        assert!(!recipe.contains("type: directory"), "{}", bad);
+    }
+}
+
+#[test]
+fn loops_are_written_out_or_reported_as_a_whole() {
+    let codes = |t: &str| {
+        let (st, why, notes, recipe) = play_task("", t);
+        (st, why, notes, recipe.matches("  - id: ").count())
+    };
+    let (st, _, notes, n) = codes(
+        "      file: { path: \"/srv/{{ item }}\", state: directory }\n      loop: [a, b, 3]\n",
+    );
+    assert_eq!((st, n), (Status::Converted, 3));
+    assert!(notes.contains(&"loop_expanded"));
+    // One bad iteration: no resource at all, and the report says which.
+    let (st, why, _, n) = codes(
+        "      file: { path: \"{{ item }}\", state: directory }\n      loop: [/srv/a, b, c]\n",
+    );
+    assert_eq!((st, n), (Status::Unconverted, 0));
+    assert_eq!(why, vec!["unsupported_value (path; loop item 2)"]);
+    // with_items flattens one level, loop does not.
+    let f = "      file: { path: \"{{ item }}\", state: directory }\n";
+    assert_eq!(
+        codes(&format!("{}      with_items: [/a, [/b, /c]]\n", f)).3,
+        3
+    );
+    assert_eq!(codes(&format!("{}      loop: [/a, [/b, /c]]\n", f)).3, 0);
+    for l in [
+        "until: x",
+        "loop: \"{{ query('x') }}\"",
+        "with_sequence: count=3",
+        "loop: abc",
+        "loop: [/a]\n      with_items: [/b]",
+        "loop: [/a]\n      loop_control: { pause: 3 }",
+        "loop: [/a]\n      loop_control: { extended: true }",
+    ] {
+        let (st, why, _, n) = codes(&format!("{}      {}\n", f, l));
+        assert_eq!((st, n), (Status::Unconverted, 0), "{}", l);
+        assert!(
+            why.iter().any(|w| w.starts_with("loop_not_converted")),
+            "{}: {:?}",
+            l,
+            why
+        );
+    }
+    // More iterations than the limit.
+    let long: Vec<String> = (0..=MAX_ITEMS).map(|i| format!("/srv/{}", i)).collect();
+    let (st, why, _, n) = codes(&format!("{}      loop: [{}]\n", f, long.join(", ")));
+    assert_eq!((st, n), (Status::Unconverted, 0));
+    assert!(why[0].contains("more than 2000 iterations"), "{:?}", why);
+    // Options of one file: merged; the same key twice is not.
+    let ini = "      ini_file: { path: /etc/x.ini, section: s, option: \"{{ item.o }}\", value: \"{{ item.v }}\" }\n      loop:\n";
+    let (st, _, notes, n) = codes(&format!(
+        "{}        - {{ o: a, v: 1 }}\n        - {{ o: b, v: 2 }}\n",
+        ini
+    ));
+    assert_eq!((st, n), (Status::Converted, 1));
+    assert!(notes.contains(&"ini_settings_merged"));
+    let (st, why, _, _) = codes(&format!(
+        "{}        - {{ o: a, v: 1 }}\n        - {{ o: a, v: 2 }}\n",
+        ini
+    ));
+    assert_eq!(st, Status::Unconverted);
+    assert_eq!(why, vec!["duplicate_target (path)"]);
+    // A weakening value in one iteration is still never written.
+    let (st, why, _, _) = codes("      ini_file: { path: /etc/dnf/dnf.conf, section: main, option: \"{{ item.o }}\", value: \"{{ item.v }}\" }\n      loop:\n        - { o: keepcache, v: 1 }\n        - { o: gpgcheck, v: 0 }\n");
+    assert_eq!(st, Status::Unconverted);
+    assert!(
+        why[0].starts_with("package_trust_allowance_required"),
+        "{:?}",
+        why
+    );
+}
+
+#[test]
+fn templates_are_converted_only_without_jinja2_of_their_own() {
+    let d = private_dir();
+    std::fs::create_dir(d.path().join("templates")).unwrap();
+    let ctl = Controller {
+        playbook_dir: std::fs::canonicalize(d.path()).unwrap(),
+        recipe_dir: std::fs::canonicalize(d.path()).unwrap(),
+    };
+    let convert_body = |body: &[u8]| {
+        std::fs::write(d.path().join("templates/t.j2"), body).unwrap();
+        let input = b"- hosts: all\n  vars: { a: x, n: 5, b: yes, api_token: t }\n  tasks:\n    - template: { src: t.j2, dest: /etc/t, mode: \"0644\" }\n";
+        let c = convert_with(
+            "p.yml",
+            input,
+            "r.yaml",
+            "r.json",
+            d.path(),
+            Some(ctl.clone()),
+        )
+        .unwrap();
+        let it = c.items[0].clone();
+        (it.status, it.reasons, c.recipe, c.report)
+    };
+    let (st, _, recipe, _) = convert_body(b"plain\n[x]\n");
+    assert_eq!(st, Status::Converted);
+    assert!(recipe.contains("source: \"templates/t.j2\""));
+    // The text Ansible writes, byte for byte: line ends, blanks, no Python literal reading.
+    for (body, want) in [
+        ("[{{ a }}]\n", "[x]\\n"),
+        ("{{a}}-{{ n }}\n\n", "x-5\\n\\n"),
+        ("  {{ a }}", "  x"),
+    ] {
+        let (st, why, recipe, _) = convert_body(body.as_bytes());
+        assert_eq!(st, Status::Converted, "{:?} {:?}", body, why);
+        assert!(
+            recipe.contains(&format!("content: \"{}\"\n", want)),
+            "{}",
+            recipe
+        );
+    }
+    for body in [
+        "{{ b }}\n", // Jinja2 writes True
+        "{{ missing }}\n",
+        "{{ a | upper }}\n",
+        "{% if b %}x{% endif %}\n",
+        "{# c #}x\n",
+        "{{ a }\n",
+        "{{ api_token }}\n",
+        "#jinja2: trim_blocks: False\nx\n",
+        "x\r\n",
+        "{{ a }}\npassword = hunter2hunter2\n",
+    ] {
+        let (st, why, recipe, report) = convert_body(body.as_bytes());
+        assert_eq!(st, Status::Unconverted, "{:?}", body);
+        assert_eq!(why[0].code, "template_not_converted", "{:?}", body);
+        assert!(!recipe.contains("type: file"), "{:?}", body);
+        assert!(!recipe.contains("hunter2") && !report.contains("hunter2"));
+    }
+    assert_eq!(convert_body(&[0xff, 0xfe, b'\n']).0, Status::Unconverted);
+    // A template Ansible would decrypt.
+    assert_eq!(
+        convert_body(b"$ANSIBLE_VAULT;1.1;AES256\n00\n").1[0].code,
+        "copy_src_vault"
+    );
+}
+
+#[test]
+fn an_owner_that_belongs_to_a_converted_group_is_accepted() {
+    let c = convert_bytes(
+        b"- hosts: all\n  tasks:\n    - group: { name: g1 }\n    - group: { name: g2 }\n    - user: { name: u, group: g2, groups: [g1], append: true, create_home: false }\n    - copy: { dest: /etc/x, content: x, owner: u, group: g1, mode: \"0600\" }\n",
+    )
+    .unwrap();
+    for i in &c.items {
+        assert_eq!(i.status, Status::Converted, "{:?}", i.reasons);
+    }
+    assert!(c.recipe.contains("depends_on: [\"user-u\", \"group-g1\"]"));
+}
+
+#[test]
+fn only_os_conditions_are_converted() {
+    let run = |play: &str, when: &str| {
+        play_task(
+            play,
+            &format!(
+                "      package: {{ name: x1, state: present }}\n      when: {}\n",
+                when
+            ),
+        )
+    };
+    for (when, want) in [
+        (
+            "ansible_os_family == 'RedHat'",
+            "facts.os.family == 'redhat'",
+        ),
+        (
+            "ansible_facts['os_family']==\"Debian\"",
+            "facts.os.family == 'debian'",
+        ),
+        (
+            "ansible_facts.os_family != \"RedHat\"",
+            "facts.os.family != 'redhat'",
+        ),
+        (
+            "[ansible_os_family != 'Debian', ansible_os_family == 'RedHat']",
+            "facts.os.family != 'debian' && facts.os.family == 'redhat'",
+        ),
+        (
+            "ansible_os_family != 'Debian' and ansible_os_family == 'RedHat'",
+            "facts.os.family != 'debian' && facts.os.family == 'redhat'",
+        ),
+        (
+            "ansible_os_family == 'RedHat' or ansible_os_family == 'Debian'",
+            "facts.os.family == 'redhat' || facts.os.family == 'debian'",
+        ),
+        (
+            "ansible_distribution == 'Debian'",
+            "facts.os.id == 'debian'",
+        ),
+        (
+            "[ansible_distribution == 'Rocky' or ansible_distribution == 'RedHat', ansible_distribution_major_version|int >= 9]",
+            "(facts.os.id == 'rocky' || facts.os.id == 'rhel') && facts.os.version_major >= 9",
+        ),
+    ] {
+        let (st, why, notes, recipe) = run("", when);
+        assert_eq!(st, Status::Converted, "{} {:?}", when, why);
+        assert_eq!(
+            notes.contains(&"when_os_family"),
+            when.contains("os_family"),
+            "{}",
+            when
+        );
+        assert_eq!(
+            notes.contains(&"when_os_release"),
+            when.contains("distribution"),
+            "{}",
+            when
+        );
+        assert!(
+            recipe.contains(&format!("    when: \"{}\"\n", want)),
+            "{}",
+            recipe
+        );
+    }
+    for when in [
+        "ansible_os_family == 'Suse'",
+        "ansible_os_family == 'redhat'",
+        "ansible_os_family == RedHat",
+        "ansible_os_family | lower == 'redhat'",
+        "not ansible_os_family == 'RedHat'",
+        "ansible_os_family == 'RedHat' or x",
+        "ansible_os_family == 'RedHat' and x",
+        "ansible_os_family in ['RedHat']",
+        "ansible_distribution == 'Amazon'",
+        "ansible_distribution_major_version == 9",
+        "true",
+        "[]",
+        "",
+    ] {
+        let (st, why, _, recipe) = run("", when);
+        assert_eq!(st, Status::Unconverted, "{}", when);
+        assert_eq!(why.len(), 1, "{:?}", why);
+        assert!(why[0].starts_with("conditional_not_converted"), "{:?}", why);
+        assert!(!recipe.contains("type: package"), "{}", when);
+    }
+    assert_eq!(
+        run("  gather_facts: false\n", "ansible_os_family == 'RedHat'").0,
+        Status::Unconverted
+    );
+    assert_eq!(
+        run(
+            "  vars: { ansible_os_family: RedHat }\n",
+            "ansible_os_family == 'RedHat'"
+        )
+        .0,
+        Status::Unconverted
+    );
+    // Nothing depends on an account that may be skipped, and a directory a
+    // key implies is left out only for one that is always declared.
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic0";
+    let play = |when: &str| {
+        let input = format!(
+            "- hosts: all\n  tasks:\n    - user: {{ name: u, home: /h/u, create_home: false }}\n{w}    - file: {{ path: /h/u/.ssh, state: directory, owner: u, group: u, mode: \"0700\" }}\n{w}    - authorized_key: {{ user: u, path: /h/u/.ssh/authorized_keys, key: \"{k}\" }}\n",
+            w = when,
+            k = key
+        );
+        convert_bytes(input.as_bytes()).unwrap()
+    };
+    let c = play("");
+    assert!(c.items.iter().all(|i| i.status == Status::Converted));
+    assert_eq!(c.recipe.matches("type: directory").count(), 1);
+    assert_eq!(c.recipe.matches("depends_on: [\"user-u\"]").count(), 2);
+    let c = play("      when: ansible_os_family == 'Debian'\n");
+    assert!(!c.recipe.contains("depends_on"));
+    assert_eq!(c.items[2].status, Status::Unconverted);
+    assert_eq!(c.items[2].reasons[0].code, "duplicate_target");
+}
+
+#[test]
+fn authorized_keys_are_only_added_and_only_public_key_lines() {
+    let key =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic00";
+    let (st, why, recipe) = one_task(&format!(
+        "      authorized_key: {{ user: opsa, key: \"{} c\" }}\n",
+        key
+    ));
+    assert_eq!(
+        (st, why),
+        (Status::Partial, vec!["authorized_key_home_assumed"])
+    );
+    assert!(
+        recipe.contains("path: \"/home/opsa/.ssh\"\n      owner: \"opsa\"\n      mode: \"0700\"")
+    );
+    assert!(recipe.contains(&format!("line: \"{} c\"", key)));
+    for (args, code) in [
+        (
+            format!("user: root, state: absent, key: \"{}\"", key),
+            "authorized_key_removal",
+        ),
+        (
+            format!("user: root, exclusive: true, key: \"{}\"", key),
+            "authorized_key_exclusive",
+        ),
+        (
+            format!("user: root, path: /etc/k, key: \"{}\"", key),
+            "authorized_key_manage_dir",
+        ),
+        (format!("user: ../x, key: \"{}\"", key), "unsupported_value"),
+        (
+            format!("user: root, key_options: no-pty, key: \"{}\"", key),
+            "unsupported_argument",
+        ),
+        (
+            "user: root, key: \"-----BEGIN OPENSSH PRIVATE KEY-----\"".into(),
+            "unsupported_value",
+        ),
+        (
+            "user: root, key: \"https://example.com/k\"".into(),
+            "unsupported_value",
+        ),
+        (
+            "user: root, key: \"ssh-ed25519 short\"".into(),
+            "unsupported_value",
+        ),
+        ("user: root".into(), "missing_argument"),
+    ] {
+        let (st, why, recipe) = one_task(&format!("      authorized_key: {{ {} }}\n", args));
+        assert_eq!(st, Status::Unconverted, "{}", args);
+        assert_eq!(why, vec![code], "{}", args);
+        assert!(!recipe.contains("type: "), "{}", args);
+    }
+}
+
+/// The other ways to write a task end in the same resources as the long form,
+/// with the same refusals.
+#[test]
+fn short_forms_give_the_resources_of_the_long_form() {
+    for (short, long) in [
+        (
+            "      file: path=/srv/a state=directory mode=750 owner=root\n",
+            "      file: { path: /srv/a, state: directory, mode: \"750\", owner: root }\n",
+        ),
+        (
+            "      dnf: name=a1,b1\n",
+            "      dnf: { name: \"a1,b1\" }\n",
+        ),
+        (
+            "      user: name=u1 password=synthetic-value create_home=no\n",
+            "      user: { name: u1, password: synthetic-value, create_home: false }\n",
+        ),
+        (
+            "      file: { path: /srv/a, state: directory, mode: \"u=rwx,go=rx\" }\n",
+            "      file: { path: /srv/a, state: directory, mode: \"0755\" }\n",
+        ),
+        (
+            "      copy: { content: x, dest: /etc/a, mode: a=r }\n",
+            "      copy: { content: x, dest: /etc/a, mode: \"0444\" }\n",
+        ),
+        (
+            "      dnf: name=a1 enablerepo=x\n",
+            "      dnf: { name: a1, enablerepo: x }\n",
+        ),
+        ("      group: name=yes\n", "      group: { name: yes }\n"),
+    ] {
+        let (a, b) = (one_task(short), one_task(long));
+        assert_eq!((a.0, &a.1), (b.0, &b.1), "{}", short);
+        let body = |r: &str| r.split_once("version: 1\n").unwrap().1.to_string();
+        assert_eq!(body(&a.2), body(&b.2), "{}", short);
+        assert!(!a.2.contains("synthetic-value"), "{}", short);
+    }
+}
+
+/// A block that only groups tasks is as complete as its tasks.
+#[test]
+fn a_block_is_as_complete_as_its_tasks() {
+    let block = |tasks: &str| {
+        let input = format!("- hosts: all\n  tasks:\n    - block:\n{}", tasks);
+        let c = convert_bytes(input.as_bytes()).unwrap();
+        (c.items[0].status, c.counts.items, c.complete)
+    };
+    let good = "        - dnf: { name: a1 }\n";
+    let bad = "        - dnf: { name: a2, state: latest }\n";
+    assert_eq!(block(good), (Status::Converted, 2, true));
+    assert_eq!(block(bad), (Status::Unconverted, 2, false));
+    assert_eq!(
+        block(&format!("{}{}", good, bad)),
+        (Status::Partial, 3, false)
+    );
+    // A later task that declares the same object takes the first one out.
+    let input = "- hosts: all\n  tasks:\n    - block:\n        - dnf: { name: a1 }\n    - dnf: { name: a1, state: absent }\n";
+    let c = convert_bytes(input.as_bytes()).unwrap();
+    assert!(c.items.iter().all(|i| i.status == Status::Unconverted));
+}
+
+#[test]
+fn a_module_without_a_mapping_is_reported_with_the_existing_way() {
+    for (module, want) in [
+        ("ansible.posix.mount", ".mount unit"),
+        ("community.general.ufw", "/etc/nftables.conf"),
+        ("community.general.pam_limits", "/etc/security/limits.d"),
+        ("cron", "systemd_timer"),
+        ("git", "no resource"),
+    ] {
+        let input = format!("- hosts: all\n  tasks:\n    - {}: {{ name: x }}\n", module);
+        let c = convert_bytes(input.as_bytes()).unwrap();
+        assert_eq!(c.items[0].status, Status::Unconverted, "{}", module);
+        let detail = c.items[0].reasons[0].detail.as_deref().unwrap_or("");
+        assert!(detail.contains(want), "{}: {}", module, detail);
+    }
+}
+
 #[test]
 fn package_names_with_a_digit_after_a_dash() {
     for (spec, ok) in [
@@ -1248,7 +1804,11 @@ fn package_names_with_a_digit_after_a_dash() {
                 module, spec, state
             ));
             if ok {
-                assert_eq!(status, Status::Converted, "{} {} {}", module, spec, state);
+                let want = match state {
+                    "absent" => Status::Partial,
+                    _ => Status::Converted,
+                };
+                assert_eq!(status, want, "{} {} {}", module, spec, state);
             } else {
                 assert_eq!(codes, vec!["package_name_spec"], "{} {}", module, spec);
             }
@@ -1554,6 +2114,42 @@ fn limits_are_enforced() {
     assert!(e.message.contains("longer than"), "{}", e.message);
 }
 
+/// `plan` on a new host accepts a missing unit only when the service depends
+/// on the package that brings it.
+#[test]
+fn a_service_depends_on_the_packages_before_it() {
+    let deps = |tasks: &str| {
+        let c = convert_bytes(format!("- hosts: all\n  tasks:\n{}", tasks).as_bytes()).unwrap();
+        c.recipe
+            .lines()
+            .filter(|l| l.trim_start().starts_with("depends_on"))
+            .map(|l| l.trim().to_string())
+            .collect::<Vec<_>>()
+    };
+    let pkg =
+        |n: &str, when: &str| format!("    - package: {{ name: {n}, state: present }}\n{when}");
+    let svc = |n: &str| format!("    - service: {{ name: {n}, state: started }}\n");
+    let deb = "      when: ansible_facts['os_family'] == 'Debian'\n";
+    // The package with the name of the unit, else every earlier one.
+    let two = pkg("tree", "") + &pkg("nginx", "");
+    assert_eq!(
+        deps(&(two.clone() + &svc("nginx.service"))),
+        ["depends_on: [\"pkg-nginx\"]"]
+    );
+    assert_eq!(
+        deps(&(two + &svc("web"))),
+        ["depends_on: [\"pkg-tree\", \"pkg-nginx\"]"]
+    );
+    // Not a later one, not a removed one, not one under another condition.
+    assert!(deps(&(svc("nginx") + &pkg("nginx", ""))).is_empty());
+    assert!(deps(&(pkg("nginx", "").replace("present", "absent") + &svc("nginx"))).is_empty());
+    assert!(deps(&(pkg("nginx", deb) + &svc("nginx"))).is_empty());
+    assert_eq!(
+        deps(&(pkg("nginx", deb) + &svc("nginx") + deb)),
+        ["depends_on: [\"pkg-nginx\"]"]
+    );
+}
+
 // ---------------------------------------------------------------------------
 // CLI contract
 // ---------------------------------------------------------------------------
@@ -1636,7 +2232,7 @@ fn cli_incomplete_conversion_exits_4_with_default_report_name() {
     );
     assert_eq!(code, 4, "{}{}", out, err);
     assert!(
-        err.starts_with("INCOMPLETE CONVERSION: 12 of 12 items"),
+        err.starts_with("INCOMPLETE CONVERSION: 13 of 13 items"),
         "{}",
         err
     );
@@ -1747,6 +2343,413 @@ fn cli_never_overwrites_and_refuses_bad_input() {
     assert_eq!(code, 2);
 }
 
+/// What a removal can mean, as far as the playbook says it (IA-02).
+#[test]
+fn a_removal_is_never_said_to_be_complete_when_the_kind_is_unknown() {
+    let status = |tasks: &str| {
+        let c = convert_bytes(format!("- hosts: all\n  tasks:\n{}", tasks).as_bytes()).unwrap();
+        let it = c
+            .items
+            .iter()
+            .find(|i| i.name.as_deref() == Some("gone"))
+            .unwrap();
+        let codes: Vec<_> = it.reasons.iter().map(|r| r.code).collect();
+        (it.status, codes, c.recipe.contains("path: \"/srv/old\""))
+    };
+    let gone = "    - name: gone\n      file: { path: /srv/old, state: absent }\n";
+    assert_eq!(
+        status(gone),
+        (Status::Partial, vec!["removes_regular_file_only"], true)
+    );
+    // Known to be a directory: another task names a path below it, in any form.
+    let tree = (
+        Status::Unconverted,
+        vec!["directory_removal_not_supported"],
+        false,
+    );
+    for other in [
+        "    - copy: { dest: /srv/old/a.conf, content: x }\n",
+        "    - copy: dest=/srv/old/a.conf content=x\n",
+        "    - command: rm -f /srv/old/a.conf\n",
+        "    - file: { path: \"{{ item }}\", state: absent }\n      loop: [/srv/old/a, /srv/b]\n",
+    ] {
+        assert_eq!(status(&format!("{}{}", gone, other)), tree, "{}", other);
+        assert_eq!(status(&format!("{}{}", other, gone)), tree, "{}", other);
+    }
+    assert_eq!(
+        status("    - name: gone\n      file: { path: /srv/old/, state: absent }\n"),
+        tree
+    );
+    // A longer name is not below it.
+    let near = format!(
+        "{}    - copy: {{ dest: /srv/old.conf, content: x }}\n",
+        gone
+    );
+    assert_eq!(status(&near).0, Status::Partial);
+}
+
+/// What a removal leaves on the host, and that the SELinux type of a new file
+/// can differ, is said: seen in the comparison with Ansible on real hosts.
+#[test]
+fn what_the_recipe_leaves_undone_is_said() {
+    let item = |task: &str| {
+        convert_bytes(format!("- hosts: all\n  tasks:\n    - {}\n", task).as_bytes())
+            .unwrap()
+            .items
+            .remove(0)
+    };
+    for (task, code, text) in [
+        (
+            "package: { name: httpd, state: absent }",
+            "package_dependents_not_removed",
+            "stops with an error when an installed package depends on it",
+        ),
+        (
+            "user: { name: a, state: absent, remove: true }",
+            "home_not_removed",
+            "its files stay",
+        ),
+        (
+            "sysctl: { name: kernel.panic, state: absent }",
+            "sysctl_absent_file_differs",
+            "a line there still counts at the next boot",
+        ),
+    ] {
+        let i = item(task);
+        assert_eq!(i.status, Status::Partial, "{}", task);
+        assert_eq!(i.reasons[0].code, code, "{}", task);
+        let detail = i.reasons[0].detail.as_deref().unwrap();
+        assert!(detail.contains(text), "{}", detail);
+    }
+    // Both give a new file the SELinux type of the policy (before R2 of
+    // v1.25.0 Sinter did not, and this item was partial).
+    let status = |path: &str| {
+        let i = item(&format!(
+            "copy: {{ dest: {}, content: x, mode: '0644' }}",
+            path
+        ));
+        (
+            i.status,
+            i.reasons.iter().map(|r| r.code).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(status("/srv/www/index.html"), (Status::Converted, vec![]));
+    assert_eq!(status("/etc/app.conf"), (Status::Converted, vec![]));
+}
+
+/// The report keeps apart what the converter knows and what it cannot know.
+#[test]
+fn the_report_names_what_was_not_checked() {
+    let c = run("02-partial");
+    let j: serde_json::Value = serde_json::from_str(&c.report).unwrap();
+    assert_eq!(
+        j["summary"]["levels"],
+        serde_json::json!({
+            "written": 12, "same_meaning": 0,
+            "purpose_reached": "not_checked", "confirmed_on_host": "not_checked",
+        })
+    );
+}
+
+#[test]
+fn handlers_are_found_by_listen_and_per_loop_item() {
+    let c = convert_bytes(
+        b"- hosts: all\n  tasks:\n    - name: units\n      copy: { dest: \"/etc/{{ item }}.conf\", content: x, mode: \"0644\" }\n      notify: Restart {{ item }}\n      loop: [one, two]\n    - name: all\n      copy: { dest: /etc/all.conf, content: x, mode: \"0644\" }\n      notify: web changed\n    - name: lost\n      copy: { dest: /etc/lost.conf, content: x, mode: \"0644\" }\n      notify: Restart {{ nobody }}\n  handlers:\n    - name: Restart one\n      service: { name: one, state: restarted }\n      listen: web changed\n    - name: Restart two\n      service: { name: two, state: restarted }\n      listen: [web changed, other]\n",
+    )
+    .unwrap();
+    let at = |name: &str| {
+        let i = c.items.iter().find(|i| i.name.as_deref() == Some(name));
+        i.unwrap().status
+    };
+    assert_eq!(at("units"), Status::Converted);
+    assert_eq!(at("all"), Status::Converted);
+    assert_eq!(at("lost"), Status::Unconverted);
+    let notify: Vec<&str> = c
+        .recipe
+        .lines()
+        .filter(|l| l.starts_with("    notify:"))
+        .collect();
+    assert_eq!(
+        notify,
+        [
+            "    notify: [\"handler-restart-one\"]",
+            "    notify: [\"handler-restart-two\"]",
+            "    notify: [\"handler-restart-one\", \"handler-restart-two\"]",
+        ]
+    );
+    // A listener that is not converted is a dropped notification.
+    let c = convert_bytes(
+        b"- hosts: all\n  tasks:\n    - name: t\n      copy: { dest: /etc/a, content: x, mode: \"0644\" }\n      notify: web changed\n  handlers:\n    - name: one\n      service: { name: one, state: restarted }\n      listen: web changed\n    - name: two\n      command: /bin/true\n      listen: web changed\n",
+    )
+    .unwrap();
+    let t = &c.items[0];
+    assert_eq!(
+        (t.status, t.reasons[0].code),
+        (Status::Partial, "notify_dropped")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// --firewalld-plugin
+// ---------------------------------------------------------------------------
+
+/// A plugin root with the first-party plugin firewalld 0.3.0.
+fn plugin_root() -> tempfile::TempDir {
+    let d = private_dir();
+    let root = d.path().join("plugins");
+    let (code, out, err) = sinter(
+        d.path(),
+        &[
+            "plugin",
+            "install",
+            "firewalld@0.3.0",
+            "--plugin-root",
+            root.to_str().unwrap(),
+            "--yes",
+        ],
+    );
+    assert_eq!(code, 0, "{}{}", out, err);
+    d
+}
+
+const FW: &str = "- hosts: all\n  tasks:\n    - name: web\n      ansible.posix.firewalld: { zone: public, service: http, permanent: true, immediate: true, state: enabled }\n";
+
+#[test]
+fn firewalld_tasks_need_the_option_and_the_installed_plugin() {
+    let d = private_dir();
+    std::fs::write(d.path().join("p.yml"), FW).unwrap();
+    // Without the option: no plugin resource, and the hint names the option.
+    let (code, out, err) = sinter(d.path(), &["convert", "ansible", "p.yml", "-o", "a.yaml"]);
+    assert_eq!(code, 4, "{}{}", out, err);
+    let recipe = std::fs::read_to_string(d.path().join("a.yaml")).unwrap();
+    assert!(!recipe.contains("plugins:") && !recipe.contains("type: firewalld"));
+    assert!(recipe.contains("--firewalld-plugin"), "{}", recipe);
+    // With it, but not installed: nothing is written, the command is named.
+    let empty = d.path().join("none");
+    let with = |root: &str, out: &str| {
+        sinter(
+            d.path(),
+            &[
+                "convert",
+                "ansible",
+                "p.yml",
+                "-o",
+                out,
+                "--firewalld-plugin",
+                "--plugin-root",
+                root,
+            ],
+        )
+    };
+    let (code, _, err) = with(empty.to_str().unwrap(), "b.yaml");
+    assert_eq!(code, 2, "{}", err);
+    assert!(
+        err.contains("sinter plugin install firewalld@0.3.0"),
+        "{}",
+        err
+    );
+    assert!(!d.path().join("b.yaml").exists() && !d.path().join("b.yaml.convert.json").exists());
+    // Installed: complete, and the recipe loads with that root only.
+    let p = plugin_root();
+    let root = p.path().join("plugins");
+    let root = root.to_str().unwrap();
+    let (code, out, err) = with(root, "c.yaml");
+    assert_eq!(code, 0, "{}{}", out, err);
+    let recipe = std::fs::read_to_string(d.path().join("c.yaml")).unwrap();
+    assert!(recipe.contains("plugins:\n  - { id: firewalld, version: 0.3.0 }\n"));
+    assert!(recipe.contains("type: firewalld.service"), "{}", recipe);
+    let (code, _, err) = sinter(d.path(), &["validate", "c.yaml", "--plugin-root", root]);
+    assert_eq!(code, 0, "{}", err);
+    let (code, _, _) = sinter(
+        d.path(),
+        &[
+            "validate",
+            "c.yaml",
+            "--plugin-root",
+            empty.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 2);
+    // --plugin-root means nothing without the option.
+    let (code, _, _) = sinter(
+        d.path(),
+        &[
+            "convert",
+            "ansible",
+            "p.yml",
+            "-o",
+            "e.yaml",
+            "--plugin-root",
+            root,
+        ],
+    );
+    assert_eq!(code, 2);
+}
+
+#[test]
+fn firewalld_arguments_keep_their_meaning_or_are_refused() {
+    use Status::{Converted as C, Partial as P, Unconverted as U};
+    let p = plugin_root();
+    let root = p.path().join("plugins");
+    let both = "permanent: true, immediate: true";
+    let cases: &[(&str, Status, &[&str], &str)] = &[
+        (
+            "zone: public, port: 8080/tcp, BOTH, state: enabled",
+            C,
+            &[],
+            "firewalld.port",
+        ),
+        (
+            "zone: public, port: 8080/tcp, BOTH, state: disabled",
+            C,
+            &[],
+            "firewalld.port",
+        ),
+        (
+            "zone: public, port: 161-162/udp, BOTH, state: enabled",
+            C,
+            &[],
+            "firewalld.port_range",
+        ),
+        (
+            "zone: public, port: 161-162/udp, BOTH, state: disabled",
+            U,
+            &["unsupported_value"],
+            "",
+        ),
+        (
+            "zone: public, protocol: ospf, BOTH, state: enabled",
+            C,
+            &[],
+            "firewalld.protocol",
+        ),
+        (
+            "zone: internal, source: 192.0.2.0/24, BOTH, state: enabled",
+            C,
+            &[],
+            "firewalld.source",
+        ),
+        (
+            "zone: trusted, interface: eth2, BOTH, state: enabled",
+            C,
+            &[],
+            "firewalld.interface",
+        ),
+        (
+            "zone: custom, permanent: true, state: present",
+            C,
+            &[],
+            "firewalld.zone",
+        ),
+        (
+            "service: http, BOTH, state: enabled",
+            P,
+            &["firewalld_zone_assumed"],
+            "firewalld.service",
+        ),
+        (
+            "zone: public, service: http, permanent: true, state: enabled",
+            P,
+            &["firewalld_running_changed_too"],
+            "firewalld.service",
+        ),
+        (
+            "zone: public, service: http, state: enabled",
+            U,
+            &["firewalld_runtime_only"],
+            "",
+        ),
+        (
+            "zone: public, service: http, immediate: true, state: enabled",
+            U,
+            &["firewalld_runtime_only"],
+            "",
+        ),
+        (
+            "zone: public, service: http, BOTH, timeout: 60, state: enabled",
+            U,
+            &["unsupported_value"],
+            "",
+        ),
+        (
+            "zone: public, service: http, port: 80/tcp, BOTH, state: enabled",
+            U,
+            &["unsupported_argument"],
+            "",
+        ),
+        (
+            "zone: public, service: http, BOTH, state: present",
+            U,
+            &["unsupported_value"],
+            "",
+        ),
+        (
+            "zone: public, rich_rule: rule accept, BOTH, state: enabled",
+            U,
+            &["firewalld_no_resource_type"],
+            "",
+        ),
+        (
+            "zone: public, masquerade: true, BOTH, state: enabled",
+            U,
+            &["firewalld_no_resource_type"],
+            "",
+        ),
+        (
+            "interface: eth2, BOTH, state: enabled",
+            U,
+            &["missing_argument"],
+            "",
+        ),
+        (
+            "zone: public, service: http, BOTH",
+            U,
+            &["missing_argument"],
+            "",
+        ),
+        (
+            "zone: public, service: \"{{ x | lower }}\", BOTH, state: enabled",
+            U,
+            &["jinja_template"],
+            "",
+        ),
+        // The plugin refuses to close the management service.
+        (
+            "zone: public, service: ssh, BOTH, state: disabled",
+            U,
+            &["sinter_validation_failed"],
+            "",
+        ),
+    ];
+    for (args, status, codes, ty) in cases {
+        let input = format!(
+            "- hosts: all\n  tasks:\n    - name: t\n      firewalld: {{ {} }}\n",
+            args.replace("BOTH", both)
+        );
+        let d = private_dir();
+        let c = sinter::convert::ansible::convert_with_plugin(
+            "in.yml",
+            input.as_bytes(),
+            "out.yaml",
+            "out.yaml.convert.json",
+            d.path(),
+            None,
+            Some(sinter::plugin::PluginContext::controller(Some(&root))),
+        )
+        .unwrap_or_else(|e| panic!("{}: {}", args, e.message));
+        let it = &c.items[0];
+        let got: Vec<_> = it.reasons.iter().map(|r| r.code).collect();
+        assert_eq!((it.status, &got[..]), (*status, *codes), "{}", args);
+        let has = c.recipe.contains("plugins:");
+        assert_eq!(has, !ty.is_empty(), "{}", args);
+        assert!(
+            ty.is_empty() || c.recipe.contains(&format!("type: {}\n", ty)),
+            "{}",
+            c.recipe
+        );
+    }
+}
+
 #[test]
 fn cli_help_lists_convert() {
     let d = private_dir();
@@ -1756,5 +2759,448 @@ fn cli_help_lists_convert() {
     let (code, out, _) = sinter(d.path(), &["convert", "ansible", "--help"]);
     assert_eq!(code, 0);
     assert!(out.contains("--output") && out.contains("--report"));
+    assert!(out.contains("--firewalld-plugin"));
     assert!(out.contains("nothing becomes a `command`") || out.contains("command"));
+}
+
+// ---------------------------------------------------------------------------
+// Account expiry, SELinux rules and downloads (v1.25.0, design §5.24–§5.26)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_expiry_is_the_day_ansible_sets_or_is_reported() {
+    let user = |v: &str| {
+        let (st, why, _, recipe) = play_task(
+            "",
+            &format!(
+                "      user: {{ name: a, create_home: false, expires: {} }}\n",
+                v
+            ),
+        );
+        let day = recipe
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("expires: "))
+            .map(|d| d.trim_matches('"').to_string());
+        (st, why, day)
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for (v, want) in [
+        ("4070908799", "2098-12-31"), // one second before midnight, UTC
+        ("4070908800", "2099-01-01"),
+        ("\"4070995199\"", "2099-01-01"),
+        ("4107542400", "2100-03-01"), // 2100 is no leap year
+        ("-1", "never"),
+        ("\"-1\"", "never"),
+        ("-86400", "never"),
+    ] {
+        let (st, why, day) = user(v);
+        assert_eq!(
+            (st, day.as_deref()),
+            (Status::Converted, Some(want)),
+            "{}: {:?}",
+            v,
+            why
+        );
+    }
+    // Two days ahead, so that midnight during the test changes nothing.
+    assert_eq!(user(&(now + 2 * 86_400).to_string()).0, Status::Converted);
+    for v in ["0", "1", "1422403387", &now.to_string()] {
+        let (st, why, day) = user(v);
+        assert_eq!((st, day), (Status::Unconverted, None), "{}", v);
+        assert!(why[0].starts_with("user_expires_past"), "{:?}", why);
+        assert!(why[0].contains("expires: expired"), "{:?}", why);
+    }
+    for v in [
+        "1.5e9",
+        "4070908800.5",
+        "2099-01-01",
+        "never",
+        "99999999999999999",
+        "true",
+    ] {
+        assert_eq!(user(v).1, ["unsupported_value (expires)"], "{}", v);
+    }
+    let (st, why, _) = one_task("      user: { name: a, state: absent, expires: -1 }\n");
+    assert_eq!(
+        (st, why),
+        (Status::Unconverted, vec!["unsupported_argument"])
+    );
+}
+
+#[test]
+fn the_age_of_a_password_keeps_its_numbers_and_only_the_named_fields() {
+    let user = |name: &str, args: &str| {
+        let (st, why, _, recipe) = play_task(
+            "",
+            &format!(
+                "      user: {{ name: {}, create_home: false, {} }}\n",
+                name, args
+            ),
+        );
+        let fields: Vec<String> = recipe
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("password_aging: { "))
+            .and_then(|l| l.strip_suffix(" }"))
+            .map(|l| l.split(", ").map(str::to_string).collect())
+            .unwrap_or_default();
+        (st, why, fields)
+    };
+    for (args, want) in [
+        ("password_expire_max: 10", vec!["max_days: 10"]),
+        ("password_expire_max: 0", vec!["max_days: 0"]),
+        ("password_expire_min: \"5\"", vec!["min_days: 5"]),
+        ("password_expire_warn: -1", vec!["warn_days: -1"]),
+        ("password_expire_warn: \"-1\"", vec!["warn_days: -1"]),
+        (
+            "password_expire_account_disable: 2147483647",
+            vec!["inactive_days: 2147483647"],
+        ),
+        (
+            "password_expire_warn: 7, password_expire_max: 90",
+            vec!["max_days: 90", "warn_days: 7"],
+        ),
+    ] {
+        let (st, why, fields) = user("a", args);
+        assert_eq!(st, Status::Converted, "{}: {:?}", args, why);
+        assert_eq!(fields, want, "{}", args);
+    }
+    for k in ["max", "min", "warn", "account_disable"] {
+        for v in ["-2", "2147483648", "1.5", "ten", "true", "[1]"] {
+            let (st, why, fields) = user("a", &format!("password_expire_{}: {}", k, v));
+            assert_eq!(st, Status::Unconverted, "{} {}", k, v);
+            assert_eq!(why, [format!("unsupported_value (password_expire_{})", k)]);
+            assert!(fields.is_empty());
+        }
+    }
+    // Sinter refuses both for root, so the recipe would never apply.
+    for args in ["password_expire_max: 90", "expires: 4070952000"] {
+        let (st, why, _) = user("root", args);
+        assert_eq!(st, Status::Unconverted, "{}", args);
+        assert!(why[0].starts_with("user_root_never_expires"), "{:?}", why);
+    }
+    assert_eq!(user("root", "expires: -1").0, Status::Converted);
+    let (st, why, _) = one_task("      user: { name: a, state: absent, password_expire_max: 9 }\n");
+    assert_eq!(
+        (st, why),
+        (Status::Unconverted, vec!["unsupported_argument"])
+    );
+}
+
+#[test]
+fn a_restorecon_command_is_taken_into_the_rule_of_exactly_its_tree() {
+    // The items after the rule, and whether the recipe relabels.
+    let run = |rule: &str, after: &str| {
+        let c = convert_bytes(
+            format!(
+                "- hosts: all\n  tasks:\n    - sefcontext: {{ target: '{}', setype: a_t }}\n{}",
+                rule, after
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let last = c.items.last().unwrap();
+        assert!(!c.recipe.contains("type: command"));
+        (last.status, c.recipe.contains("\n      relabel: true\n"))
+    };
+    let app = "/srv/app(/.*)?";
+    for (cmd, st) in [
+        ("command: restorecon -Rv /srv/app", Status::Partial),
+        ("shell: /sbin/restorecon -r -i /srv/app/", Status::Partial),
+        ("command: restorecon -RxFv /srv/app", Status::Unconverted),
+        ("command: restorecon -Rxv /srv/app", Status::Converted),
+        (
+            "command: { cmd: restorecon -R -x /srv/app }",
+            Status::Converted,
+        ),
+        (
+            "command: { argv: [restorecon, -Rx, /srv/app] }",
+            Status::Converted,
+        ),
+        // More, less or something else than the relabel of this rule.
+        ("command: restorecon -v /srv/app", Status::Unconverted),
+        ("command: restorecon -Rn /srv/app", Status::Unconverted),
+        ("command: restorecon -Rx /srv", Status::Unconverted),
+        ("command: restorecon -Rx /srv/app/a", Status::Unconverted),
+        (
+            "command: restorecon -Rx /srv/app /srv/b",
+            Status::Unconverted,
+        ),
+        ("command: restorecon -Rx /srv/app/*", Status::Unconverted),
+        (
+            "shell: restorecon -Rx /srv/app && true",
+            Status::Unconverted,
+        ),
+        (
+            "command: { cmd: restorecon -Rx /srv/app, creates: /x }",
+            Status::Unconverted,
+        ),
+        (
+            "command: restorecon -Rx /srv/app\n      notify: h",
+            Status::Unconverted,
+        ),
+        (
+            "command: restorecon -Rx /srv/app\n      changed_when: false",
+            Status::Unconverted,
+        ),
+        (
+            "command: restorecon -Rx /srv/app\n      loop: [1, 2]",
+            Status::Unconverted,
+        ),
+        (
+            "command: restorecon -Rx /srv/app\n      when: ansible_os_family == 'RedHat'",
+            Status::Unconverted,
+        ),
+        (
+            "command: restorecon -Rx /srv/app\n      register: r",
+            Status::Partial,
+        ),
+    ] {
+        assert_eq!(
+            run(app, &format!("    - {}\n", cmd)),
+            (st, st != Status::Unconverted),
+            "{}",
+            cmd
+        );
+    }
+    // Something is written between the rule and the command: Sinter would
+    // relabel too early.
+    let between =
+        "    - copy: { dest: /srv/app/a, content: x }\n    - command: restorecon -Rx /srv/app\n";
+    assert_eq!(run(app, between), (Status::Unconverted, false));
+    // A tree of the system, which Sinter does not relabel.
+    let lib = "    - command: restorecon -Rx /var/lib\n";
+    assert_eq!(run("/var/lib(/.*)?", lib), (Status::Unconverted, false));
+    // The rule is taken out later: the command goes with it.
+    let again = format!(
+        "    - command: restorecon -Rx /srv/app\n    - sefcontext: {{ target: '{}', setype: b_t }}\n",
+        app
+    );
+    let c = convert_bytes(
+        format!(
+            "- hosts: all\n  tasks:\n    - sefcontext: {{ target: '{}', setype: a_t }}\n{}",
+            app, again
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    assert!(c.items.iter().all(|i| i.status == Status::Unconverted));
+    assert!(c.recipe.contains("resources: []"), "{}", c.recipe);
+}
+
+#[test]
+fn selinux_rules_keep_their_meaning_or_are_refused() {
+    let port = |more: &str| {
+        let (st, codes, recipe) = one_task(&format!(
+            "      seport: {{ setype: http_port_t, {} }}\n",
+            more
+        ));
+        (st, codes, recipe.matches("type: selinux_port").count())
+    };
+    for (more, n) in [
+        ("proto: tcp, ports: 8888", 1),
+        ("proto: udp, ports: \"8888\"", 1),
+        ("proto: tcp, ports: '10000-10100,10112'", 2),
+        ("proto: tcp, ports: [10000-10100, 10112]", 2),
+    ] {
+        let want = vec!["selinux_port_of_policy_refused"];
+        assert_eq!(port(more), (Status::Partial, want, n), "{}", more);
+    }
+    let gone = "proto: tcp, ports: 8888, state: absent, local: true";
+    assert_eq!(port(gone).1, ["selinux_port_absent_any_type"]);
+    for (more, code) in [
+        ("proto: tcp, ports: 0", "unsupported_value"),
+        ("proto: tcp, ports: 65536", "unsupported_value"),
+        ("proto: tcp, ports: 20-10", "unsupported_value"),
+        ("proto: tcp, ports: [http]", "unsupported_value"),
+        ("proto: tcp, ports: []", "unsupported_value"),
+        ("proto: tcp, ports: [1, 1]", "duplicate_target"),
+        ("proto: sctp, ports: 8888", "unsupported_value"),
+        ("ports: 8888", "missing_argument"),
+        ("proto: tcp", "missing_argument"),
+        ("proto: tcp, ports: 8888, local: true", "unsupported_value"),
+        (
+            "proto: tcp, ports: 8888, reload: false",
+            "unsupported_value",
+        ),
+    ] {
+        let (st, codes, n) = port(more);
+        assert_eq!((st, n), (Status::Unconverted, 0), "{}", more);
+        assert!(codes.contains(&code), "{}: {:?}", more, codes);
+    }
+    let rule = |more: &str| {
+        let (st, codes, recipe) = one_task(&format!("      sefcontext: {{ {} }}\n", more));
+        assert_eq!(
+            recipe.contains("type: selinux_fcontext"),
+            st != Status::Unconverted
+        );
+        (st, codes)
+    };
+    assert_eq!(
+        rule("target: /srv/a, setype: a_t"),
+        (Status::Partial, vec!["selinux_target_of_policy_refused"])
+    );
+    assert_eq!(
+        rule("target: /srv/a, setype: a_t, state: absent"),
+        (Status::Converted, vec![])
+    );
+    for (more, code) in [
+        ("setype: a_t", "missing_argument"),
+        ("target: /srv/a", "missing_argument"),
+        (
+            "target: /srv/a, path: /srv/b, setype: a_t",
+            "unsupported_argument",
+        ),
+        ("target: /srv/a, setype: a_t, ftype: x", "unsupported_value"),
+        (
+            "target: /srv/a, setype: a_t, seuser: system_u",
+            "selinux_type_only",
+        ),
+        (
+            "target: /srv/a, setype: a_t, reload: false",
+            "unsupported_value",
+        ),
+        ("target: /srv/a, equal: /srv/b", "selinux_equivalence"),
+        // What the resource itself refuses.
+        ("target: '/(.*)?', setype: a_t", "sinter_validation_failed"),
+        ("target: srv/a, setype: a_t", "sinter_validation_failed"),
+    ] {
+        let (st, codes) = rule(more);
+        assert_eq!(st, Status::Unconverted, "{}", more);
+        assert!(codes.contains(&code), "{}: {:?}", more, codes);
+    }
+}
+
+#[test]
+fn a_download_needs_https_and_the_digest_in_the_task() {
+    let sha = "0123456789abcdef".repeat(4);
+    let get = |more: &str| {
+        let c = convert_bytes(
+            format!("- hosts: all\n  tasks:\n    - get_url: {{ {} }}\n", more).as_bytes(),
+        )
+        .unwrap();
+        assert!(
+            !c.recipe.contains("CANARY") && !c.report.contains("CANARY"),
+            "{}",
+            more
+        );
+        let codes: Vec<_> = c.items[0].reasons.iter().map(|r| r.code).collect();
+        (c.items[0].status, codes)
+    };
+    let url = "url: https://dl.example.com/a";
+    let sum = format!("checksum: 'sha256:{}'", sha);
+    for more in [
+        "mode: '0644'",
+        "force: true",
+        "use_proxy: false",
+        "validate_certs: true",
+        "timeout: 60",
+    ] {
+        let t = format!("{}, dest: /etc/a, {}, {}", url, sum, more);
+        assert_eq!(get(&t), (Status::Converted, vec![]), "{}", more);
+    }
+    let t = format!("{}, dest: /etc/a, {}, backup: true", url, sum);
+    assert_eq!(get(&t), (Status::Partial, vec!["backup_not_converted"]));
+    let t = format!("{}, dest: /opt/a, {}", url, sum);
+    assert_eq!(get(&t), (Status::Converted, vec![]));
+    for (t, code) in [
+        (
+            format!("{}, dest: /etc/a", url),
+            "download_checksum_missing",
+        ),
+        (
+            format!("{}, dest: /etc/a, checksum: ''", url),
+            "download_checksum_missing",
+        ),
+        (
+            format!("{}, dest: /etc/a, checksum: 'sha512:{}'", url, sha),
+            "download_checksum_unsupported",
+        ),
+        (
+            format!("{}, dest: /etc/a, checksum: 'sha256:{}'", url, &sha[1..]),
+            "download_checksum_unsupported",
+        ),
+        (
+            format!("{}, dest: /etc/a, checksum: '{}'", url, sha),
+            "download_checksum_unsupported",
+        ),
+        (
+            format!("url: http://dl.example.com/a, dest: /etc/a, {}", sum),
+            "download_url_refused",
+        ),
+        (
+            format!("url: ftp://dl.example.com/a, dest: /etc/a, {}", sum),
+            "download_url_refused",
+        ),
+        (
+            format!(
+                "url: 'https://u:CANARY@dl.example.com/a', dest: /etc/a, {}",
+                sum
+            ),
+            "download_url_refused",
+        ),
+        (
+            format!(
+                "url: 'https://dl.example.com/a?t=CANARY', dest: /etc/a, {}",
+                sum
+            ),
+            "download_url_refused",
+        ),
+        (
+            format!("{}, dest: /etc/a, {}, headers: {{ X: CANARY }}", url, sum),
+            "download_request_option",
+        ),
+        (
+            format!("{}, dest: /etc/a, {}, password: CANARY", url, sum),
+            "download_request_option",
+        ),
+        (
+            format!("{}, dest: /etc/a, {}, validate_certs: false", url, sum),
+            "download_certificate_unchecked",
+        ),
+        (
+            format!("{}, dest: /etc/, {}", url, sum),
+            "dest_is_directory",
+        ),
+        (
+            format!("{}, dest: /etc/apt/sources.list, {}", url, sum),
+            "download_package_trust",
+        ),
+        (
+            format!("{}, dest: /etc/a, {}, tmp_dest: /var/tmp", url, sum),
+            "unsupported_argument",
+        ),
+    ] {
+        assert_eq!(get(&t), (Status::Unconverted, vec![code]), "{}", t);
+    }
+}
+
+#[test]
+fn unpacking_is_never_converted_and_says_what_to_write() {
+    for (args, want) in [
+        (
+            "src: /opt/a.tar.gz, dest: /opt, remote_src: true",
+            "Write a directory resource",
+        ),
+        ("src: a.tgz, dest: /opt", "copies the archive to the host"),
+        (
+            "src: \"https://dl.example.com/a.txz\", dest: /opt, remote_src: true",
+            "with url and sha256",
+        ),
+        (
+            "src: /opt/a.zip, dest: /opt, copy: false",
+            "is none of them",
+        ),
+    ] {
+        let (st, why, _, recipe) = play_task("", &format!("      unarchive: {{ {} }}\n", args));
+        assert_eq!(st, Status::Unconverted, "{}", args);
+        assert!(
+            why[0].starts_with("unarchive_not_equal") && why[0].contains(want),
+            "{:?}",
+            why
+        );
+        assert!(recipe.contains("resources: []"));
+    }
 }

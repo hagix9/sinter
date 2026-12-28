@@ -1,6 +1,7 @@
 # Sinter fixed script for files that decide who can administer the host (DESIGN §40.14): sudoers and sshd_config. A
 # constant: never built at run time and never extended; every varying value is an argument. Run as root:
-#   sh -c <this text> sh <op> ...
+#   sh -c <this text> sh <op> <hints> ...
+#   <hints> are lines "words<TAB>text": when visudo says these words, the text is told. Both are constants of Sinter.
 #   check <sudoers|sshd> <candidate> <destination>   changes nothing: is the candidate valid alone (sudoers.d), and is
 #         the whole configuration valid with the candidate in the place of the destination. The configuration is copied
 #         into a private directory in /run for that, and its includes are followed there.
@@ -8,7 +9,8 @@
 #         checks the real configuration and that <account> can still use sudo without a password, and puts the previous
 #         file back when a check fails. One process, because a later sudo might be refused.
 # A tool's own words are never printed, since it may quote lines of the file; only a line number is. Exit: 0 done,
-# 3 REJECT (nothing was changed), 4 PUTBACK (the previous state is back), 5 STUCK (it could not be put back).
+# 3 REJECT (nothing was changed), 4 PUTBACK (the previous state is back), 5 STUCK (it could not be put back),
+# 6 UNWRITTEN (the present state is as it says, but it is not known to be on the disk).
 set -u
 umask 077
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -18,8 +20,9 @@ export LC_ALL
 reject() { printf 'REJECT: %s\n' "$1" >&2; exit 3; }
 [ "$(id -u)" = 0 ] || reject "this file can only be checked as root"
 [ $# -ge 1 ] || reject "bad arguments"
-op=$1
+op=$1 hints=${2:-}
 shift
+[ $# = 0 ] || shift
 same() { # is $1 the destination, by whatever name
   { [ -e "$1" ] && [ "$1" -ef "$dest" ]; } || { [ "${1##*/}" = "${dest##*/}" ] && [ "${1%/*}/." -ef "${dest%/*}/." ]; }
 }
@@ -28,6 +31,13 @@ tool() { # runs a checker without its output; $why says what was wrong
   rc=$?
   n=$(printf '%s\n' "$said" | sed -n -e 's/^.* line \([0-9]\{1,6\}\).*$/\1/p' -e 's/^[^:]*:\([0-9]\{1,6\}\):.*$/\1/p' | head -n 1)
   why="exit status $rc${n:+, line $n}"
+  case ${1##*/} in visudo) ;; *) return 1;; esac
+  while IFS='	' read -r words told; do
+    [ -n "$words" ] || continue
+    case $said in *"$words"*) why="$why; the visudo of this host is that of sudo-rs: $told"; break;; esac
+  done << HINTS
+$hints
+HINTS
   return 1
 }
 plain_text() { [ "$(tr -d '\000' < "$1" | wc -c)" = "$(wc -c < "$1")" ]; }
@@ -165,7 +175,7 @@ ENTRY
   access || reject "the connecting account cannot use sudo without a password in the check, so a lost access could not be told"
   # From here to the end nothing stops the script: not a lost connection either.
   trap '' HUP INT TERM QUIT PIPE TSTP
-  sync -- "$stage/payload" || reject "the new file could not be written to disk"
+  to_disk "$stage/payload" || reject "the new file could not be written to disk"
   [ "$present" = - ] || ln -T -- "$base" "$previous" || reject "cannot keep the present file"
   mv -fT -- "$stage/payload" "$base" || {
     rm -f -- "$previous"
@@ -178,10 +188,20 @@ ENTRY
   fi
   if [ -n "$bad" ]; then
     if [ "$present" = - ]; then rm -f -- "$base"; else mv -fT -- "$previous" "$base"; fi
+    # The rejected file may be on the disk already: then a power cut would bring it back.
+    gone=1
+    to_disk . || gone=
+    if [ "$(id_of)" = "$present" ] && [ -z "$gone" ]; then
+      printf 'UNWRITTEN: %s, and the previous state was put back, but the disk did not confirm that: after a power cut the refused file may be there\n' "$bad" >&2; exit 6
+    fi
     if [ "$(id_of)" = "$present" ]; then printf 'PUTBACK: %s\n' "$bad" >&2; exit 4; fi
     printf 'STUCK: %s\n' "$bad" >&2; exit 5
   fi
-  sync -- . || :
+  # It is in place and good, but the disk may not have its name: said, and a previous file stays in the stage.
+  to_disk . || {
+    if [ "$present" = - ]; then lost="it may be missing"; else lost="the previous file may be back"; fi
+    printf 'UNWRITTEN: the new file is in place and passed the checks, but the disk did not confirm it: after a power cut %s\n' "$lost" >&2; exit 6
+  }
   rm -f -- "$previous"
   printf 'the configuration in place\tvisudo -cf /etc/sudoers\taccepted\n'
   [ "$account" = - ] || printf 'the access of the connecting account\tsudo -k -n -u root -- /bin/true\tworks\n';;

@@ -27,6 +27,10 @@ and mode — or is absent.
 | `state` | no | string | `present` | `present` or `absent`. |
 | `content` | no | string, or `{ secret: <path> }` | — | Literal content, or an encrypted secret (see [sinter secrets](/en/reference/secrets/#using-a-secret-in-a-recipe)). Mutually exclusive with `source`. |
 | `source` | no | string | — | Controller-side file copied to `path`; relative paths are resolved against the recipe file's directory. Mutually exclusive with `content`. Read once per load when a run first needs it (from v1.18.0): at most 16 MiB (64 MiB for all controller files of one load), never truncated, refused when it changes while read; an approval path (`--approval`) also refuses a symbolic link. |
+| `url` | no | string | — | From v1.25.0: `https` address the managed host downloads the content from; needs `sha256`. Mutually exclusive with `content` and `source`. See [Download](#download-url). |
+| `sha256` | with `url` | quoted string | — | SHA-256 of the content, 64 hexadecimal digits. |
+| `max_bytes` | no | integer | `104857600` (100 MiB) | Only with `url`: largest accepted content, at most 8 GiB. |
+| `timeout_seconds` | no | integer | `300` | Only with `url`: time limit of the download, 1 to 3600. |
 | `owner` | no | string | — | Owner name. |
 | `group` | no | string | — | Group name. |
 | `mode` | no | string | — | Quoted four-digit octal, e.g. `"0644"`. From v1.20.0 also an expression of `item` and variables ([shared conventions](/en/reference/resources/#shared-conventions)). |
@@ -97,6 +101,32 @@ configuration together with the staged file, prefer that (for example
   `/etc/sudoers` and the files in `/etc/sudoers.d` are then checked with
   `/usr/sbin/visudo -cf` all the same, so install sudo first.
 
+### sudoers on Ubuntu 26.04 (sudo-rs)
+
+Ubuntu 26.04 uses sudo-rs, whose `visudo` refuses some content the original sudo
+accepts. Ordinary rules work: users and groups, `NOPASSWD:` for named commands, aliases,
+and settings such as `secure_path`, `env_keep`, `use_pty` or `timestamp_timeout`. These are
+refused, and nothing is written:
+
+- a last line without a newline at its end (write `content` with `|`, or end it with `\n`);
+- settings that sudo-rs does not know, such as `logfile`, `log_output`, `requiretty`,
+  `syslog` or `mailto`;
+- regular expressions, wildcards in the arguments of a command (except a last argument
+  `*`), digests of commands, netgroups, and hosts named by address;
+- `LOG_OUTPUT:`, `MAIL:` and similar tags, `TIMEOUT=`, `NOTBEFORE=`, `INTERCEPT:`, `ROLE=`;
+- Windows line ends, and text that is not UTF-8.
+
+From v1.25.0 the message names such a cause and says that the check is that of sudo-rs. To
+keep content that only the original sudo knows, switch the host to it, which Ubuntu
+offers as an alternative, and apply again:
+
+```bash
+sudo update-alternatives --set sudo /usr/bin/sudo.ws
+```
+
+Keep a root session open while you do that. sudo-rs reads `/etc/sudoers-rs` instead of
+`/etc/sudoers` when that file exists; Sinter does not manage or check it as sudoers.
+
 ### Placing the staged file inside an argument (`{{ staged }}`)
 
 `{{ staged }}` is new in v1.5.1; earlier versions reject it as an expression
@@ -126,6 +156,54 @@ appended at the end:
 |----------|-----------|
 | PostgreSQL (`postgresql.conf` or a `conf.d` drop-in) | `program: /usr/bin/postgres`, `args: ["-C", "port", "-D", "<data dir>", "--config-file={{ staged }}"]` (PGDG: `/usr/pgsql-17/bin/postgres`) |
 | Apache httpd (a `conf.d` file, checked with the full configuration) | `program: /usr/sbin/httpd`, `args: ["-t", "-c", "Include {{ staged }}"]` |
+
+## Download (`url`)
+
+From v1.25.0. The managed host downloads the file itself, and Sinter accepts it
+only when its SHA-256 is the one in the recipe:
+
+```yaml
+- id: exporter_archive
+  type: file
+  with:
+    path: /opt/dist/node_exporter-1.9.1.tar.gz
+    url: https://dl.example.com/node_exporter-1.9.1.linux-amd64.tar.gz
+    sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    max_bytes: 52428800
+    owner: root
+    group: root
+    mode: "0644"
+```
+
+- **Nothing is downloaded when the present file already has this SHA-256.** The
+  server is not contacted then. To install another version, change `url` and
+  `sha256` together.
+- **`plan` and `audit` never download.** They compare the present file with
+  `sha256`. `plan` shows the address, the digest and the limit; whether the
+  server has the file is known only at `apply`.
+- **A failure changes nothing.** Another content, a larger one, an error status,
+  a lost connection or the time limit: the present file stays, and the message
+  says which it was. The content is written to a private directory beside the
+  destination and gets its place, with owner and mode, in one step. `validate`,
+  `on_conflict` and backups work as for every file. There must be room for both
+  files.
+- **`https` only**, also after a redirect (at most 5), with TLS 1.2 or later.
+  The certificate is checked with the trust store of the managed host. This
+  cannot be turned off. For a private CA, install its certificate there first.
+- **The managed host needs `/usr/bin/curl`** (package `curl`) and a direct way to
+  the server. Proxy variables and `.curlrc` files of the host are ignored: there
+  is no proxy support. As root, `curl` runs under an account without rights.
+  One attempt is made. When the host cannot reach the server, download on the
+  controller and use `source`.
+- **No credentials.** A URL is visible in the process list of the host and in
+  outputs, so one with a user name, a password, a query (`?`) or a fragment, or
+  made from a `sensitive` value, is refused. Sinter cannot recognise a secret in
+  the path of a URL: do not use such an address.
+- **Not for package manager configuration** (`/etc/yum.repos.d`, `/etc/apt` and
+  others that decide which packages are trusted): their content must be known in
+  `plan`. Not available over MCP or the tunnel.
+- `url` and `sha256` may use variables and facts, for example the version or
+  the architecture.
 
 ## Secret content
 
@@ -185,13 +263,18 @@ mutation.
 - Unsafe parent paths or unexpected symlinks → failure before mutation.
 - Unsupported security metadata (ACL/xattr/SELinux context) that Sinter cannot
   preserve causes a refusal rather than silent loss.
-- A **new** file or directory (also one made by `directory`, `template` or
-  `file_merge`) gets the SELinux label the kernel gives it there, normally the
-  type of its parent directory, as when you make it by hand. An **existing** one
-  keeps its label. Sinter runs no `restorecon`, so where the policy has a type of
-  its own for the path the two can differ: on Enterprise Linux 10,
-  `/etc/systemd/journald.conf.d` gets `etc_t` and the policy names
-  `systemd_conf_t`. [`selinux_relabel`](#parameters) reports such a difference.
+- **SELinux type** (*v1.25.0+*, earlier versions left the type of the parent
+  directory). A **new** file, directory or link, made by any resource type, gets the type that the policy of the
+  host names for its path, with the local rules of `semanage fcontext`. A file has it
+  before it is at its path. Nothing needs to be declared, and hosts without SELinux see
+  no difference. An **existing** object keeps its label, also one you set with
+  `chcon`; Sinter runs no `restorecon` on it. When the type cannot be found or set, the
+  result has a note. `audit` shows every managed path whose type is not the one of the
+  policy ([`selinux_type`](/en/reference/cli/#selinux_type)).
+- **A power cut** (*v1.25.0+*): the content is on the disk before the new file takes the
+  name. A file that existed therefore has its old or its new content afterwards, never an
+  empty or partial one. Which of the two is not promised: a change of the last seconds can be
+  lost, also one that Sinter reported as done. Run `apply` again after a power cut.
 - Diff output shows content changes unless the resource or content is
   sensitive — then it shows `redacted`.
 - A `content: { secret: … }` whose key is unavailable fails before any change

@@ -14,10 +14,6 @@
         {
           "code": "copy_src_resolved",
           "text": "src was looked up as Ansible looks it up for a playbook task (files/ beside the playbook, then the playbook's directory) when the recipe was converted; source names that file relative to the recipe. Sinter reads it again at plan and apply: keep the recipe and the file where they are."
-        },
-        {
-          "code": "parents_not_created",
-          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
         }
       ],
       "play": 1,
@@ -38,10 +34,6 @@
         {
           "code": "copy_src_resolved",
           "text": "src was looked up as Ansible looks it up for a playbook task (files/ beside the playbook, then the playbook's directory) when the recipe was converted; source names that file relative to the recipe. Sinter reads it again at plan and apply: keep the recipe and the file where they are."
-        },
-        {
-          "code": "parents_not_created",
-          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
         }
       ],
       "play": 1,
@@ -62,10 +54,6 @@
         {
           "code": "copy_src_resolved",
           "text": "src was looked up as Ansible looks it up for a playbook task (files/ beside the playbook, then the playbook's directory) when the recipe was converted; source names that file relative to the recipe. Sinter reads it again at plan and apply: keep the recipe and the file where they are."
-        },
-        {
-          "code": "parents_not_created",
-          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
         }
       ],
       "play": 1,
@@ -90,10 +78,6 @@
         {
           "code": "validate_converted",
           "text": "validate was converted from Ansible's '<program> <arguments> %s' form: Sinter runs the same argv (no shell) with its staged file as the last argument and publishes only on exit 0. Sinter's default timeout of 300 seconds applies."
-        },
-        {
-          "code": "parents_not_created",
-          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
         }
       ],
       "play": 1,
@@ -186,10 +170,6 @@
       "name": "Validator found through PATH",
       "notes": [
         {
-          "code": "parents_not_created",
-          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
-        },
-        {
           "code": "new_file_mode_default",
           "text": "No mode was declared: the mode of a newly created file or directory is each tool's default. Declare mode to make it explicit."
         }
@@ -214,10 +194,6 @@
       "name": "Validator with quotes",
       "notes": [
         {
-          "code": "parents_not_created",
-          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
-        },
-        {
           "code": "new_file_mode_default",
           "text": "No mode was declared: the mode of a newly created file or directory is each tool's default. Declare mode to make it explicit."
         }
@@ -241,10 +217,6 @@
       "module": "copy",
       "name": "Placeholder inside an argument",
       "notes": [
-        {
-          "code": "parents_not_created",
-          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
-        },
         {
           "code": "new_file_mode_default",
           "text": "No mode was declared: the mode of a newly created file or directory is each tool's default. Declare mode to make it explicit."
@@ -325,16 +297,17 @@
       "line": 77,
       "module": "file",
       "name": "Remove an old file",
-      "notes": [
+      "notes": [],
+      "play": 1,
+      "reasons": [
         {
-          "code": "file_regular_only",
-          "text": "Sinter's file resource acts on a regular file only and fails when the path is a directory, a symbolic link or another object; Ansible's file module would act on it."
+          "code": "removes_regular_file_only",
+          "detail": "Ansible removes whatever is at the path, also a directory with everything in it or a symbolic link; Sinter removes a regular file and stops with an error at anything else. For a link, write a link resource with state: absent",
+          "effect": "partial"
         }
       ],
-      "play": 1,
-      "reasons": [],
       "section": "tasks",
-      "status": "converted"
+      "status": "partial"
     },
     {
       "ids": [],
@@ -494,23 +467,34 @@
       "status": "partial"
     },
     {
-      "ids": [],
+      "ids": [
+        "merge-etc-app-plain-conf"
+      ],
       "index": 21,
       "kind": "task",
       "line": 115,
       "module": "lineinfile",
       "name": "Regexp without blanks before the separator",
-      "notes": [],
+      "notes": [
+        {
+          "code": "lineinfile_key_value",
+          "text": "The regexp names one key: it became a file_merge key_value setting. Sinter compares the value without surrounding blanks and keeps a line whose value is already the declared one (Ansible rewrites it to the exact line). A key set twice, indented, in another letter case or with another separator makes Sinter fail instead of editing. Python's \\s also matches a form feed or vertical tab, which Sinter does not read as a blank."
+        },
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        }
+      ],
       "play": 1,
       "reasons": [
         {
-          "code": "lineinfile_regexp_unsupported",
-          "detail": "only ^KEY\\s*= (or [ \\t]*, : ) and ^KEY\\s / ^KEY\\s+ name exactly the lines of one key",
-          "effect": "unconverted"
+          "code": "lineinfile_key_match_wider",
+          "detail": "the regexp misses KEY lines with other blanks before the separator, and Ansible then adds a second line; Sinter takes them for the same key and changes that line",
+          "effect": "partial"
         }
       ],
       "section": "tasks",
-      "status": "unconverted"
+      "status": "partial"
     },
     {
       "ids": [],
@@ -553,7 +537,7 @@
         },
         {
           "code": "lineinfile_regexp_unsupported",
-          "detail": "only ^KEY\\s*= (or [ \\t]*, : ) and ^KEY\\s / ^KEY\\s+ name exactly the lines of one key",
+          "detail": "only ^KEY= , ^KEY\\s*= (or [ \\t]*, : ) and ^KEY\\s / ^KEY\\s+ name the lines of one key",
           "effect": "unconverted"
         }
       ],
@@ -739,7 +723,7 @@
       "reasons": [
         {
           "code": "sysctl_absent_file_differs",
-          "detail": "/etc/sysctl.conf",
+          "detail": "Ansible removes the line from /etc/sysctl.conf; Sinter removes only its own file in /etc/sysctl.d, so a line there still counts at the next boot. Remove it with file_merge",
           "effect": "partial"
         }
       ],
@@ -1096,7 +1080,7 @@
       "reasons": [
         {
           "code": "cron_entry_not_exact",
-          "detail": "Ansible edits one named entry of a crontab and keeps the other lines; no Sinter resource has that meaning",
+          "detail": "Ansible edits one named entry of a crontab and keeps the other lines; use a systemd_timer resource, or a file in /etc/cron.d",
           "effect": "unconverted"
         }
       ],
@@ -1194,7 +1178,7 @@
     }
   ],
   "recipe": "09-phase2b.recipe.yaml",
-  "recipe_sha256": "138406f2179f03c807de104d9d59758e968b538f008e3f483f25f82ff87f565e",
+  "recipe_sha256": "889dd222c75944d38b87eb229f300fe35305e353ccbadf6601ecdb976e4bb1d0",
   "schema": "sinter-ansible-convert-report/1",
   "semantic_notes": [
     {
@@ -1203,7 +1187,7 @@
     },
     {
       "code": "no_jinja2",
-      "text": "Jinja2 was never evaluated and no variable was resolved; any task that uses them is unconverted."
+      "text": "Jinja2 was never evaluated. Only a plain reference to a literal play variable or to the item of a literal loop was looked up in the playbook; a task with any other Jinja2 is unconverted."
     },
     {
       "code": "fail_fast",
@@ -1211,11 +1195,11 @@
     },
     {
       "code": "no_variable_precedence",
-      "text": "Ansible's variable precedence, inventories, group_vars and host_vars were not read."
+      "text": "Inventories, group_vars, host_vars, variable files and --extra-vars were not read. A play variable is used only when nothing in the playbook can override it."
     },
     {
       "code": "module_resolution",
-      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe and kernel_blacklist); a local library/ or collection override was not detected."
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe, kernel_blacklist, sefcontext and seport); a local library/ or collection override was not detected."
     }
   ],
   "source": {
@@ -1223,7 +1207,7 @@
     "sha256": "52ad8368137fbef4eafd854da343b1e0414a4a282f1e20689ab53b213dced4f9"
   },
   "summary": {
-    "converted": 19,
+    "converted": 18,
     "items": 50,
     "kinds": {
       "block": 0,
@@ -1233,8 +1217,14 @@
       "role": 0,
       "task": 49
     },
-    "partial": 10,
-    "unconverted": 21
+    "levels": {
+      "confirmed_on_host": "not_checked",
+      "purpose_reached": "not_checked",
+      "same_meaning": 18,
+      "written": 30
+    },
+    "partial": 12,
+    "unconverted": 20
   },
   "validation": "passed"
 }

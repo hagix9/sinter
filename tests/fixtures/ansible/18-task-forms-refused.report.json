@@ -1,0 +1,728 @@
+{
+  "complete": false,
+  "items": [
+    {
+      "ids": [],
+      "index": 1,
+      "kind": "task",
+      "line": 8,
+      "module": "yum",
+      "name": "Free text",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "free_form_arguments",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 2,
+      "kind": "task",
+      "line": 10,
+      "module": "yum",
+      "name": "Free text after a value",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "free_form_arguments",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 3,
+      "kind": "task",
+      "line": 12,
+      "module": "yum",
+      "name": "A key twice",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "free_form_arguments",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 4,
+      "kind": "task",
+      "line": 14,
+      "module": "copy",
+      "name": "Escapes",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "free_form_arguments",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 5,
+      "kind": "task",
+      "line": 16,
+      "module": "copy",
+      "name": "Quotes inside a word",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "free_form_arguments",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 6,
+      "kind": "task",
+      "line": 20,
+      "module": "file",
+      "name": "Relative mode",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "mode",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 7,
+      "kind": "task",
+      "line": 22,
+      "module": "file",
+      "name": "A class left out",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "mode",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 8,
+      "kind": "task",
+      "line": 24,
+      "module": "file",
+      "name": "X",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "mode",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 9,
+      "kind": "task",
+      "line": 28,
+      "module": "copy",
+      "name": "Content into a directory",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "dest_is_directory",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 10,
+      "kind": "task",
+      "line": 32,
+      "module": "dnf",
+      "name": "A text is not a number",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_weak_deps_host_default",
+          "text": "install_weak_deps was not given: Ansible's dnf module then passes install_weak_deps=True and installs weak dependencies, while Sinter leaves the choice to the host's DNF configuration (dnf.conf). The result differs only on a host whose dnf.conf sets install_weak_deps=False; add install_weak_deps: true to the resource for Ansible's behaviour."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "conditional_not_converted",
+          "detail": "only comparisons of the OS family, the distribution or its major version with a literal are converted; write the condition as when: of the resource",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 11,
+      "kind": "task",
+      "line": 35,
+      "module": "dnf",
+      "name": "Unknown distribution",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_weak_deps_host_default",
+          "text": "install_weak_deps was not given: Ansible's dnf module then passes install_weak_deps=True and installs weak dependencies, while Sinter leaves the choice to the host's DNF configuration (dnf.conf). The result differs only on a host whose dnf.conf sets install_weak_deps=False; add install_weak_deps: true to the resource for Ansible's behaviour."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "conditional_not_converted",
+          "detail": "only comparisons of the OS family, the distribution or its major version with a literal are converted; write the condition as when: of the resource",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 12,
+      "kind": "task",
+      "line": 38,
+      "module": "dnf",
+      "name": "A registered value",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_weak_deps_host_default",
+          "text": "install_weak_deps was not given: Ansible's dnf module then passes install_weak_deps=True and installs weak dependencies, while Sinter leaves the choice to the host's DNF configuration (dnf.conf). The result differs only on a host whose dnf.conf sets install_weak_deps=False; add install_weak_deps: true to the resource for Ansible's behaviour."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "conditional_not_converted",
+          "detail": "only comparisons of the OS family, the distribution or its major version with a literal are converted; write the condition as when: of the resource",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 13,
+      "kind": "block",
+      "line": 43,
+      "module": null,
+      "name": "Error handling",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "block_not_converted",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 14,
+      "kind": "task",
+      "line": 45,
+      "module": "dnf",
+      "name": "Inside",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "inside_block",
+          "detail": "block",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 15,
+      "kind": "task",
+      "line": 48,
+      "module": "dnf",
+      "name": "Repair",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "inside_block",
+          "detail": "rescue",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 16,
+      "kind": "block",
+      "line": 50,
+      "module": null,
+      "name": "Another user",
+      "notes": [
+        {
+          "code": "block_flattened",
+          "text": "The block only groups tasks: each of them has the block's when, become and tags."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "block_tasks_incomplete",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 17,
+      "kind": "task",
+      "line": 53,
+      "module": "file",
+      "name": "As app",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "become_user_not_root",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 18,
+      "kind": "block",
+      "line": 55,
+      "module": null,
+      "name": "Environment",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "block_not_converted",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 19,
+      "kind": "task",
+      "line": 58,
+      "module": "dnf",
+      "name": "Behind a proxy",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "inside_block",
+          "detail": "block",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 20,
+      "kind": "block",
+      "line": 60,
+      "module": null,
+      "name": "Unknown condition",
+      "notes": [
+        {
+          "code": "block_flattened",
+          "text": "The block only groups tasks: each of them has the block's when, become and tags."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "block_tasks_incomplete",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 21,
+      "kind": "task",
+      "line": 63,
+      "module": "dnf",
+      "name": "TLS",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_weak_deps_host_default",
+          "text": "install_weak_deps was not given: Ansible's dnf module then passes install_weak_deps=True and installs weak dependencies, while Sinter leaves the choice to the host's DNF configuration (dnf.conf). The result differs only on a host whose dnf.conf sets install_weak_deps=False; add install_weak_deps: true to the resource for Ansible's behaviour."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "conditional_not_converted",
+          "detail": "only comparisons of the OS family, the distribution or its major version with a literal are converted; write the condition as when: of the resource",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 22,
+      "kind": "block",
+      "line": 65,
+      "module": null,
+      "name": "Not by default",
+      "notes": [
+        {
+          "code": "block_flattened",
+          "text": "The block only groups tasks: each of them has the block's when, become and tags."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "block_tasks_incomplete",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 23,
+      "kind": "task",
+      "line": 68,
+      "module": "dnf",
+      "name": "Never",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_weak_deps_host_default",
+          "text": "install_weak_deps was not given: Ansible's dnf module then passes install_weak_deps=True and installs weak dependencies, while Sinter leaves the choice to the host's DNF configuration (dnf.conf). The result differs only on a host whose dnf.conf sets install_weak_deps=False; add install_weak_deps: true to the resource for Ansible's behaviour."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "tag_never",
+          "detail": null,
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 24,
+      "kind": "task",
+      "line": 73,
+      "module": "community.general.sudoers",
+      "name": "Two owners",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "group",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 25,
+      "kind": "task",
+      "line": 75,
+      "module": "community.general.sudoers",
+      "name": "A list in a text",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "commands",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 26,
+      "kind": "task",
+      "line": 77,
+      "module": "community.general.sudoers",
+      "name": "A file sudo ignores",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "name",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 27,
+      "kind": "task",
+      "line": 79,
+      "module": "community.general.sudoers",
+      "name": "A second line",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "commands",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 28,
+      "kind": "task",
+      "line": 81,
+      "module": "community.general.sudoers",
+      "name": "Outside the directory",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "unsupported_value",
+          "detail": "name",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 29,
+      "kind": "task",
+      "line": 85,
+      "module": "lineinfile",
+      "name": "Remove a key",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "lineinfile_regexp_unsupported",
+          "detail": "Sinter would also remove KEY lines with other blanks, which the regexp does not match",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 30,
+      "kind": "task",
+      "line": 87,
+      "module": "lineinfile",
+      "name": "Comments too",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "lineinfile_regexp_unsupported",
+          "detail": "only ^KEY= , ^KEY\\s*= (or [ \\t]*, : ) and ^KEY\\s / ^KEY\\s+ name the lines of one key",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    }
+  ],
+  "next_steps": [
+    "sinter validate 18-task-forms-refused.recipe.yaml",
+    "sinter plan <recipe> --host <test host> (add --sudo when the play used become); review every change",
+    "convert or rewrite every partial and unconverted item by hand before relying on the recipe",
+    "sinter apply, then sinter audit"
+  ],
+  "play_notes": [
+    {
+      "code": "hosts_not_converted",
+      "play": 1,
+      "text": "hosts was not converted to targets; run with --host or add targets for an inventory."
+    },
+    {
+      "code": "run_with_sudo",
+      "play": 1,
+      "text": "The play uses become: run sinter plan, apply and audit with --sudo."
+    }
+  ],
+  "recipe": "18-task-forms-refused.recipe.yaml",
+  "recipe_sha256": "c7caecc9919479a00c3ec65b8ddec223577beb800dbad8a769415117c185683d",
+  "schema": "sinter-ansible-convert-report/1",
+  "semantic_notes": [
+    {
+      "code": "candidate_only",
+      "text": "The recipe is a candidate. It was not applied and nothing was contacted. A converted task declares the same end state as the Ansible task; it is not proof that the playbook and the recipe behave the same on every host."
+    },
+    {
+      "code": "no_jinja2",
+      "text": "Jinja2 was never evaluated. Only a plain reference to a literal play variable or to the item of a literal loop was looked up in the playbook; a task with any other Jinja2 is unconverted."
+    },
+    {
+      "code": "fail_fast",
+      "text": "Sinter stops at the first failed resource; Ansible's ignore_errors, rescue and per-host continuation are not reproduced."
+    },
+    {
+      "code": "no_variable_precedence",
+      "text": "Inventories, group_vars, host_vars, variable files and --extra-vars were not read. A play variable is used only when nothing in the playbook can override it."
+    },
+    {
+      "code": "module_resolution",
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe, kernel_blacklist, sefcontext and seport); a local library/ or collection override was not detected."
+    }
+  ],
+  "source": {
+    "file": "18-task-forms-refused.yml",
+    "sha256": "d662773da061cc2e225e8fefc783a2d6cc4a2bdb4b440fdfa18401a295691905"
+  },
+  "summary": {
+    "converted": 0,
+    "items": 30,
+    "kinds": {
+      "block": 5,
+      "handler": 0,
+      "import_playbook": 0,
+      "include": 0,
+      "role": 0,
+      "task": 25
+    },
+    "levels": {
+      "confirmed_on_host": "not_checked",
+      "purpose_reached": "not_checked",
+      "same_meaning": 0,
+      "written": 0
+    },
+    "partial": 0,
+    "unconverted": 30
+  },
+  "validation": "passed"
+}

@@ -164,6 +164,25 @@ pub struct ExtractDef {
     pub value_map: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub absent_if_missing: bool,
+    /// v1.25.0: the value is in the one element of a list.
+    #[serde(default)]
+    pub list: Option<ListDef>,
+}
+
+/// Where the list of an answer is, how it proves that it is complete, and
+/// what each element must be (v1.25.0, capability `api.list@1`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListDef {
+    pub at: String,
+    /// The number of all matches; must equal the length of the list.
+    #[serde(default)]
+    pub total: Option<String>,
+    /// The number of pages; more than one is an incomplete answer.
+    #[serde(default)]
+    pub pages: Option<String>,
+    /// Pointer inside an element = the text it must have.
+    pub same: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -203,6 +222,14 @@ pub struct ApiTypeDef {
     pub facet: Vec<ApiFacetDef>,
     #[serde(default)]
     pub deny: Vec<BTreeMap<String, toml::Value>>,
+    /// v1.25.0: compared only; no facet has an `ensure` (capability
+    /// `api.read_only@1`).
+    #[serde(default)]
+    pub read_only: bool,
+    /// v1.25.0: field = binding; the field's name must be the bound name or
+    /// below it (capability `api.within@1`).
+    #[serde(default)]
+    pub within: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

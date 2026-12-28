@@ -991,6 +991,42 @@ fn app_target() -> FakeTarget {
         .with_executable("/usr/sbin/usermod")
 }
 
+/// v1.25.0: the fence ends with the declared `expires`, in one command; a
+/// drift of the expiry alone needs no fence.
+#[test]
+fn the_fence_ends_with_the_declared_account_expiry() {
+    let fx = fx();
+    fx.put("pw.age", sha(1).as_bytes());
+    let with = "      password_locked: true\n      expires: 2027-04-01\n";
+    let r = user_recipe(&fx, "app", with);
+    let t = app_target().with_shadow("app", &sha(2));
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    assert_eq!(
+        res(&rep, "u").verification,
+        crate::result::Verification::Verified,
+        "{}",
+        text(&rep)
+    );
+    assert_eq!(
+        calls(&t),
+        [
+            "chage -E 1 -- app",
+            "chpasswd -e",
+            "usermod -L -- app",
+            "chage -E 20909 -- app",
+        ]
+    );
+    let t = app_target().with_shadow("app", &format!("!{}", sha(1)));
+    run(&fx, &r, Mode::Apply, &t);
+    assert_eq!(calls(&t), ["chage -E 20909 -- app"]);
+    // A hash alone, without a fence: the expiry follows the password.
+    let r = user_recipe(&fx, "app", "      expires: 2027-04-01\n");
+    let t = app_target().with_shadow("app", &sha(2));
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    assert!(!text(&rep).contains("$6$"));
+    assert_eq!(calls(&t), ["chpasswd -e", "chage -E 20909 -- app"]);
+}
+
 #[test]
 fn the_fence_runs_in_order_and_never_leaves_a_loginable_state() {
     let fx = fx();
@@ -1049,8 +1085,8 @@ fn the_fence_runs_in_order_and_never_leaves_a_loginable_state() {
     assert_eq!(c[2], "usermod -L -- app");
     assert!(c[3].starts_with("chage -d"));
     assert_eq!(c[4], "chage -E -1 -- app");
-    // A recorded expiry is restored last (an expired account stays expired).
-    let aging_exp = AGING.replace("expire_date: null", "expire_date: 5");
+    // A recorded expiry is restored last.
+    let aging_exp = AGING.replace("expire_date: null", "expire_date: 20909");
     let r = user_recipe(
         &fx,
         "app",
@@ -1067,7 +1103,32 @@ fn the_fence_runs_in_order_and_never_leaves_a_loginable_state() {
         "{}",
         text(&rep)
     );
-    assert_eq!(calls(&t).last().unwrap(), "chage -E 5 -- app");
+    assert_eq!(calls(&t).last().unwrap(), "chage -E 20909 -- app");
+    // An expired account stays expired: `expires` in the place of
+    // `expire_date` (a past day in it is refused, tests/user_expires.rs).
+    let aging = AGING.replace(", expire_date: null", "");
+    let r = user_recipe(
+        &fx,
+        "app",
+        &format!(
+            "      password_locked: false\n      password_aging: {aging}\n      expires: expired\n"
+        ),
+    );
+    let t = app_target().with_shadow("app", &sha(2));
+    let rep = run(&fx, &r, Mode::Apply, &t);
+    assert_eq!(
+        res(&rep, "u").verification,
+        crate::result::Verification::Verified,
+        "{}",
+        text(&rep)
+    );
+    assert_eq!(
+        calls(&t)[2..],
+        [
+            "chage -d 20000 -m 0 -M 99999 -W 7 -I -1 -- app",
+            "chage -E 1 -- app"
+        ]
+    );
 }
 
 #[test]

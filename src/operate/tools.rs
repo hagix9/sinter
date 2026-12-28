@@ -49,6 +49,59 @@ fn core(e: SinterError) -> OpError {
     }
 }
 
+/// Error of an operation on the store: the client gets the entry below the
+/// store, never where the store is on the controller.
+fn at_store(ctx: &OperateContext) -> impl Fn(SinterError) -> OpError + '_ {
+    let root = ctx.store.root.shown.as_str();
+    move |e| refused(e.message.replace(root, "store:"))
+}
+
+/// The text of a published file. Why an existing one cannot be used names
+/// directories of the controller, so that goes to stderr only.
+fn published(ctx: &OperateContext, name: &str) -> Result<String, OpError> {
+    let bytes = approve::read_published_opt(&ctx.policy.policy, name)
+        .map_err(unusable_published)?
+        .ok_or_else(|| {
+            refused(format!(
+                "{name} is not a published recipe or variables file"
+            ))
+        })?;
+    String::from_utf8(bytes).map_err(|_| refused(format!("{name} is not UTF-8")))
+}
+
+fn unusable_published(e: SinterError) -> OpError {
+    eprintln!("sinter-mcp: {}", crate::diff::sanitize_line(&e.message));
+    refused(
+        "a published file or its recipe root cannot be used (owner, mode, links or access); \
+         the log on the controller names it",
+    )
+}
+
+/// Whether a published text holds something its author marked `sensitive`
+/// (a variable, a resource or a handler). Such a value is written out in the
+/// recipe, so the text must not reach a client. A text that cannot be parsed
+/// is treated as one.
+fn declares_sensitive(name: &str, text: &str) -> bool {
+    use crate::value::Value;
+    fn walk(v: &Value) -> bool {
+        match v {
+            Value::Map(m) => m.iter().any(|(k, v)| {
+                (k == "sensitive"
+                    && !matches!(v, Value::Bool(false) | Value::Map(_) | Value::List(_)))
+                    || walk(v)
+            }),
+            Value::List(l) => l.iter().any(walk),
+            _ => false,
+        }
+    }
+    let parsed = if name.ends_with(".toml") {
+        crate::toml_front::parse_toml(text)
+    } else {
+        crate::yaml::parse_yaml(text)
+    };
+    parsed.map_or(true, |v| walk(&v))
+}
+
 /// How the request tool plans (read identity).
 pub trait ReadConnector: Send + Sync {
     fn options(&self, reg: &TargetRegistry, target: &str) -> Result<RunOptions, SinterError>;
@@ -292,8 +345,12 @@ pub fn call(
             if !request::file_name_ok(n) {
                 return Err(invalid("invalid published file name"));
             }
-            let b = approve::read_published(&ctx.policy.policy, n).map_err(core)?;
-            let text = String::from_utf8(b).map_err(|_| refused("the file is not UTF-8"))?;
+            let text = published(ctx, n)?;
+            if declares_sensitive(n, &text) {
+                return Err(refused(format!(
+                    "{n} declares sensitive values or cannot be parsed, so its text is not returned; review it on the controller"
+                )));
+            }
             Ok(json!({"name": n, "sha256": super::sha256_hex(text.as_bytes()), "text": text}))
         }
         "sinter_request_apply" => {
@@ -306,9 +363,9 @@ pub fn call(
         }
         "sinter_list_requests" => {
             only(args, &[])?;
-            let reqs = ctx.store.dir(layout::REQUESTS).map_err(core)?;
+            let reqs = ctx.store.dir(layout::REQUESTS).map_err(at_store(ctx))?;
             let mut out = Vec::new();
-            for id in request::list_ids(&reqs).map_err(core)? {
+            for id in request::list_ids(&reqs).map_err(at_store(ctx))? {
                 if let Ok(v) = get_request(ctx, &id) {
                     out.push(json!({"request_id": id, "status": v["status"], "targets": v["targets"], "recipe": v["recipe"]}));
                 }
@@ -321,9 +378,9 @@ pub fn call(
             if !super::is_hex(id, 32) {
                 return Err(invalid("a run id is 32 lowercase hex digits"));
             }
-            let runs_dir = ctx.store.dir(layout::RUNS).map_err(core)?;
+            let runs_dir = ctx.store.dir(layout::RUNS).map_err(at_store(ctx))?;
             let (state, mut result) =
-                runs::read_public(&runs_dir, &ctx.store.acc, id).map_err(core)?;
+                runs::read_public(&runs_dir, &ctx.store.acc, id).map_err(at_store(ctx))?;
             // v1.18.0 R0 (OD-2 plan A): the runner writes the public result
             // with withheld fact values already; a result stored by an
             // earlier build is masked here as well.
@@ -342,9 +399,9 @@ pub fn call(
         }
         "sinter_list_runs" => {
             only(args, &[])?;
-            let runs_dir = ctx.store.dir(layout::RUNS).map_err(core)?;
+            let runs_dir = ctx.store.dir(layout::RUNS).map_err(at_store(ctx))?;
             let (list, unreadable) =
-                runs::list_with_unreadable(&runs_dir, &ctx.store.acc).map_err(core)?;
+                runs::list_with_unreadable(&runs_dir, &ctx.store.acc).map_err(at_store(ctx))?;
             Ok(json!({"runs": list.iter().map(|s| json!({
                 "run_id": s["run_id"], "request_id": s["request_id"], "state": s["state"],
                 "updated_at": s["updated_at"], "targets": s["targets"],
@@ -358,8 +415,11 @@ pub fn call(
             if !super::is_hex(id, 32) {
                 return Err(invalid("a request id is 32 lowercase hex digits"));
             }
-            let reqs = ctx.store.dir(layout::REQUESTS).map_err(core)?;
-            if !reqs.exists(&format!("{}.json", id)).map_err(core)? {
+            let reqs = ctx.store.dir(layout::REQUESTS).map_err(at_store(ctx))?;
+            if !reqs
+                .exists(&format!("{}.json", id))
+                .map_err(at_store(ctx))?
+            {
                 return Err(invalid("unknown request"));
             }
             let created = reqs
@@ -369,7 +429,7 @@ pub fn call(
                     layout::REQUEST_FILE_MODE,
                     None,
                 )
-                .map_err(core)?;
+                .map_err(at_store(ctx))?;
             Ok(
                 json!({"request_id": id, "withdrawn": true, "already": !created,
                 "note": "a request already approved is not affected; withdrawing never stops approved work"}),
@@ -381,7 +441,8 @@ pub fn call(
             if !super::is_hex(id, 32) {
                 return Err(invalid("a run id is 32 lowercase hex digits"));
             }
-            let reqs = ctx.store.dir(layout::REQUESTS).map_err(core)?;
+            let reqs = ctx.store.dir(layout::REQUESTS).map_err(at_store(ctx))?;
+            check_wish_quota(ctx, &reqs, id)?;
             let body = super::canonical(&json!({"run_id": id, "time": (ctx.clock)()}));
             let created = reqs
                 .create_excl(
@@ -390,15 +451,15 @@ pub fn call(
                     layout::REQUEST_FILE_MODE,
                     None,
                 )
-                .map_err(core)?;
+                .map_err(at_store(ctx))?;
             Ok(json!({"run_id": id, "wish_recorded": created,
                 "effect": "none until the Owner signs a cancellation outside MCP (sinter runs cancel --sign); the runner never reads wishes"}))
         }
         "sinter_list_backups" => {
             only(args, &[])?;
-            let runs_dir = ctx.store.dir(layout::RUNS).map_err(core)?;
+            let runs_dir = ctx.store.dir(layout::RUNS).map_err(at_store(ctx))?;
             let mut out = Vec::new();
-            for s in runs::list(&runs_dir, &ctx.store.acc).map_err(core)? {
+            for s in runs::list(&runs_dir, &ctx.store.acc).map_err(at_store(ctx))? {
                 let id = s["run_id"].as_str().unwrap_or("");
                 if let Ok((_, Some(r))) = runs::read_public(&runs_dir, &ctx.store.acc, id) {
                     for h in r["hosts"].as_array().into_iter().flatten() {
@@ -437,8 +498,8 @@ fn list_published(ctx: &OperateContext) -> Vec<J> {
 /// Pending requests per target and requests in the last hour (L-7 quota and
 /// rate limit against filling the disk).
 fn check_quota(ctx: &OperateContext, targets: &[String]) -> Result<(), OpError> {
-    let reqs = ctx.store.dir(layout::REQUESTS).map_err(core)?;
-    let runs_dir = ctx.store.dir(layout::RUNS).map_err(core)?;
+    let reqs = ctx.store.dir(layout::REQUESTS).map_err(at_store(ctx))?;
+    let runs_dir = ctx.store.dir(layout::RUNS).map_err(at_store(ctx))?;
     let with_run: std::collections::BTreeSet<String> = runs::list(&runs_dir, &ctx.store.acc)
         .unwrap_or_default()
         .iter()
@@ -447,7 +508,7 @@ fn check_quota(ctx: &OperateContext, targets: &[String]) -> Result<(), OpError> 
     let now = (ctx.clock)();
     let mut recent = 0usize;
     let mut pending: std::collections::BTreeMap<&str, usize> = Default::default();
-    for id in request::list_ids(&reqs).map_err(core)? {
+    for id in request::list_ids(&reqs).map_err(at_store(ctx))? {
         let Ok((_, r)) = request::read(&reqs, &id, ctx.store.acc.mcp_uid) else {
             continue;
         };
@@ -477,6 +538,36 @@ fn check_quota(ctx: &OperateContext, targets: &[String]) -> Result<(), OpError> 
             "target {} has too many pending requests (request_quota_per_target); withdraw some first",
             t
         )));
+    }
+    Ok(())
+}
+
+/// Cancel wishes kept for run ids that have no run record. A run that is
+/// signed but not claimed yet has none, so such a wish is accepted; without a
+/// limit a client could fill the disk with wishes for ids it made up.
+const MAX_WISHES_WITHOUT_RUN: usize = 100;
+
+fn check_wish_quota(ctx: &OperateContext, reqs: &Dir, id: &str) -> Result<(), OpError> {
+    let runs_dir = ctx.store.dir(layout::RUNS).map_err(at_store(ctx))?;
+    if runs_dir.exists(id).map_err(at_store(ctx))? {
+        return Ok(());
+    }
+    let mut others = 0;
+    for n in reqs.list().map_err(at_store(ctx))? {
+        let Some(run) = n
+            .strip_prefix("cancel-")
+            .and_then(|r| r.strip_suffix(".wish"))
+        else {
+            continue;
+        };
+        if run != id && !runs_dir.exists(run).map_err(at_store(ctx))? {
+            others += 1;
+        }
+    }
+    if others >= MAX_WISHES_WITHOUT_RUN {
+        return Err(refused(
+            "too many cancellation wishes for runs that do not exist; nothing was recorded",
+        ));
     }
     Ok(())
 }
@@ -579,20 +670,23 @@ fn request_apply(ctx: &OperateContext, reg: &TargetRegistry, args: &J) -> Result
         }
     }
     check_quota(ctx, &targets)?;
-    let rtext = String::from_utf8(approve::read_published(policy, recipe).map_err(core)?)
-        .map_err(|_| refused("the recipe is not UTF-8"))?;
+    let rtext = published(ctx, recipe)?;
     let vtext = match &vars {
-        Some(v) => Some(
-            String::from_utf8(approve::read_published(policy, v).map_err(core)?)
-                .map_err(|_| refused("the variables file is not UTF-8"))?,
-        ),
+        Some(v) => Some(published(ctx, v)?),
         None => None,
     };
     // The environment's files, in the order the policy derives.
     let mut env_files: Vec<TextFile> = Vec::new();
     if let Some(e) = &environment {
         for stem in approve::environment_stems(policy, e) {
-            let (name, bytes) = approve::published_environment_file(policy, stem).map_err(core)?;
+            let (name, bytes) = approve::published_environment_file(policy, stem).map_err(|e| {
+                // The two environment refusals name only the environment.
+                if e.message.contains("environment_file_") {
+                    core(e)
+                } else {
+                    unusable_published(e)
+                }
+            })?;
             let text = String::from_utf8(bytes)
                 .map_err(|_| refused("an environment file is not UTF-8"))?;
             env_files.push(TextFile {
@@ -697,7 +791,7 @@ fn request_apply(ctx: &OperateContext, reg: &TargetRegistry, args: &J) -> Result
             "the request is larger than 1 MiB; request fewer targets",
         ));
     }
-    let reqs = ctx.store.dir(layout::REQUESTS).map_err(core)?;
+    let reqs = ctx.store.dir(layout::REQUESTS).map_err(at_store(ctx))?;
     if !reqs
         .publish_excl(
             &format!("{}.json", id),
@@ -705,7 +799,7 @@ fn request_apply(ctx: &OperateContext, reg: &TargetRegistry, args: &J) -> Result
             layout::REQUEST_FILE_MODE,
             None,
         )
-        .map_err(core)?
+        .map_err(at_store(ctx))?
     {
         return Err(refused("request id collision; try again"));
     }
@@ -742,9 +836,9 @@ fn get_request(ctx: &OperateContext, id: &str) -> Result<J, OpError> {
     if !super::is_hex(id, 32) {
         return Err(invalid("a request id is 32 lowercase hex digits"));
     }
-    let reqs = ctx.store.dir(layout::REQUESTS).map_err(core)?;
-    let (_, r) = request::read(&reqs, id, ctx.store.acc.mcp_uid).map_err(core)?;
-    let runs_dir = ctx.store.dir(layout::RUNS).map_err(core)?;
+    let reqs = ctx.store.dir(layout::REQUESTS).map_err(at_store(ctx))?;
+    let (_, r) = request::read(&reqs, id, ctx.store.acc.mcp_uid).map_err(at_store(ctx))?;
+    let runs_dir = ctx.store.dir(layout::RUNS).map_err(at_store(ctx))?;
     // B-D2: a run list or run record that cannot be read is "unknown", never
     // "queued": the request may have a run.
     let (run, unreadable) = match runs::list_with_unreadable(&runs_dir, &ctx.store.acc) {
@@ -759,7 +853,12 @@ fn get_request(ctx: &OperateContext, id: &str) -> Result<J, OpError> {
         None if unreadable => {
             "unknown (a run record cannot be read; it may belong to this request)".into()
         }
-        None if reqs.exists(&request::withdrawn_name(id)).map_err(core)? => "withdrawn".into(),
+        None if reqs
+            .exists(&request::withdrawn_name(id))
+            .map_err(at_store(ctx))? =>
+        {
+            "withdrawn".into()
+        }
         None => "queued (awaiting the Owner's signed approval)".into(),
     };
     Ok(json!({

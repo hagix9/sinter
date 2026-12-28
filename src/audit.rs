@@ -64,7 +64,7 @@ pub enum AuditResourceStatus {
 
 /// What PASS does not say (v1.23.0): an audit compares the configuration with
 /// the recipe, it is not a health check.
-const SCOPE_NOTE: &str = "note: audit compares this host with the recipe; whether a service has loaded its present configuration, listens on its port or answers requests is checked only as far as the recipe declares it under checks:\n";
+const SCOPE_NOTE: &str = "note: audit compares this host with the recipe, so PASS does not promise that a service works; whether a service has loaded its present configuration, listens on its port or answers requests is checked only as far as the recipe declares it under checks:\n";
 
 impl AuditResourceStatus {
     pub fn label(self) -> &'static str {
@@ -362,12 +362,20 @@ impl AuditReport {
     /// `7` means drift, or a declared check that is `UNHEALTHY`, with a fully
     /// determined result; `6`
     /// ([`ErrorKind::Indeterminate`](crate::error::ErrorKind)) means at least
-    /// one observation error, which always dominates drift.
+    /// one observation error, which always dominates drift. `8` without the
+    /// strict policy: a handler is owed on the host, or the record of owed
+    /// handlers cannot be read (DESIGN §74.5).
     pub fn exit_code(&self) -> u8 {
         if self.errors() > 0 {
             crate::error::ErrorKind::Indeterminate.exit_code() as u8
         } else if self.summary.drifted > 0 || self.count_checks(CheckStatus::Unhealthy) > 0 {
             7
+        } else if self
+            .checks
+            .iter()
+            .any(|c| crate::owed::is_open(c.kind, &c.observed))
+        {
+            8
         } else {
             0
         }
@@ -616,6 +624,8 @@ fn run_audit_in_budget(mut engine: Engine) -> Result<AuditReport> {
     );
     let mut checks = crate::checks::run(&mut engine);
     checks.extend(crate::checks::stale_configuration(&mut engine));
+    checks.extend(crate::fslabel::differences(&mut engine));
+    checks.extend(engine.owed_findings());
     let summary = AuditSummary::from_results(&results);
     let commands = engine.fs.log();
     Ok(AuditReport {
@@ -740,6 +750,9 @@ fn audit_resource(engine: &mut Engine, res: &FrozenResource) -> AuditResourceRes
         "hostname" => audit_hostname(engine, res, item.as_ref(), sensitive),
         "timezone" => audit_timezone(engine, res, item.as_ref(), sensitive),
         "selinux_boolean" => audit_selinux_boolean(engine, res, item.as_ref(), sensitive),
+        "selinux_fcontext" | "selinux_port" => {
+            audit_selinux_rule(engine, res, item.as_ref(), sensitive)
+        }
         "locale" => audit_locale(engine, res, item.as_ref(), sensitive),
         "kernel_module" => audit_kernel_module(engine, res, item.as_ref(), sensitive),
         "tuned" => audit_tuned(engine, res, item.as_ref(), sensitive),
@@ -1174,10 +1187,14 @@ fn audit_file_impl(
     }
 
     // Resolve desired content.
-    let desired: Option<Zeroizing<Vec<u8>>> = match desired_override {
-        Some(d) => d,
+    let desired_sha: Option<String> = match desired_override {
+        Some(d) => d.map(|b| sha256_hex(&b)),
         None => match obs_or_error(res, sensitive, engine.resolve_content(res, &vals)) {
-            Ok(c) => c.bytes,
+            // Of a download only the digest is known, and it is enough.
+            Ok(c) => c
+                .fetch
+                .map(|f| f.sha256)
+                .or_else(|| c.bytes.map(|b| sha256_hex(&b))),
             Err(r) => return *r,
         },
     };
@@ -1186,8 +1203,7 @@ fn audit_file_impl(
 
     // Content comparison. Unspecified content means existing content is
     // preserved, so arbitrary existing content is not drift (§5).
-    if let Some(bytes) = &desired {
-        let desired_sha = sha256_hex(bytes);
+    if let Some(desired_sha) = desired_sha {
         // RA-04: distinguish "could not observe the hash" (Error) from
         // "observed hash differs" (Drift). TargetFs::sha256 collapses a
         // non-zero exit into None; treat that as an observation failure here,
@@ -1438,6 +1454,20 @@ fn audit_directory(
     }
 
     let mut details = Vec::new();
+    match obs_or_error(res, sensitive, crate::unpack::of_values(&res.id, &vals)) {
+        Ok(None) => {}
+        Ok(Some(u)) => match obs_or_error(res, sensitive, engine.unpacked(res, &vals, &path, &u)) {
+            Ok(crate::unpack::Found::Same) => {}
+            Ok(crate::unpack::Found::Other(what)) => details.push(AuditDriftDetail::new(
+                "content",
+                what.to_string(),
+                u.describe(),
+                sensitive,
+            )),
+            Err(r) => return *r,
+        },
+        Err(r) => return *r,
+    }
     let meta = match audit_meta(
         engine,
         res,
@@ -2078,6 +2108,30 @@ fn audit_selinux_boolean(
         details,
         "the SELinux boolean matches (runtime, and the local persistent setting when persist is true; the policy default is not read)",
     )
+}
+
+/// Audit a `selinux_fcontext` or `selinux_port`: the local rule (dimension
+/// `rule`) and, with `relabel`, the labels of the files (`labels`). A host
+/// without SELinux, a conflict with a rule of the policy and every
+/// observation failure are errors, never drift.
+fn audit_selinux_rule(
+    engine: &mut Engine,
+    res: &FrozenResource,
+    item: Option<&EvalVal>,
+    sensitive: bool,
+) -> AuditResourceResult {
+    let seen = engine.selinux_rule_audit(res, item, sensitive);
+    let (drift, notes) = match obs_or_error(res, sensitive, seen) {
+        Ok(v) => v,
+        Err(r) => return *r,
+    };
+    let details = drift
+        .into_iter()
+        .map(|(dim, o, d)| AuditDriftDetail::new(&dim, o, d, sensitive))
+        .collect();
+    let result = finish_drift(res, sensitive, details, "the SELinux rule matches");
+    let notes = (!sensitive && !notes.is_empty()).then(|| notes.join("; "));
+    append_note(result, notes)
 }
 
 /// Audit a `timezone`: the zone `/etc/localtime` names against the declared

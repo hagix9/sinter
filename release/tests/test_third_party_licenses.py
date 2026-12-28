@@ -419,5 +419,39 @@ class CheckMode(Base):
         self.assertIn("THIRD-PARTY-LICENSES FAIL: bare 1.0.0", out)
 
 
+class FeatureApi(unittest.TestCase):
+    """gen_api_feature.py: only the crates the feature adds, each with a reviewed license."""
+
+    def run_with(self, license, files):
+        import gen_api_feature as f
+        with tempfile.TemporaryDirectory() as d:
+            for n in files:
+                with open(os.path.join(d, n), "w") as h:
+                    h.write("text of %s\n" % n)
+            crate = {"name": "extra", "version": "1.0.0", "license": license, "repository": "https://example.invalid/",
+                     "manifest_path": os.path.join(d, "Cargo.toml"),
+                     "source": "registry+https://github.com/rust-lang/crates.io-index"}
+            base = {("base", "1.0.0"): {}}
+            keep = f.crates, f.g.lock_checksums
+            f.crates = lambda repo, features: {**base, ("extra", "1.0.0"): crate} if features else base
+            f.g.lock_checksums = lambda repo: {("extra", "1.0.0"): "0" * 64}
+            try:
+                return f.generate(d)
+            finally:
+                f.crates, f.g.lock_checksums = keep
+
+    def test_the_added_crate_with_its_text(self):
+        doc = self.run_with("ISC", ["LICENSE", "README"])
+        self.assertIn("extra 1.0.0", doc)
+        self.assertIn("text of LICENSE", doc)
+        self.assertNotIn("text of README", doc)
+        self.assertNotIn("base 1.0.0", doc)
+
+    def test_an_unreviewed_license_or_no_text_is_refused(self):
+        for lic, files in (("GPL-3.0-only", ["LICENSE"]), (None, ["LICENSE"]), ("MIT", [])):
+            with self.assertRaises(g.LicenseError):
+                self.run_with(lic, files)
+
+
 if __name__ == "__main__":
     unittest.main()

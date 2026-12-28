@@ -350,13 +350,13 @@ impl Fx {
         let d = self.d();
         let o = self.run(
             me,
-            &["stage", d.to_str().unwrap(), "-", "0640", "0", "0"],
+            &["stage", d.to_str().unwrap(), "-", "0640", "0", "0", "-"],
             b"DATA\n",
             &[],
         );
         assert_eq!(o.code, 0, "stage: {:?} {:?}", o.stdout, o.stderr);
         let f: Vec<&str> = o.stdout.trim_end().split(' ').collect();
-        assert_eq!(f.len(), 4, "{:?}", o.stdout);
+        assert_eq!(f.len(), 5, "{:?}", o.stdout);
         Staged {
             s: f[0].into(),
             g: f[1].into(),
@@ -641,7 +641,15 @@ fn without_the_group_identity_nothing_is_removed_in_a_writable_parent() {
     let d = f.d();
     let o = f.run(
         "1001",
-        &["stage", d.to_str().unwrap(), "-", "0640", "1001", "1001"],
+        &[
+            "stage",
+            d.to_str().unwrap(),
+            "-",
+            "0640",
+            "1001",
+            "1001",
+            "-",
+        ],
         b"DATA\n",
         &[],
     );

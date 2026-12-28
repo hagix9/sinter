@@ -1785,6 +1785,113 @@ mod tests {
         );
     }
 
+    /// Whether `b` carries a key-format marker, in plain text or in base64
+    /// text. Written without the product's own scan, which it judges.
+    fn carries_key_marker(b: &[u8]) -> bool {
+        let marked = |b: &[u8]| {
+            let markers: [&[u8]; 6] = [
+                b"PRIVATE KEY",
+                b"PuTTY-User-Key",
+                b"AGE-SECRET-KEY",
+                b"AGE-PLUGIN-",
+                b"SSH PRIVATE KEY FILE",
+                b"PrivateKey",
+            ];
+            markers
+                .iter()
+                .any(|m| find(&b.to_ascii_uppercase(), &m.to_ascii_uppercase()).is_some())
+        };
+        if marked(b) {
+            return true;
+        }
+        let digit = |c: u8| match c {
+            b'A'..=b'Z' => Some(c - b'A'),
+            b'a'..=b'z' => Some(c - b'a' + 26),
+            b'0'..=b'9' => Some(c - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        };
+        // Runs of base64 digits; one goes on after a line break and its
+        // indentation.
+        let mut runs: Vec<Vec<u8>> = vec![Vec::new()];
+        let mut at = 0;
+        while at < b.len() {
+            if let Some(d) = digit(b[at]) {
+                runs.last_mut().unwrap().push(d);
+                at += 1;
+                continue;
+            }
+            let blank = b[at..]
+                .iter()
+                .take_while(|c| b" \t\r\n".contains(c))
+                .count();
+            if !b[at..at + blank].contains(&b'\n') {
+                runs.push(Vec::new());
+            }
+            at += blank.max(1);
+        }
+        // Text before it may have shifted the start of the encoded part.
+        runs.iter().filter(|r| r.len() >= 16).any(|r| {
+            (0..4).any(|skip| {
+                let bytes: Vec<u8> = r[skip..]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|q| {
+                        let n = q.iter().fold(0u32, |n, d| n << 6 | u32::from(*d));
+                        n.to_be_bytes()[1..].to_vec()
+                    })
+                    .collect();
+                marked(&bytes)
+            })
+        })
+    }
+
+    /// The corpus test accepts a match for its marker only: base64 text by
+    /// itself is none.
+    #[test]
+    fn a_key_marker_is_found_in_plain_and_in_base64_text_only() {
+        let b64 = crate::targetfs::b64_encode;
+        // Synthetic: the body is not a key.
+        let pem = format!(
+            "-----BEGIN RSA PRIVATE KEY-----\n{}\n-----END RSA PRIVATE KEY-----\n",
+            "QUJD".repeat(40)
+        );
+        let one = b64(pem.as_bytes());
+        let wrapped: String = one
+            .as_bytes()
+            .chunks(60)
+            .map(|l| format!("    {}\n", std::str::from_utf8(l).unwrap()))
+            .collect();
+        for yes in [
+            pem.clone(),
+            format!("ssh_keys:\n  rsa_private: {one}\n"),
+            format!("- encoding: b64\n  content: |\n{wrapped}  path: /x\n"),
+            format!("x{one}"),
+        ] {
+            assert!(carries_key_marker(yes.as_bytes()), "{yes}");
+        }
+        let public = pem.replace("PRIVATE", "PUBLIC");
+        let noise: Vec<u8> = (0..4000u32).map(|n| (n * n % 251) as u8).collect();
+        for no in [
+            b"nothing at all\n".to_vec(),
+            public.clone().into_bytes(),
+            b64(public.as_bytes()).into_bytes(),
+            b64(&noise).into_bytes(),
+            noise,
+            // The words are there, but not together.
+            b64(b"PRIVATE and, elsewhere, a KEY").into_bytes(),
+            Vec::new(),
+        ] {
+            assert!(
+                !carries_key_marker(&no),
+                "{:?}",
+                String::from_utf8_lossy(&no)
+            );
+        }
+    }
+
     /// MIG-R1 CA-1 negative corpus (ignored by default): every regular file
     /// listed in `$SINTER_TEST_KEY_CORPUS` (one path per line; system files
     /// only) is classified and the matches are printed (names only).
@@ -1809,18 +1916,7 @@ mod tests {
             if private_key_content(&b) {
                 hits += 1;
                 println!("MATCH {}", p);
-                let markers: [&[u8]; 6] = [
-                    b"PRIVATE KEY",
-                    b"PuTTY-User-Key",
-                    b"AGE-SECRET-KEY",
-                    b"AGE-PLUGIN-",
-                    b"SSH PRIVATE KEY FILE",
-                    b"PrivateKey",
-                ];
-                if !markers
-                    .iter()
-                    .any(|m| find(&b.to_ascii_uppercase(), &m.to_ascii_uppercase()).is_some())
-                {
+                if !carries_key_marker(&b) {
                     marker_misses.push(p.to_string());
                 }
             }
@@ -1832,8 +1928,9 @@ mod tests {
             hits,
             started.elapsed().as_secs_f64()
         );
-        // MIG-R1 audit A-06: every match must literally carry a key-format
-        // marker (no DER, base64 or binary false positive).
+        // MIG-R1 audit A-06: every match must carry a key-format marker, as it
+        // is or in base64 text (no DER or binary false positive). cloud-init
+        // ships an example with a base64-encoded key (register M-01).
         assert!(n > 0, "empty corpus");
         assert!(
             marker_misses.is_empty(),

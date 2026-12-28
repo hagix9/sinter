@@ -1,0 +1,127 @@
+# Synthetic playbook written for the Sinter converter tests: literal play
+# variables and loops over literal lists, and what is not resolved.
+- name: Literals
+  hosts: web
+  become: true
+  vars:
+    doc_root: /srv/www/example
+    http_port: 8080
+    service_name: webapp
+    web_packages: [webapp, openssl]
+    limits: { nofile: 4096, core: "0" }
+    admins:
+      - { name: opsa, uid: 2001, groups: "{{ admin_group }}", password: synthetic-not-real }
+      - { name: opsb, uid: 2002, groups: "{{ admin_group }}", password: synthetic-not-real }
+    admin_group: ops
+    octal: 0644
+    flag: yes
+    db_password: synthetic-not-real
+    computed: "{{ http_port + 1 }}"
+    listing: "[1, 2]"
+  tasks:
+    - name: Package list from a variable
+      apt:
+        name: "{{ web_packages }}"
+        state: present
+    - name: Directories
+      file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - /srv/www
+        - "{{ doc_root }}"
+        - "{{ doc_root }}/static"
+      notify: restart web
+    - name: Text with a number
+      copy:
+        dest: "{{ doc_root }}/port.txt"
+        content: "port {{ http_port }}\n"
+        mode: "0644"
+    - name: Admin group
+      group:
+        name: "{{ admin_group }}"
+    - name: Accounts
+      user:
+        name: "{{ admin.name }}"
+        uid: "{{ admin['uid'] }}"
+        groups: "{{ admin.groups }}"
+        append: true
+        create_home: "{{ flag }}"
+        password: "{{ admin.password | password_hash('sha512') }}"
+      loop: "{{ admins }}"
+      loop_control:
+        loop_var: admin
+        label: "{{ admin.name | upper }}"
+    - name: Options of one file
+      ini_file:
+        path: /etc/webapp/limits.ini
+        section: limits
+        option: "{{ item.key }}"
+        value: "{{ item.value }}"
+        mode: "0644"
+      with_dict: "{{ limits }}"
+    - name: Flattened list
+      systemd:
+        name: "{{ item }}"
+        state: stopped
+        enabled: false
+      with_items: [cups, [avahi-daemon, bluetooth]]
+    - name: Filter
+      file:
+        path: "{{ doc_root | dirname }}"
+        state: directory
+    - name: Expression in a variable
+      copy: { dest: /srv/a, content: "{{ computed }}" }
+    - name: Unknown variable
+      copy: { dest: /srv/b, content: "{{ inventory_value }}" }
+    - name: Fact
+      copy: { dest: /srv/c, content: "{{ ansible_hostname }}" }
+    - name: Named like a secret
+      copy: { dest: /srv/d, content: "{{ db_password }}" }
+    - name: Octal integer
+      file: { path: /srv/e, state: directory, mode: "{{ octal }}" }
+    - name: Boolean in a text
+      copy: { dest: /srv/f, content: "flag={{ flag }}" }
+    - name: Text that reads as a list
+      copy: { dest: /srv/g, content: "{{ listing }}" }
+    - name: Statement
+      copy: { dest: /srv/h, content: "{% if flag %}x{% endif %}" }
+    - name: One item cannot be converted
+      apt:
+        name: "{{ item }}"
+        state: present
+      loop: [jq, "curl=8.*"]
+    - name: The same object twice
+      apt:
+        name: "{{ item }}"
+        state: present
+      loop: [tree, tree]
+    - name: Empty list
+      apt:
+        name: "{{ item }}"
+        state: present
+      loop: []
+    - name: Other lookup
+      file:
+        path: "{{ item }}"
+        state: directory
+      with_fileglob: ["/srv/x/*"]
+    - name: Loop with an index
+      file:
+        path: "/srv/n{{ n }}"
+        state: directory
+      loop: [a, b]
+      loop_control:
+        index_var: n
+    - name: Loop with a condition
+      apt:
+        name: "{{ item }}"
+        state: present
+      loop: [zip, unzip]
+      when: item != "zip"
+  handlers:
+    - name: restart web
+      service:
+        name: "{{ service_name }}"
+        state: restarted

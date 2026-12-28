@@ -1,0 +1,457 @@
+{
+  "complete": false,
+  "items": [
+    {
+      "ids": [
+        "pkg-httpd",
+        "pkg-mod-ssl"
+      ],
+      "index": 1,
+      "kind": "task",
+      "line": 11,
+      "module": "yum",
+      "name": "Install packages",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_weak_deps_host_default",
+          "text": "install_weak_deps was not given: Ansible's dnf module then passes install_weak_deps=True and installs weak dependencies, while Sinter leaves the choice to the host's DNF configuration (dnf.conf). The result differs only on a host whose dnf.conf sets install_weak_deps=False; add install_weak_deps: true to the resource for Ansible's behaviour."
+        },
+        {
+          "code": "loop_expanded",
+          "text": "The loop over a literal list was written out: one resource per iteration, in the list's order. Sinter stops at the first one that fails; Ansible runs the remaining iterations."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "dir-srv-app"
+      ],
+      "index": 2,
+      "kind": "task",
+      "line": 14,
+      "module": "file",
+      "name": "Application directory",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        },
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "file-etc-motd"
+      ],
+      "index": 3,
+      "kind": "task",
+      "line": 16,
+      "module": "copy",
+      "name": "Message of the day",
+      "notes": [],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "svc-httpd"
+      ],
+      "index": 4,
+      "kind": "task",
+      "line": 18,
+      "module": "service",
+      "name": "Start httpd",
+      "notes": [
+        {
+          "code": "systemd_only",
+          "text": "Sinter manages systemd units only."
+        },
+        {
+          "code": "handler_runs_at_end_of_apply",
+          "text": "Sinter runs notified handlers once at the end of apply; Ansible flushes them after pre_tasks, roles/tasks and post_tasks."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "file-etc-chrony-d-17-time-conf-j2"
+      ],
+      "index": 5,
+      "kind": "task",
+      "line": 25,
+      "module": "template",
+      "name": "Time servers",
+      "notes": [
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        },
+        {
+          "code": "template_rendered",
+          "text": "The template names literal play variables or the loop item only: the text Ansible writes for them became the content of a file. Change the values in the recipe from now on, or write a template resource with recipe variables."
+        },
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "merge-etc-hosts",
+        "merge-etc-hosts-2"
+      ],
+      "index": 6,
+      "kind": "task",
+      "line": 30,
+      "module": "blockinfile",
+      "name": "Host names",
+      "notes": [
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        },
+        {
+          "code": "loop_expanded",
+          "text": "The loop over a literal list was written out: one resource per iteration, in the list's order. Sinter stops at the first one that fails; Ansible runs the remaining iterations."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 7,
+      "kind": "block",
+      "line": 40,
+      "module": null,
+      "name": "Rocky and RHEL",
+      "notes": [
+        {
+          "code": "block_flattened",
+          "text": "The block only groups tasks: each of them has the block's when, become and tags."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "pkg-dnf-utils"
+      ],
+      "index": 8,
+      "kind": "task",
+      "line": 44,
+      "module": "dnf",
+      "name": "Repository tools",
+      "notes": [
+        {
+          "code": "when_os_release",
+          "text": "The condition on the distribution or its major version became when: on every resource of the task, read from ID and VERSION_ID in /etc/os-release; on another system the resource is skipped. An inventory variable that overrides the fact in Ansible is not seen here."
+        },
+        {
+          "code": "tags_dropped",
+          "text": "Sinter has no tags; every resource runs. Use --skip-resource to leave one out."
+        },
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_weak_deps_host_default",
+          "text": "install_weak_deps was not given: Ansible's dnf module then passes install_weak_deps=True and installs weak dependencies, while Sinter leaves the choice to the host's DNF configuration (dnf.conf). The result differs only on a host whose dnf.conf sets install_weak_deps=False; add install_weak_deps: true to the resource for Ansible's behaviour."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 9,
+      "kind": "block",
+      "line": 46,
+      "module": null,
+      "name": "Newer releases",
+      "notes": [
+        {
+          "code": "block_flattened",
+          "text": "The block only groups tasks: each of them has the block's when, become and tags."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "pkg-crypto-policies-scripts"
+      ],
+      "index": 10,
+      "kind": "task",
+      "line": 49,
+      "module": "dnf",
+      "name": "Crypto tools",
+      "notes": [
+        {
+          "code": "when_os_release",
+          "text": "The condition on the distribution or its major version became when: on every resource of the task, read from ID and VERSION_ID in /etc/os-release; on another system the resource is skipped. An inventory variable that overrides the fact in Ansible is not seen here."
+        },
+        {
+          "code": "when_os_family",
+          "text": "The condition on the OS family became when: on every resource of the task; on another family the resource is skipped. An inventory variable that overrides the fact in Ansible is not seen here."
+        },
+        {
+          "code": "tags_dropped",
+          "text": "Sinter has no tags; every resource runs. Use --skip-resource to leave one out."
+        },
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_weak_deps_host_default",
+          "text": "install_weak_deps was not given: Ansible's dnf module then passes install_weak_deps=True and installs weak dependencies, while Sinter leaves the choice to the host's DNF configuration (dnf.conf). The result differs only on a host whose dnf.conf sets install_weak_deps=False; add install_weak_deps: true to the resource for Ansible's behaviour."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "file-etc-sudoers-d-allow-backup"
+      ],
+      "index": 11,
+      "kind": "task",
+      "line": 54,
+      "module": "community.general.sudoers",
+      "name": "Backup may run its script",
+      "notes": [
+        {
+          "code": "sudoers_file",
+          "text": "The rule file is the one Ansible writes, checked with /usr/sbin/visudo before it is put into place."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "file-etc-sudoers-d-operators"
+      ],
+      "index": 12,
+      "kind": "task",
+      "line": 59,
+      "module": "community.general.sudoers",
+      "name": "Operators with their own password",
+      "notes": [
+        {
+          "code": "sudoers_file",
+          "text": "The rule file is the one Ansible writes, checked with /usr/sbin/visudo before it is put into place."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "file-etc-sudoers-d-old-rule"
+      ],
+      "index": 13,
+      "kind": "task",
+      "line": 71,
+      "module": "community.general.sudoers",
+      "name": "Old rule",
+      "notes": [],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "merge-etc-selinux-config"
+      ],
+      "index": 14,
+      "kind": "task",
+      "line": 75,
+      "module": "lineinfile",
+      "name": "SELinux at boot",
+      "notes": [
+        {
+          "code": "lineinfile_key_value",
+          "text": "The regexp names one key: it became a file_merge key_value setting. Sinter compares the value without surrounding blanks and keeps a line whose value is already the declared one (Ansible rewrites it to the exact line). A key set twice, indented, in another letter case or with another separator makes Sinter fail instead of editing. Python's \\s also matches a form feed or vertical tab, which Sinter does not read as a blank."
+        },
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "lineinfile_key_match_wider",
+          "detail": "the regexp misses KEY lines with other blanks before the separator, and Ansible then adds a second line; Sinter takes them for the same key and changes that line",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "merge-etc-app-conf"
+      ],
+      "index": 15,
+      "kind": "task",
+      "line": 77,
+      "module": "lineinfile",
+      "name": "Listen address",
+      "notes": [
+        {
+          "code": "lineinfile_key_value",
+          "text": "The regexp names one key: it became a file_merge key_value setting. Sinter compares the value without surrounding blanks and keeps a line whose value is already the declared one (Ansible rewrites it to the exact line). A key set twice, indented, in another letter case or with another separator makes Sinter fail instead of editing. Python's \\s also matches a form feed or vertical tab, which Sinter does not read as a blank."
+        },
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "lineinfile_key_match_wider",
+          "detail": "the regexp misses KEY lines with other blanks before the separator, and Ansible then adds a second line; Sinter takes them for the same key and changes that line",
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "handler-restart-httpd"
+      ],
+      "index": 16,
+      "kind": "handler",
+      "line": 80,
+      "module": "service",
+      "name": "restart httpd",
+      "notes": [],
+      "play": 1,
+      "reasons": [],
+      "section": "handlers",
+      "status": "converted"
+    }
+  ],
+  "next_steps": [
+    "sinter validate 17-task-forms.recipe.yaml",
+    "sinter plan <recipe> --host <test host> (add --sudo when the play used become); review every change",
+    "convert or rewrite every partial and unconverted item by hand before relying on the recipe",
+    "sinter apply, then sinter audit"
+  ],
+  "play_notes": [
+    {
+      "code": "hosts_not_converted",
+      "play": 1,
+      "text": "hosts was not converted to targets; run with --host or add targets for an inventory."
+    },
+    {
+      "code": "vars_not_converted",
+      "play": 1,
+      "text": "Play vars did not become recipe variables: a plain reference to a literal one was replaced by its value, and a task that needs any other is unconverted."
+    },
+    {
+      "code": "run_with_sudo",
+      "play": 1,
+      "text": "The play uses become: run sinter plan, apply and audit with --sudo."
+    }
+  ],
+  "recipe": "17-task-forms.recipe.yaml",
+  "recipe_sha256": "97f30c9e998463d62baa5dc4e9b96531f94baed111e5ec3314d0180319832011",
+  "schema": "sinter-ansible-convert-report/1",
+  "semantic_notes": [
+    {
+      "code": "candidate_only",
+      "text": "The recipe is a candidate. It was not applied and nothing was contacted. A converted task declares the same end state as the Ansible task; it is not proof that the playbook and the recipe behave the same on every host."
+    },
+    {
+      "code": "no_jinja2",
+      "text": "Jinja2 was never evaluated. Only a plain reference to a literal play variable or to the item of a literal loop was looked up in the playbook; a task with any other Jinja2 is unconverted."
+    },
+    {
+      "code": "fail_fast",
+      "text": "Sinter stops at the first failed resource; Ansible's ignore_errors, rescue and per-host continuation are not reproduced."
+    },
+    {
+      "code": "no_variable_precedence",
+      "text": "Inventories, group_vars, host_vars, variable files and --extra-vars were not read. A play variable is used only when nothing in the playbook can override it."
+    },
+    {
+      "code": "module_resolution",
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe, kernel_blacklist, sefcontext and seport); a local library/ or collection override was not detected."
+    }
+  ],
+  "source": {
+    "file": "17-task-forms.yml",
+    "sha256": "e5a515b38cf5a2517cc77ed18242944ed44ac934ecfbab4d36152d4225fc68f6"
+  },
+  "summary": {
+    "converted": 14,
+    "items": 16,
+    "kinds": {
+      "block": 2,
+      "handler": 1,
+      "import_playbook": 0,
+      "include": 0,
+      "role": 0,
+      "task": 13
+    },
+    "levels": {
+      "confirmed_on_host": "not_checked",
+      "purpose_reached": "not_checked",
+      "same_meaning": 14,
+      "written": 16
+    },
+    "partial": 2,
+    "unconverted": 0
+  },
+  "validation": "passed"
+}

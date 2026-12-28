@@ -10,6 +10,7 @@
 //!
 //! No content reaches the output, an error or the command record.
 
+use crate::applylock::{self, HostLockReport, LockEnd};
 use crate::backup::{self, BackupReport, Encryption, Settings};
 use crate::engine::{Engine, RunOptions};
 use crate::error::{MutationState, Result, SinterError};
@@ -215,6 +216,7 @@ pub enum Outcome {
         notes: Vec<String>,
         /// What was checked, the command and its result, separated by tabs.
         checks: Vec<String>,
+        lock: Box<HostLockReport>,
     },
 }
 
@@ -369,10 +371,13 @@ fn is_encrypted_copy(copy: &str, path: &str) -> bool {
 }
 
 /// Put one copy back. `keys` opens an encrypted one; `ask` is shown what will
-/// happen and answers whether to go on.
+/// happen and answers whether to go on. From that answer to the end the run
+/// holds the lock an apply takes on the target ([`crate::applylock`]): a
+/// question that is not answered holds nobody up.
 pub fn restore(
     opts: RunOptions,
     req: &Request<'_>,
+    lock: &applylock::Request,
     keys: &mut dyn FnMut(&[u8]) -> Result<Keys>,
     ask: &mut dyn FnMut(&Preview) -> Result<bool>,
 ) -> Result<Outcome> {
@@ -383,12 +388,48 @@ pub fn restore(
         }
     }
     let mut engine = Engine::new(crate::discover::empty_model(), opts)?;
-    restore_on(&mut engine.fs, req, keys, ask)
+    restore_locked(&mut engine.fs, req, lock, keys, ask)
+}
+
+fn restore_locked(
+    fs: &mut TargetFs,
+    req: &Request<'_>,
+    lock: &applylock::Request,
+    keys: &mut dyn FnMut(&[u8]) -> Result<Keys>,
+    ask: &mut dyn FnMut(&Preview) -> Result<bool>,
+) -> Result<Outcome> {
+    let mut held = None;
+    let mut done = restore_on(fs, req, lock, &mut held, keys, ask);
+    let Some(mut held) = held else { return done };
+    if let Some(end) = fs.release_apply_lock() {
+        held.end = end;
+    }
+    match &mut done {
+        Ok(Outcome::Restored { lock, .. }) if held.end != LockEnd::Lost => **lock = held,
+        Ok(_) => {
+            let mut e = SinterError::indeterminate(format!(
+                "{}: {} was replaced and checked, but {}",
+                applylock::LOST,
+                req.path,
+                held.notes_after().concat()
+            ));
+            e.code = Some(applylock::LOST);
+            return Err(e);
+        }
+        Err(e) => {
+            for n in held.notes_after() {
+                e.message = format!("{}; {n}", e.message);
+            }
+        }
+    }
+    done
 }
 
 fn restore_on(
     fs: &mut TargetFs,
     req: &Request<'_>,
+    lock: &applylock::Request,
+    held: &mut Option<HostLockReport>,
     keys: &mut dyn FnMut(&[u8]) -> Result<Keys>,
     ask: &mut dyn FnMut(&Preview) -> Result<bool>,
 ) -> Result<Outcome> {
@@ -520,13 +561,13 @@ fn restore_on(
         ObjKind::File => label(&fs.xattrs(path)?),
         _ => None,
     };
-    if tree.is_some() && label(&attrs).is_some() {
+    if before.kind == ObjKind::Absent && label(&attrs).is_some() {
         notes.push(
-            "the file gets the default SELinux label of its directory, because it is written as the account; run restorecon if the policy says otherwise".to_string(),
+            "the file gets the SELinux type of the policy, not the label of the copy".to_string(),
         );
     } else if old_label.is_some() && label(&attrs).is_some() && old_label != label(&attrs) {
         notes.push(
-            "the SELinux label of the copy differs from the present one; the copy's is used"
+            "the SELinux label of the copy differs from the present one; the present one is kept"
                 .to_string(),
         );
     }
@@ -544,13 +585,13 @@ fn restore_on(
     // And one whose copy is from another store, which may hold it encrypted:
     // with recipients it is kept encrypted, without them not in plaintext.
     let elsewhere = req.from.is_some_and(|f| !backup::inside(f, &root));
+    let kept_encrypted = |fs: &mut TargetFs| -> Result<bool> {
+        Ok(copies(fs, req.place, Some(path))?
+            .iter()
+            .any(|c| c.path == path && c.encrypted == Some(true)))
+    };
     let secret = before.kind == ObjKind::File
-        && (encrypted
-            || elsewhere && !req.recipients.is_empty()
-            || keep
-                && copies(fs, req.place, Some(path))?
-                    .iter()
-                    .any(|c| c.path == path && c.encrypted == Some(true)));
+        && (encrypted || elsewhere && !req.recipients.is_empty() || keep && kept_encrypted(fs)?);
     let declared: BTreeSet<String> = secret.then(|| path.to_string()).into_iter().collect();
     let stores = BTreeMap::new();
     let timestamps = BTreeMap::new();
@@ -644,7 +685,23 @@ fn restore_on(
         return Ok(Outcome::Declined);
     }
 
-    // 4. The new file, complete, beside the destination.
+    // 4. The lock. What another run may have changed since it was looked at is
+    // looked at again; the destination and the copy's content are below.
+    *held = Some(fs.take_apply_lock(lock)?);
+    if req.from.is_none() && choose(fs, req)? != copy {
+        return Err(refuse(format!(
+            "another run made a newer copy of {path} meanwhile"
+        )));
+    }
+    if keep && !secret && before.kind == ObjKind::File && kept_encrypted(fs)? {
+        return Err(refuse(format!(
+            "another run made an encrypted copy of {path} meanwhile, and the present file would be kept in plaintext"
+        )));
+    }
+
+    fs.leave_tree();
+
+    // 5. The new file, complete, beside the destination.
     let permit = fs.mutation_permit()?;
     let (dir, name) = crate::paths::parent_and_name(path);
     let read_as_tree = match (&content, &tree) {
@@ -658,7 +715,9 @@ fn restore_on(
     }
     let who = fs.tree_identity().cloned();
     let step = match &content {
-        Content::Link(target) => fs.stage_link(&permit, &dir, target)?,
+        Content::Link(target) => {
+            fs.stage_link(&permit, path, target, before.kind != ObjKind::Absent)?
+        }
         Content::Plain(_) | Content::Secret(_) => {
             let bytes: &[u8] = match (&content, &read_as_tree) {
                 (Content::Secret(s), _) => s.expose(),
@@ -739,11 +798,14 @@ fn restore_on(
             }
             (_, Some(_)) => fs.set_mtime(&permit, &payload, &want.mtime)?,
         }
+        if want.kind == ObjKind::File {
+            fs.settle_staged(&permit, &staged, path, before.kind != ObjKind::Absent)?;
+        }
         proven(fs, &payload)?;
         if let Some(kind) = check {
             checks = fs.access_check(kind, &payload, path)?;
         }
-        // 5. The present file, into the same store.
+        // 6. The present file, into the same store.
         if keep {
             fs.leave_tree();
             let sink = crate::progress::NoopSink;
@@ -770,7 +832,7 @@ fn restore_on(
         return Err(e);
     }
 
-    // 6. The one step that changes the destination.
+    // 7. The one step that changes the destination.
     let kind = if before.kind == ObjKind::Absent {
         PublishKind::New
     } else {
@@ -785,12 +847,16 @@ fn restore_on(
                 checks.extend(lines);
                 PublishStep::Published(fs.discard_staged(&permit, &staged))
             }
-            Err(mut e) if e.mutation != MutationState::None => {
-                e.message = format!(
-                    "{path}: {} (the previous file may be in {})",
-                    e.message,
-                    staged.path()
-                );
+            // Without the lock the replacement was not even sent.
+            Err(mut e) if e.mutation != MutationState::None && e.code != Some(applylock::LOST) => {
+                e.message = format!("{path}: {}", e.message);
+                if present.is_some() {
+                    e.message = format!(
+                        "{} (the previous file may be in {})",
+                        e.message,
+                        staged.path()
+                    );
+                }
                 return Err(e);
             }
             Err(e) => PublishStep::NotPublished {
@@ -799,13 +865,24 @@ fn restore_on(
             },
         }
     } else {
-        fs.publish_staged(&permit, &staged, kind, &name)?
+        fs.publish_staged(&permit, &staged, kind, &name)
+            .map_err(|mut e| {
+                if e.code == Some(applylock::LOST) {
+                    e.message = format!(
+                        "{}; {path} was not changed, and what was prepared is left in {}",
+                        e.message,
+                        staged.path()
+                    );
+                }
+                e
+            })?
     };
     match step {
         PublishStep::Published(cleanup) => {
             if !cleanup.is_clean() {
                 notes.push(cleanup.describe());
             }
+            notes.extend(fs.take_label_notes());
         }
         PublishStep::NotPublished { cleanup, why } => {
             return Err(refuse(format!(
@@ -829,12 +906,127 @@ fn restore_on(
         backup: report,
         notes,
         checks,
+        lock: Box::default(),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::executor::FakeTarget;
+
+    const COPY: &str = "/etc/app/a.conf.kept";
+    const PATH: &str = "/etc/app/a.conf";
+
+    fn target() -> FakeTarget {
+        FakeTarget::ubuntu2404()
+            .with_fake_fs()
+            .with_fs_dir("/etc/app")
+            .with_fs_file(COPY, "old\n")
+            .with_fs_file(PATH, "new\n")
+    }
+
+    /// One restore of the copy, and how often the question was asked.
+    fn put_back(t: &FakeTarget, yes: bool, lock: applylock::Request) -> (Result<Outcome>, usize) {
+        let place = Place {
+            store: None,
+            host: "h".into(),
+        };
+        let req = Request {
+            path: PATH,
+            from: Some(COPY),
+            place: &place,
+            backup: false,
+            recipients: &[],
+        };
+        let mut asked = 0;
+        let done = restore(
+            RunOptions {
+                mode: crate::engine::Mode::Apply,
+                sudo: true,
+                target: crate::engine::TargetSpec { ssh: None },
+                verbose: false,
+                fault: None,
+                fake_target: Some(t.clone()),
+            },
+            &req,
+            &lock,
+            &mut |_| unreachable!("nothing is encrypted"),
+            &mut |_| {
+                asked += 1;
+                Ok(yes)
+            },
+        );
+        (done, asked)
+    }
+
+    fn lock() -> applylock::Request {
+        applylock::Request::new("run-r")
+    }
+
+    #[test]
+    fn a_restore_holds_the_lock_of_the_host_and_a_declined_one_does_not() {
+        let t = target();
+        let (done, asked) = put_back(&t, false, lock());
+        assert!(matches!(done, Ok(Outcome::Declined)));
+        assert_eq!((asked, t.host_lock.state().taken), (1, 0));
+        let (done, _) = put_back(&t, true, lock());
+        let Ok(Outcome::Restored { lock: l, .. }) = done else {
+            panic!("{done:?}")
+        };
+        assert!(!l.notable());
+        let s = t.host_lock.state();
+        assert_eq!((s.taken, &s.holder, &s.record), (1, &None, &None));
+        assert!(s.marks.len() > 4 && s.marks.last().unwrap() == "Q");
+    }
+
+    #[test]
+    fn a_restore_is_refused_while_another_run_has_the_host() {
+        for (name, code) in [
+            ("busy", applylock::BUSY),
+            ("cut", applylock::UNFINISHED),
+            ("unsafe", applylock::UNSAFE),
+            ("no flock", applylock::UNAVAILABLE),
+        ] {
+            let t = target();
+            match name {
+                "busy" => t.host_lock.state().holder = Some("run-x".into()),
+                "cut" => t.host_lock.state().record = Some("run-x".into()),
+                "unsafe" => t.host_lock.state().answer = Some("REFUSED unsafe-directory".into()),
+                _ => t.host_lock.state().answer = Some("REFUSED missing-flock".into()),
+            }
+            let e = put_back(&t, true, lock()).0.unwrap_err();
+            assert_eq!(e.code, Some(code), "{}", e.message);
+            assert!(e.message.ends_with("nothing was changed"), "{}", e.message);
+            assert!(t.host_lock.state().marks.is_empty());
+            // The option helps only where there can be no lock.
+            let (done, _) = put_back(&t, true, lock().allow_unavailable(true));
+            if name == "no flock" {
+                let Ok(Outcome::Restored { lock: l, .. }) = done else {
+                    panic!("{done:?}")
+                };
+                assert_eq!(l.unavailable.as_deref(), Some("it has no `flock`"));
+            } else {
+                assert_eq!(done.unwrap_err().code, Some(code));
+            }
+        }
+    }
+
+    #[test]
+    fn a_restore_that_loses_the_lock_is_never_reported_as_done() {
+        let t = target();
+        assert!(put_back(&t, true, lock()).0.is_ok());
+        let marks = t.host_lock.state().marks.len();
+        for n in 0..marks {
+            let t = target();
+            t.host_lock.state().ends_after = Some(n);
+            let e = put_back(&t, true, lock()).0.unwrap_err();
+            assert_eq!(e.code, Some(applylock::LOST), "{n}: {}", e.message);
+            assert_eq!(e.kind, crate::error::ErrorKind::Indeterminate, "{n}");
+            let e = put_back(&t, true, lock()).0.unwrap_err();
+            assert_eq!(e.code, Some(applylock::UNFINISHED), "{n}");
+        }
+    }
 
     #[test]
     fn a_date_is_taken_off_and_nothing_else() {

@@ -38,7 +38,12 @@ struct Lab {
     dir: tempfile::TempDir,
     a: Server,
     b: Server,
+    _turn: std::sync::MutexGuard<'static, ()>,
 }
+
+/// Every lab is the same account on this machine, so applies of two labs at
+/// the same time refuse each other (DESIGN §73): one lab at a time.
+static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn keygen(path: &Path) {
     assert!(Command::new("ssh-keygen")
@@ -96,6 +101,7 @@ impl Lab {
             common::skip_or_fail("SINTER_TEST_LOCAL_SSHD not set");
             return None;
         }
+        let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         // Files the recipes touch live under HOME, inside a private (0700)
         // directory so the §23 trust check passes for the target user.
         let base = PathBuf::from(std::env::var("HOME").unwrap()).join(".sinter-tests");
@@ -133,7 +139,12 @@ impl Lab {
             ),
         )
         .unwrap();
-        Some(Lab { dir, a, b })
+        Some(Lab {
+            dir,
+            a,
+            b,
+            _turn: turn,
+        })
     }
 
     fn p(&self, n: &str) -> PathBuf {

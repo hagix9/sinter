@@ -136,8 +136,15 @@ handlers:
             out = outdir.join("cli-conf").display()
         ),
     );
+    // The CLI records the lost handler on this machine.
+    let owed = OwedOfRecipe::of(&cli_recipe);
     let out_cli = Command::new(env!("CARGO_BIN_EXE_sinter"))
-        .args(["apply", cli_recipe.to_str().unwrap()])
+        .args([
+            "apply",
+            cli_recipe.to_str().unwrap(),
+            "--host-lock-wait",
+            "120",
+        ])
         .output()
         .unwrap();
     assert_eq!(
@@ -147,6 +154,8 @@ handlers:
         String::from_utf8_lossy(&out_cli.stdout),
         String::from_utf8_lossy(&out_cli.stderr)
     );
+    assert_eq!(owed.recorded(), 1, "the lost handler is recorded as owed");
+    drop(owed);
 }
 
 // ===========================================================================
@@ -261,35 +270,39 @@ vars:
     value: {sentinel}
     sensitive: true
 resources:
-  - id: f
+  - id: f-{own}
     type: file
     sensitive: true
     with:
       path: {p}
       content: "token={{{{ vars.token }}}}"
-    notify: [h]
+    notify: [h-{own}]
   - id: c
     type: command
     with:
       program: /bin/sh
       args: ["-c", "echo token={sentinel}"]
-    depends_on: [f]
+    depends_on: [f-{own}]
 handlers:
-  - id: h
+  - id: h-{own}
     service: sinter-no-such-unit-c3
     action: restart
 "#,
             sentinel = sentinel,
+            own = std::process::id(),
             p = out.display()
         ),
     );
+    // An entry for a sensitive resource is named by its id, so the ids are of this
+    // process.
+    let _owed = OwedOfRecipe::of(&recipe);
     let modes: Vec<Vec<&str>> = vec![
         vec!["plan"],
         vec!["plan", "--verbose"],
         vec!["plan", "--format", "json"],
-        vec!["apply"],
-        vec!["apply", "--verbose"],
-        vec!["apply", "--format", "json"],
+        vec!["apply", "--host-lock-wait", "120"],
+        vec!["apply", "--verbose", "--host-lock-wait", "120"],
+        vec!["apply", "--format", "json", "--host-lock-wait", "120"],
     ];
     for args in modes {
         let mut c = Command::new(env!("CARGO_BIN_EXE_sinter"));
@@ -796,7 +809,7 @@ resources:
     // Poison the controller environment: HOME and cwd point at an attacker dir.
     let poison = trusted_root("h3-poison");
     let out_proc = Command::new(env!("CARGO_BIN_EXE_sinter"))
-        .args(["apply", recipe.to_str().unwrap()])
+        .args(["apply", recipe.to_str().unwrap(), "--host-lock-wait", "120"])
         .env("HOME", &poison)
         .current_dir(&poison)
         .output()
@@ -857,7 +870,7 @@ resources:
         ),
     );
     let out_proc = Command::new(env!("CARGO_BIN_EXE_sinter"))
-        .args(["apply", recipe.to_str().unwrap()])
+        .args(["apply", recipe.to_str().unwrap(), "--host-lock-wait", "120"])
         .env("POISONED_CONTROLLER_VAR", "leak")
         .env("HOME", "/tmp")
         .output()
@@ -1254,7 +1267,7 @@ fn sensitive_missing_file_source_no_leak() {
         ),
     );
     let out = Command::new(env!("CARGO_BIN_EXE_sinter"))
-        .args(["apply", recipe.to_str().unwrap()])
+        .args(["apply", recipe.to_str().unwrap(), "--host-lock-wait", "120"])
         .output()
         .unwrap();
     let combined = format!(
@@ -1289,7 +1302,7 @@ fn sensitive_missing_owner_no_leak() {
         ),
     );
     let out = Command::new(env!("CARGO_BIN_EXE_sinter"))
-        .args(["apply", recipe.to_str().unwrap()])
+        .args(["apply", recipe.to_str().unwrap(), "--host-lock-wait", "120"])
         .output()
         .unwrap();
     let combined = format!(
@@ -1675,7 +1688,7 @@ fn sensitive_directory_owner_no_leak_in_output_or_log() {
         ),
     );
     let outp = Command::new(env!("CARGO_BIN_EXE_sinter"))
-        .args(["apply", recipe.to_str().unwrap()])
+        .args(["apply", recipe.to_str().unwrap(), "--host-lock-wait", "120"])
         .output()
         .unwrap();
     let combined = format!(
@@ -1728,7 +1741,7 @@ fn sensitive_template_source_error_no_leak() {
         ),
     );
     let outp = Command::new(env!("CARGO_BIN_EXE_sinter"))
-        .args(["apply", recipe.to_str().unwrap()])
+        .args(["apply", recipe.to_str().unwrap(), "--host-lock-wait", "120"])
         .output()
         .unwrap();
     let combined = format!(
@@ -1980,6 +1993,7 @@ fn systemctl_start_nonzero_after_state_transition_is_not_none() {
         skip_or_fail("requires systemd and passwordless sudo");
         return;
     }
+    let _svc = lock_service();
     let unit = "sinter-r6-fail-start.service";
     let unit_path = format!("/etc/systemd/system/{}", unit);
     let _ = std::process::Command::new("sudo")
@@ -2195,6 +2209,7 @@ fn derived_sensitive_service_success_keeps_sensitive_flag() {
         skip_or_fail("requires systemd and sudo");
         return;
     }
+    let _svc = lock_service();
     let unit = "sinter-r7-derived.service";
     let unit_path = format!("/etc/systemd/system/{}", unit);
     let _ = std::process::Command::new("sudo")
@@ -2378,7 +2393,7 @@ fn sensitive_template_runtime_render_error_no_leak() {
         ),
     );
     let outp = Command::new(env!("CARGO_BIN_EXE_sinter"))
-        .args(["apply", recipe.to_str().unwrap()])
+        .args(["apply", recipe.to_str().unwrap(), "--host-lock-wait", "120"])
         .output()
         .unwrap();
     let combined = format!(
@@ -2670,6 +2685,7 @@ fn stop_success_then_reset_failed_api_err_keeps_changed() {
         skip_or_fail("requires systemd and sudo");
         return;
     }
+    let _svc = lock_service();
     let unit = "sinter-r10-stop-reset.service";
     let unit_path = format!("/etc/systemd/system/{}", unit);
     let _ = std::process::Command::new("sudo")

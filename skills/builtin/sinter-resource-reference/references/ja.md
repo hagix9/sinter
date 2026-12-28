@@ -36,7 +36,7 @@
   { "summary", "parameters": { "<name>": "<説明>" } } } }` です。フィールド名・
   型・既定値は `resources.json` から取ります。
 
-**収録範囲。** JSON には組み込みの 22 タイプがすべて載っています。主なフィールドと
+**収録範囲。** JSON には組み込みの 26 タイプがすべて載っています。主なフィールドと
 MCP での扱いは下の表に、詳細は各タイプのリファレンスページ
 （ドキュメントサイトの `reference/resources/<type>`）にあります。
 
@@ -48,15 +48,15 @@ MCP: `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host` /
 
 | タイプ | 導入 | 用途 | 主なフィールド | 対象システム | MCP |
 |---|---|---|---|---|---|
-| `file` | v1.0.0 | 通常ファイルの内容とメタデータ | `path`、`state`、`content` / `source`、`owner`、`group`、`mode`、`validate`、`on_conflict`、`selinux_relabel`（v1.18.0+） | 全 | 可（`source` とシークレットは不可） |
-| `directory` | v1.0.0 | ディレクトリとメタデータ | `path`、`state`、`owner`、`group`、`mode`、`parents`（v1.16.0+）、`on_conflict`、`selinux_relabel`（v1.18.0+） | 全 | 可 |
+| `file` | v1.0.0 | 通常ファイルの内容とメタデータ | `path`、`state`、`content` / `source` / `url` + `sha256`（ダウンロード、v1.25.0+）、`owner`、`group`、`mode`、`validate`、`on_conflict`、`selinux_relabel`（v1.18.0+） | 全 | 可（`source`、`url`、シークレットは不可） |
+| `directory` | v1.0.0 | ディレクトリとメタデータ | `path`、`state`、`owner`、`group`、`mode`、`parents`（v1.16.0+）、`archive` + `sha256`（展開、v1.25.0+）、`on_conflict`、`selinux_relabel`（v1.18.0+） | 全 | 可（`archive` を除く） |
 | `link` | v1.0.0 | シンボリックリンク | `path`、`target`、`state`、`on_conflict`（v1.18.0+） | 全 | 可 |
 | `template` | v1.0.0 | コントローラ側テンプレートの描画 | `path`、`source`、`vars`、`owner`、`group`、`mode`、`validate` | 全 | 実質不可（`source` が拒否される） |
 | `command` | v1.0.0 | 正確な argv でのプログラム実行 | `program`、`args`、`cwd`、`env`、`timeout_seconds`、`success_codes`、`creates` / `removes`、`changed_when`、`register` | 全 | 可（実行はされない） |
 | `package` | v1.0.0 | インストール / 削除（apt、dnf） | `name`、`state`（必須）、`env`、`creates_accounts`（v1.16.0+） | 全 | 可 |
 | `service` | v1.0.0 | systemd の実行状態と有効化 | `name`、`state`、`enabled` | 全 | 可 |
 | `group` | v1.2.0 | ローカルグループ | `name`、`state`、`gid`、`system` | 全 | 可 |
-| `user` | v1.2.0 | ローカルユーザ | `name`、`state`、`uid`、`group`、`groups`、`groups_absent`、`shell`、`home`、`create_home`、`system`、`password_hash`、`password_locked` / `password_aging`（v1.18.0+） | 全 | 可（シークレットは不可） |
+| `user` | v1.2.0 | ローカルユーザ | `name`、`state`、`uid`、`group`、`groups`、`groups_absent`、`shell`、`home`、`create_home`、`system`、`password_hash`、`password_locked` / `password_aging`（v1.18.0+）、`expires`（v1.25.0+。`YYYY-MM-DD` UTC、`never`、`expired`） | 全 | 可（シークレットは不可） |
 | `postgresql_role` | v1.5.1 | ローカル PostgreSQL サーバのロール | `name`、`state`、ロール属性、`connection_limit`、`password_verifier`、`os_user`、`psql`、`port`、`database` | RHEL 系 | 可（シークレットは不可） |
 | `systemd_timer` | v1.15.0 | タイマーユニットファイル、有効化、実行状態 | `name`、`unit`、`on_calendar`、`on_boot_sec`、`persistent`、`state`、`enabled` | 全 | 不可 |
 | `nm_connection` | v1.15.0 | NetworkManager の Ethernet プロファイル | `name`、`ifname`、`autoconnect`、`ipv4`、`ipv6`、`state`、`active` | NetworkManager のホスト | 可（v1.17.0 以降、読み取りのみ） |
@@ -68,6 +68,9 @@ MCP: `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host` /
 | `sysctl` | v1.16.0 | カーネルパラメータ 1 つ（実行時値とファイル） | `name`、`value`、`state`、`runtime`、`persist` | 全 | 可（v1.17.0 以降、読み取りのみ） |
 | `hostname` | v1.16.0 | 静的ホスト名 | `name` | 全 | 不可 |
 | `timezone` | v1.16.0 | システムのタイムゾーン | `name` | 全 | 可（v1.17.0 以降、読み取りのみ） |
+| `selinux_boolean` | v1.22.0 | SELinux のブール値 1 つ（実行中の値と永続の値） | `name`、`value`、`persist` | SELinux が有効な RHEL 系 9 / 10 | 不可 |
+| `selinux_fcontext` | v1.25.0 | SELinux のファイルコンテキストのローカルな規則 1 つ。`relabel` では既存のファイルのラベルも | `target`、`setype`、`file_type`、`relabel`、`state` | SELinux が有効な RHEL 系 9 / 10 | 不可 |
+| `selinux_port` | v1.25.0 | ポート 1 つ（または範囲）の SELinux タイプ | `port`、`protocol`、`setype`、`state` | SELinux が有効な RHEL 系 9 / 10 | 不可 |
 | `locale` | v1.16.0 | システムの既定ロケール | `lang`、`lc` | 全 | 可（v1.17.0 以降、読み取りのみ） |
 | `kernel_module` | v1.16.0 | 今すぐ・起動時に読み込むモジュール、またはブラックリスト | `name`、`state`、`runtime`、`persist` | 全 | 不可 |
 | `tuned` | v1.16.0 | 選択する TuneD プロファイル | `profile` / `recommended` / `state: off`、`verify` | RHEL 系 9 / 10、`tuned` 導入済みの Ubuntu | 不可 |
@@ -91,7 +94,18 @@ MCP: `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host` /
   が効いていない限り暗黙の弱体化を拒否します。
 - `locale` はインストールされていないロケールを拒否し、`kernel_module` は
   モジュールをアンロードせず、`timezone` は時計や NTP に触れず、`tuned` は TuneD
-  のインストールやサービス起動を行いません。
+  のインストールやサービス起動を行いません。`selinux_boolean` は SELinux を有効にせず、
+  SELinux のないホストでは失敗します。永続の値は、このホストでの変更分だけと比べます
+  （ポリシーの既定値は読みません）。
+- `selinux_fcontext` と `selinux_port`（v1.25.0+）はローカルの規則だけを管理します。
+  ポリシー自体が別のタイプに割り当てた target やポートは拒否し、SELinux のない
+  ホストでは失敗し、SELinux のモードは変えません。ディレクトリ、`relabel: true` の
+  `selinux_fcontext`、ファイルの順に宣言します。
+  ローカルのファイルの規則は、ワイルドカードを含むポリシーの規則より、具体的な
+  ものを含めて優先されます。そのため、`.ssh` ディレクトリや `/etc/ssh` などに届く
+  もの、ログインできるアカウントのホーム、OS のツリー全体、ポリシーに別のタイプの
+  規則があるものを含む target は拒否します。無効にする方法はありません。専用の
+  ディレクトリか 1 つのファイルを提案してください。
 - `package` の `state: absent` は指定したパッケージだけを削除し、他のパッケージが
   依存していれば失敗します（v1.8.0+）。
 - `user` の `state: absent` は `-r` や `-f` なしで `userdel` を実行します。

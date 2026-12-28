@@ -99,14 +99,14 @@ fn stage_with(
     let (uid, gid) = (id("-u"), id("-g"));
     let out = run_script(
         script,
-        &["stage", dir.to_str().unwrap(), "-", mode, &uid, &gid],
+        &["stage", dir.to_str().unwrap(), "-", mode, &uid, &gid, "-"],
         content,
         env,
         Path::new("/"),
     );
     let st = if out.code == 0 {
         let f: Vec<&str> = out.stdout.lines().last().unwrap_or("").split(' ').collect();
-        assert_eq!(f.len(), 4, "stage answer: {:?}", out.stdout);
+        assert_eq!(f.len(), 5, "stage answer: {:?}", out.stdout);
         Some(Staged {
             s: f[0].to_string(),
             g: f[1].to_string(),
@@ -361,12 +361,12 @@ fn a_directory_identity_that_does_not_match_is_refused_and_a_matching_one_is_acc
         .output()
         .unwrap();
     let did = String::from_utf8(ds.stdout).unwrap().trim().to_string();
-    let o = run(&["stage", d.to_str().unwrap(), "1:1", "0640", &uid, &gid]);
+    let o = run(&["stage", d.to_str().unwrap(), "1:1", "0640", &uid, &gid, "-"]);
     assert_eq!(o.code, 3, "{:?}", o.stderr);
     assert!(entries(&d).is_empty());
     let o = run_script(
         SCRIPT,
-        &["stage", d.to_str().unwrap(), &did, "0640", &uid, &gid],
+        &["stage", d.to_str().unwrap(), &did, "0640", &uid, &gid, "-"],
         b"DATA\n",
         &[],
         Path::new("/"),
@@ -427,7 +427,7 @@ fn a_directory_that_is_not_an_absolute_path_is_refused_before_anything_is_made()
     for rel in ["", ".", "w", "../w"] {
         let o = run_script(
             SCRIPT,
-            &["stage", rel, "-", "0640", &uid, &gid],
+            &["stage", rel, "-", "0640", &uid, &gid, "-"],
             b"X",
             &[],
             d.parent().unwrap(),
@@ -439,7 +439,7 @@ fn a_directory_that_is_not_an_absolute_path_is_refused_before_anything_is_made()
         );
         let o = run_script(
             SCRIPT,
-            &["stagelink", rel, "-", "/x"],
+            &["stagelink", rel, "-", "/x", "-"],
             b"",
             &[],
             d.parent().unwrap(),
@@ -464,7 +464,7 @@ fn a_fill_that_fails_removes_its_staging_directory() {
         .arg("-c")
         .arg(SCRIPT)
         .arg("sh")
-        .args(["stage", d.to_str().unwrap(), "-", "0640", &uid, &gid])
+        .args(["stage", d.to_str().unwrap(), "-", "0640", &uid, &gid, "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -636,7 +636,7 @@ fn a_setgid_directory_and_a_directory_others_can_change_are_refused_before_anyth
     let (_t, d) = work();
     fs::set_permissions(&d, fs::Permissions::from_mode(0o2700)).unwrap();
     let (uid, gid) = (id("-u"), id("-g"));
-    let o = run(&["stage", d.to_str().unwrap(), "-", "0640", &uid, &gid]);
+    let o = run(&["stage", d.to_str().unwrap(), "-", "0640", &uid, &gid, "-"]);
     assert_eq!(o.code, 3, "{:?}", o.stderr);
     assert!(o.stderr.contains("setgid"), "{}", o.stderr);
     assert!(entries(&d).is_empty());
@@ -645,7 +645,7 @@ fn a_setgid_directory_and_a_directory_others_can_change_are_refused_before_anyth
         // unprivileged: a group- or other-writable directory without the sticky bit
         for mode in [0o770, 0o707, 0o777] {
             fs::set_permissions(&d, fs::Permissions::from_mode(mode)).unwrap();
-            let o = run(&["stage", d.to_str().unwrap(), "-", "0640", &uid, &gid]);
+            let o = run(&["stage", d.to_str().unwrap(), "-", "0640", &uid, &gid, "-"]);
             assert_eq!(o.code, 3, "{mode:o}: {:?}", o.stderr);
             assert!(entries(&d).is_empty(), "{mode:o}");
         }
@@ -726,10 +726,10 @@ fn a_link_or_rename_that_dies_by_a_signal_is_not_reported_as_not_published() {
 #[test]
 fn a_link_is_staged_and_published_by_the_script() {
     let (_t, d) = work();
-    let o = run(&["stagelink", d.to_str().unwrap(), "-", "/etc/one"]);
+    let o = run(&["stagelink", d.to_str().unwrap(), "-", "/etc/one", "-"]);
     assert_eq!(o.code, 0, "{:?}", o.stderr);
     let f: Vec<&str> = last_line(&o).split(' ').collect();
-    assert_eq!(f.len(), 4, "{:?}", o.stdout);
+    assert_eq!(f.len(), 5, "{:?}", o.stdout);
     let st = Staged {
         s: f[0].into(),
         g: f[1].into(),
@@ -756,7 +756,7 @@ fn a_link_is_staged_and_published_by_the_script() {
     let target = d.join("target-dir");
     fs::create_dir(&target).unwrap();
     symlink(&target, d.join("lnk2")).unwrap();
-    let o = run(&["stagelink", d.to_str().unwrap(), "-", "/etc/two"]);
+    let o = run(&["stagelink", d.to_str().unwrap(), "-", "/etc/two", "-"]);
     let f: Vec<&str> = last_line(&o).split(' ').collect();
     let st = Staged {
         s: f[0].into(),

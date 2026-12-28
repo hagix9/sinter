@@ -3608,7 +3608,7 @@ else check v122-user-comment FAIL "$(kbwhy 7)"; kbdiag uc1 uc2 uc4 uc5 uc3; fi
 kbb ul
 for n in saclka saclkb saclkc saclkd saclke; do kbrec ul "$n" user "name: $n" 'password_locked: true'; done
 kbrec ulf u user 'name: saclke' 'password_locked: false'
-kbrec ug1 u user 'name: sacage' 'password_aging: { max_days: 90, warn_days: 14, expire_date: 20800 }'
+kbrec ug1 u user 'name: sacage' 'password_aging: { max_days: 90, warn_days: 14, expire_date: 40000 }'
 kbrec ug2 u user 'name: sacage' 'password_aging: { min_days: 0, inactive_days: -1 }'
 kbrec un u user 'name: sacnew' 'password_locked: true' 'password_aging: { max_days: 30 }'
 kbrec ub1 u user 'name: sacage' 'password_aging: { last_change: 0 }'
@@ -3633,11 +3633,11 @@ if [ -z "$KBBAD" ]; then
   kbe never-unlocks "$(kbrc ul5):$(kbj ul5 'ch("u")'):note=$(kbhas ul5 'Sinter never unlocks') audit=$(kbrc ul6):$(kbj ul6 'DIM(d)') $(kulk)" '0:none:note=yes audit=7:password_locked !!|!|!*|!|!HASH|'
   # aging: positions 1 field 2, 2 last change, 3 min, 4 max, 5 warn, 6 inactive, 7 expire, 8 reserved
   KUB=$(kush sacage); kbs ug1 apply ug1; KUA=$(kush sacage)
-  kbe aging "$(kbrc ug1):$(kbj ug1 'ch("u")') $(kufl "$KUA" 3-7) rest=$([ "$(kufl "$KUA" 1-2):$(kufl "$KUA" 8)" = "$(kufl "$KUB" 1-2):$(kufl "$KUB" 8)" ] && echo same || echo CHANGED)" "0:changed 1:90:14:10:20800 rest=same"
+  kbe aging "$(kbrc ug1):$(kbj ug1 'ch("u")') $(kufl "$KUA" 3-7) rest=$([ "$(kufl "$KUA" 1-2):$(kufl "$KUA" 8)" = "$(kufl "$KUB" 1-2):$(kufl "$KUB" 8)" ] && echo same || echo CHANGED)" "0:changed 1:90:14:10:40000 rest=same"
   kbs ug1b apply ug1; kbs ug1c audit ug1; kbe aging-unchanged "$(kbrc ug1b):$(kbj ug1b 'ch("u")') audit=$(kbrc ug1c)" "0:none audit=0"
   kbt "chage -E 20900 sacage; chage -m 3 sacage"; kbs ug3 audit ug1; kbs ug4 apply ug1
-  kbe aging-drift "$(kbrc ug3):$(kbj ug3 'DIM(d)') repaired=$(kbrc ug4):$(kufl "$(kush sacage)" 3-7)" "7:password_aging.expire_date repaired=0:3:90:14:10:20800"
-  kbs ug2 apply ug2; kbe aging-zero-and-never "$(kbrc ug2):$(kufl "$(kush sacage)" 3-7)" "0:0:90:14::20800"
+  kbe aging-drift "$(kbrc ug3):$(kbj ug3 'DIM(d)') repaired=$(kbrc ug4):$(kufl "$(kush sacage)" 3-7)" "7:password_aging.expire_date repaired=0:3:90:14:10:40000"
+  kbs ug2 apply ug2; kbe aging-zero-and-never "$(kbrc ug2):$(kufl "$(kush sacage)" 3-7)" "0:0:90:14::40000"
   kbs un1 apply un; KUA=$(kush sacnew)
   kbe new-user "$(kbrc un1):locked=$(case "$(kufl "$KUA" 1)" in ('!'*) echo yes ;; (*) echo no ;; esac):max=$(kufl "$KUA" 4)" "0:locked=yes:max=30"
 fi

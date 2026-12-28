@@ -56,11 +56,19 @@ pub(super) fn error_code(e: &ErrorCodeDef) -> J {
 }
 
 pub(super) fn extract(e: &ExtractDef) -> J {
-    json!({
+    let mut out = json!({
         "pointer": e.pointer, "xml": e.xml, "as": e.as_,
         "value_map": e.value_map.clone().unwrap_or_default(),
         "absent_if_missing": e.absent_if_missing,
-    })
+    });
+    // Newer than the digest: written only when present, so that the digest
+    // of every older definition stays what it was.
+    if let Some(l) = &e.list {
+        out["list"] = json!({
+            "at": l.at, "total": l.total, "pages": l.pages, "same": l.same,
+        });
+    }
+    out
 }
 
 fn read(r: &ReadDef) -> J {

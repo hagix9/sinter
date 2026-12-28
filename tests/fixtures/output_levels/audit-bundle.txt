@@ -25,7 +25,7 @@ DRIFT conf [file]
     content: observed=[redacted] desired=[redacted]
 summary: 1 total, 0 compliant, 1 drifted, 0 not_auditable, 0 not_applicable, 0 errors
 status: drift
-note: audit compares this host with the recipe; whether a service has loaded its present configuration, listens on its port or answers requests is checked only as far as the recipe declares it under checks:
+note: audit compares this host with the recipe, so PASS does not promise that a service works; whether a service has loaded its present configuration, listens on its port or answers requests is checked only as far as the recipe declares it under checks:
 
 == tree @ web02 (admin@192.0.2.2:22) ==
 == Sinter AUDIT ==
@@ -33,7 +33,7 @@ DRIFT conf [file]
     content: observed=[redacted] desired=[redacted]
 summary: 1 total, 0 compliant, 1 drifted, 0 not_auditable, 0 not_applicable, 0 errors
 status: drift
-note: audit compares this host with the recipe; whether a service has loaded its present configuration, listens on its port or answers requests is checked only as far as the recipe declares it under checks:
+note: audit compares this host with the recipe, so PASS does not promise that a service works; whether a service has loaded its present configuration, listens on its port or answers requests is checked only as far as the recipe declares it under checks:
 
 == second @ web01 (admin@192.0.2.1:22) ==
 == Sinter AUDIT ==
@@ -41,7 +41,7 @@ PASS same [file]
     reason: file matches desired state
 summary: 1 total, 1 compliant, 0 drifted, 0 not_auditable, 0 not_applicable, 0 errors
 status: no_drift
-note: audit compares this host with the recipe; whether a service has loaded its present configuration, listens on its port or answers requests is checked only as far as the recipe declares it under checks:
+note: audit compares this host with the recipe, so PASS does not promise that a service works; whether a service has loaded its present configuration, listens on its port or answers requests is checked only as far as the recipe declares it under checks:
 
 == second @ web02 (admin@192.0.2.2:22) ==
 == Sinter AUDIT ==
@@ -49,7 +49,7 @@ PASS same [file]
     reason: file matches desired state
 summary: 1 total, 1 compliant, 0 drifted, 0 not_auditable, 0 not_applicable, 0 errors
 status: no_drift
-note: audit compares this host with the recipe; whether a service has loaded its present configuration, listens on its port or answers requests is checked only as far as the recipe declares it under checks:
+note: audit compares this host with the recipe, so PASS does not promise that a service works; whether a service has loaded its present configuration, listens on its port or answers requests is checked only as far as the recipe declares it under checks:
 
 == executions ==
 tree    web01  drift  exit=7  admin@192.0.2.1:22

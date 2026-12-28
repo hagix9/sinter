@@ -1,0 +1,55 @@
+# A vendor's APT repository and its signing key, then a package from it
+# (Ubuntu). For playbooks with apt_key, deb822_repository or apt_repository.
+#
+# Signed-By limits the key to this one repository. An armored key needs a name
+# that ends in .asc, a binary one .gpg.
+#
+# apt has to read the lists of a new repository once. Sinter never runs
+# apt-get update by itself, so this is a command, and `creates` keeps it from
+# running again: /var/lib/apt/lists holds a file for each repository, named
+# after its address (without https://, every / as _).
+#
+# REPLACE the addresses, the digest, the suite and the name of the package.
+version: 1
+
+vars:
+  suite: { value: noble }
+
+resources:
+  - id: vendor_key
+    type: file
+    with:
+      path: /etc/apt/keyrings/vendor.asc
+      url: https://dl.example.com/vendor.asc
+      sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+      owner: root
+      group: root
+      mode: "0644"
+
+  - id: vendor_repo
+    type: file
+    depends_on: [vendor_key]
+    with:
+      path: /etc/apt/sources.list.d/vendor.sources
+      content: |
+        Types: deb
+        URIs: https://dl.example.com/apt
+        Suites: {{ vars.suite }}
+        Components: main
+        Signed-By: /etc/apt/keyrings/vendor.asc
+      owner: root
+      group: root
+      mode: "0644"
+
+  - id: read_lists
+    type: command
+    depends_on: [vendor_repo]
+    with:
+      program: /usr/bin/apt-get
+      args: [update]
+      creates: "/var/lib/apt/lists/dl.example.com_apt_dists_{{ vars.suite }}_InRelease"
+
+  - id: vendor_package
+    type: package
+    depends_on: [read_lists]
+    with: { name: vendor-tool, state: present }

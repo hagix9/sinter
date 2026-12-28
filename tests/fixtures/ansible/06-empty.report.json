@@ -29,7 +29,7 @@
     },
     {
       "code": "no_jinja2",
-      "text": "Jinja2 was never evaluated and no variable was resolved; any task that uses them is unconverted."
+      "text": "Jinja2 was never evaluated. Only a plain reference to a literal play variable or to the item of a literal loop was looked up in the playbook; a task with any other Jinja2 is unconverted."
     },
     {
       "code": "fail_fast",
@@ -37,11 +37,11 @@
     },
     {
       "code": "no_variable_precedence",
-      "text": "Ansible's variable precedence, inventories, group_vars and host_vars were not read."
+      "text": "Inventories, group_vars, host_vars, variable files and --extra-vars were not read. A play variable is used only when nothing in the playbook can override it."
     },
     {
       "code": "module_resolution",
-      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe and kernel_blacklist); a local library/ or collection override was not detected."
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe, kernel_blacklist, sefcontext and seport); a local library/ or collection override was not detected."
     }
   ],
   "source": {
@@ -58,6 +58,12 @@
       "include": 0,
       "role": 0,
       "task": 0
+    },
+    "levels": {
+      "confirmed_on_host": "not_checked",
+      "purpose_reached": "not_checked",
+      "same_meaning": 0,
+      "written": 0
     },
     "partial": 0,
     "unconverted": 0

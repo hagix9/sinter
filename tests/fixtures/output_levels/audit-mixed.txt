@@ -10,7 +10,7 @@ NOT_AUDITABLE run [command]
     reason: command resources are not executed during audit
 summary: 4 total, 1 compliant, 1 drifted, 1 not_auditable, 1 not_applicable, 0 errors
 status: drift
-note: audit compares this host with the recipe; whether a service has loaded its present configuration, listens on its port or answers requests is checked only as far as the recipe declares it under checks:
+note: audit compares this host with the recipe, so PASS does not promise that a service works; whether a service has loaded its present configuration, listens on its port or answers requests is checked only as far as the recipe declares it under checks:
 
 == Sinter AUDIT SUMMARY ==
 HOST         OK  DRIFT  FAILED  UNVERIFIED  SKIPPED  RESULT

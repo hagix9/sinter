@@ -1,0 +1,31 @@
+# cloudflare_dns_read 0.1.0: one DNS record, found by name and type, compared
+# with a declaration. TXT is not a type here: how Cloudflare returns the quotes
+# of its content was not measured (drafts/dns_record/README.md).
+format = 2
+transport = "https"
+id = "cloudflare_dns_read"
+version = "0.1.0"
+requires_core = ["api.https@1", "api.auth.bearer@1", "api.body.json@1", "api.list@1", "api.read_only@1", "api.within@1"]
+catalog = { id = "cloudflare_dns_read", version = "0.1.0" }
+
+[[type]]
+name = "cloudflare_dns_read.record"
+read_only = true
+within = { name = "zone_name" }
+fields = { name = { kind = "name", max_len = 253 }, record_type = { kind = "enum", values = ["A", "AAAA", "CNAME"] }, content = { kind = "text", max_len = 253 }, ttl = { kind = "int", min = 1, max = 86400 }, proxied = { kind = "bool" } }
+deny = []
+
+[[type.facet]]
+name = "content"
+observe = "dns_record_content"
+want = "field:content"
+
+[[type.facet]]
+name = "ttl"
+observe = "dns_record_ttl"
+want = "field:ttl"
+
+[[type.facet]]
+name = "proxied"
+observe = "dns_record_proxied"
+want = "field:proxied"

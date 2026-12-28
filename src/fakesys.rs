@@ -393,6 +393,16 @@ pub struct FakeFs {
     /// same/backward-mtime case `NeedDaemonReload` cannot detect).
     pub freeze_mtime: bool,
     staging_counter: u64,
+    /// What a download of each URL gives: content, or the script's `FETCH:`
+    /// words for a failure. Any other URL has no server (test knob).
+    pub downloads: BTreeMap<String, Result<Vec<u8>, String>>,
+    /// Archives that can be unpacked, or the word the script refuses one with.
+    pub archives: BTreeMap<String, Result<(), String>>,
+    /// The records of unpacked directories: archive digest and settings. A
+    /// test replaces one with `changed`.
+    pub unpacked: BTreeMap<String, String>,
+    /// Who owns those records (the account the script ran as).
+    pub unpacked_by: BTreeMap<String, u32>,
     /// Inodes whose names cannot be removed (an immutable file): the staging
     /// script then reports `link-remains` (test knob).
     pub undeletable: BTreeSet<u64>,
@@ -413,6 +423,14 @@ pub struct FakeFs {
     /// `setpriv` (util-linux) is not installed: staging as root is refused
     /// (test knob).
     pub setpriv_missing: bool,
+    /// What the staging script answers about the SELinux label (test knob;
+    /// `None`: a host without labels).
+    pub label_answer: Option<String>,
+    /// `mkdir -Z` makes the directory but cannot give it the type of the
+    /// policy: a warning and exit 0, as coreutils does.
+    pub mkdir_label_warns: bool,
+    /// Mounts with one label for all files (`findmnt` shows no `seclabel`).
+    pub one_label_mounts: Vec<String>,
     /// v1.18.0 P4-R1: every file the tree script put (relative path and
     /// bytes, in order), so a test can read the staged validation tree
     /// after it was discarded.
@@ -455,12 +473,19 @@ impl Default for FakeFs {
             clock: 1,
             freeze_mtime: false,
             staging_counter: 0,
+            downloads: BTreeMap::new(),
+            archives: BTreeMap::new(),
+            unpacked: BTreeMap::new(),
+            unpacked_by: BTreeMap::new(),
             undeletable: BTreeSet::new(),
             cleanup_unknown: false,
             staging_renamed: false,
             payload_undeletable: false,
             no_hard_links: false,
             setpriv_missing: false,
+            label_answer: None,
+            mkdir_label_warns: false,
+            one_label_mounts: Vec::new(),
             vtree_puts: Vec::new(),
             mountinfo: None,
             statfs: BTreeMap::new(),
@@ -897,16 +922,59 @@ impl FakeFs {
         touched: &mut Vec<TouchedPath>,
     ) -> Output {
         match (op, a) {
-            ("stage", [dir, _did, mode, uid, gid, _xattrs @ ..]) => {
+            ("stage", [dir, _did, mode, uid, gid, _label, _xattrs @ ..]) => {
                 self.fs_stage(dir, Some((mode, uid, gid)), "", stdin, me, mygid)
             }
-            ("stagelink", [dir, _did, target]) => self.fs_stage(dir, None, target, None, me, mygid),
+            ("fetch", [dir, _did, mode, uid, gid, _label, url, sha, max, _secs, _xattrs @ ..]) => {
+                let out = self.fs_stage(dir, Some((mode, uid, gid)), "", None, me, mygid);
+                if out.completion != Completion::Exited(0) {
+                    return out;
+                }
+                let why = match self.downloads.get(*url) {
+                    None => "curl:7:0".to_string(),
+                    Some(Err(why)) => why.clone(),
+                    Some(Ok(b)) if b.len() as u64 > max.parse().unwrap_or(0) => "size".to_string(),
+                    Some(Ok(b)) if crate::resources::sha256_hex(b) != *sha => {
+                        format!("digest:{}:{}", crate::resources::sha256_hex(b), b.len())
+                    }
+                    Some(Ok(b)) => {
+                        let content = b.clone();
+                        let answer = String::from_utf8_lossy(&out.stdout).into_owned();
+                        let s = answer.split(' ').next().unwrap_or_default();
+                        let payload = format!("{dir}/{s}/payload");
+                        if let Some(n) = self.nodes.get_mut(&payload) {
+                            n.kind = FakeKind::File(content);
+                        }
+                        return out;
+                    }
+                };
+                let answer = String::from_utf8_lossy(&out.stdout).into_owned();
+                let f: Vec<&str> = answer.split_whitespace().collect();
+                let cleanup = self.fs_discard(dir, f[0], f[1], f[2], me);
+                let cleanup = String::from_utf8_lossy(&cleanup.stdout).into_owned();
+                exited(6, format!("FETCH:{why}\n{cleanup}"), String::new())
+            }
+            ("stagelink", [dir, _did, target, _label]) => {
+                self.fs_stage(dir, None, target, None, me, mygid)
+            }
             ("publish", [kind, what, dir, _did, s, g, sid, pid, base]) => {
                 self.fs_publish(kind, what, dir, s, g, sid, pid, base, me, touched)
+            }
+            ("settle", [dir, _did, s, g, sid, _pid, _label]) => {
+                match self.fs_enter(dir, s, g, sid, me) {
+                    Ok(_) => exited(0, format!("LABEL:{}\n", self.label_word()), String::new()),
+                    Err(o) => o,
+                }
             }
             ("discard", [dir, _did, s, g, sid]) => self.fs_discard(dir, s, g, sid, me),
             _ => Self::reject("unknown operation"),
         }
+    }
+
+    /// What the scripts say about the label: nothing to do, unless a test
+    /// set another word.
+    fn label_word(&self) -> &str {
+        self.label_answer.as_deref().unwrap_or("-")
     }
 
     fn fs_stage(
@@ -970,7 +1038,7 @@ impl FakeFs {
         exited(
             0,
             format!(
-                "{} {} {}:{} {}:{}\n",
+                "{} {} {}:{} {}:{} {}\n",
                 name,
                 if me == 0 {
                     group.to_string()
@@ -980,10 +1048,56 @@ impl FakeFs {
                 FAKE_DEV,
                 s_ino,
                 FAKE_DEV,
-                p_ino
+                p_ino,
+                self.label_word()
             ),
             String::new(),
         )
+    }
+
+    /// Model of the unpacking script: what it answers, not how it judges an
+    /// archive (`tests/unpack_script_real.rs` runs the script itself).
+    fn fsunpack(&mut self, op: &str, rest: &[&str], me: u32) -> Output {
+        let say = |code, word: &str| exited(code, format!("UNPACK:{word}\n"), String::new());
+        match (op, rest) {
+            ("check", [path, sha, settings @ ..]) => {
+                let want = format!("{sha} {}", settings.join(" "));
+                say(
+                    0,
+                    match self.unpacked.get(*path) {
+                        None => "no-record",
+                        Some(_) if self.unpacked_by.get(*path) != Some(&me) => "no-record",
+                        Some(r) if r == "changed" => "changed",
+                        Some(r) if *r == want => "same",
+                        Some(r) if r.starts_with(*sha) => "settings",
+                        Some(_) => "other-archive",
+                    },
+                )
+            }
+            (
+                "unpack",
+                [dir, _did, base, archive, sha, _kind, top, _max, _most, _secs, mode, uid, gid],
+            ) => {
+                let path = format!("{}/{base}", dir.trim_end_matches('/'));
+                if !matches!(self.nodes.get(*dir), Some(d) if d.uid == 0 || d.uid == me) {
+                    return Self::reject("the parent directory belongs to another account");
+                }
+                match self.archives.get(*archive) {
+                    None => return say(6, "no-archive"),
+                    Some(Err(why)) => return say(6, why),
+                    Some(Ok(())) if self.nodes.contains_key(&path) => return say(6, "exists"),
+                    Some(Ok(())) => {}
+                }
+                let number = |s: &str| s.parse().unwrap_or(0);
+                let bits = u32::from_str_radix(mode, 8).unwrap_or(0);
+                self.mkdir_node(&path, bits, number(uid), number(gid));
+                self.unpacked_by.insert(path.clone(), me);
+                self.unpacked
+                    .insert(path, format!("{sha} {top} {mode} {uid} {gid}"));
+                say(0, "done")
+            }
+            _ => exited(3, String::new(), "REJECT: bad arguments\n".to_string()),
+        }
     }
 
     /// The script's `enter_s`: the staging directory must still be the one the
@@ -1148,8 +1262,8 @@ impl FakeFs {
             self.nodes.insert(dst.clone(), p);
         } else {
             let mut n = self.nodes.remove(&payload).expect("checked above");
+            // A rename changes the ctime only.
             self.clock += 1;
-            n.mtime = self.clock;
             n.ctime = self.clock;
             self.nodes.insert(dst.clone(), n);
         }
@@ -1688,6 +1802,20 @@ impl FakeFs {
                 self.collect_list(dir, pat)
             }
             ("grep", ["-r", "-l", "-s", "-E", _, "/etc/sssd"]) => self.collect_sssd_grep(),
+            ("grep", ["-h", "-F", "-e", what, "--", files @ ..]) => {
+                let (mut out, mut err) = (String::new(), String::new());
+                for f in files {
+                    match self.file_bytes(f) {
+                        Some(b) => String::from_utf8_lossy(&b)
+                            .lines()
+                            .filter(|l| l.contains(what))
+                            .for_each(|l| out.push_str(&format!("{l}\n"))),
+                        None => err = format!("grep: {f}: No such file or directory\n"),
+                    }
+                }
+                let code = if !err.is_empty() { 2 } else { i32::from(out.is_empty()) };
+                exited(code, out, err)
+            }
             ("getfacl", ["-p", "-c", "-d", "--", p]) => {
                 if self.nodes.contains_key(*p) {
                     exited(0, String::new(), String::new())
@@ -1807,10 +1935,37 @@ impl FakeFs {
                 Some(mode) => exited(0, format!("{mode}\n"), String::new()),
                 None => exited(1, String::new(), "getenforce: modeling unavailable\n".to_string()),
             },
-            ("matchpathcon", ["-n", "--", path]) => match self.policy_labels.get(*path) {
-                Some(ctx) => exited(0, format!("{ctx}\n"), String::new()),
-                None => exited(1, String::new(), format!("matchpathcon: {path}: No such file or directory\n")),
-            },
+            ("matchpathcon", ["-n", "--", paths @ ..]) => {
+                let (mut out, mut err) = (String::new(), String::new());
+                for path in paths {
+                    match self.policy_labels.get(*path) {
+                        Some(ctx) => out.push_str(&format!("{ctx}\n")),
+                        None => err.push_str(&format!(
+                            "matchpathcon: {path}: No such file or directory\n"
+                        )),
+                    }
+                }
+                exited(i32::from(!err.is_empty()), out, err)
+            }
+            ("stat", ["-c", "%C", "--", paths @ ..]) => {
+                let mut out = String::new();
+                for p in paths {
+                    let label = self
+                        .xattrs
+                        .get(*p)
+                        .and_then(|m| m.get("security.selinux"))
+                        .and_then(|v| crate::targetfs::selinux_label_of(v));
+                    match label {
+                        Some(l) => out.push_str(&format!("{l}\n")),
+                        None => out.push_str("?\n"),
+                    }
+                }
+                exited(0, out, String::new())
+            }
+            ("findmnt", ["-n", "-o", "OPTIONS", "-T", p]) => {
+                let own = !self.one_label_mounts.iter().any(|m| crate::collect_format::is_at_or_below(p, m));
+                exited(0, format!("rw,relatime{}\n", if own { ",seclabel" } else { "" }), String::new())
+            }
             // Owner #73: modeled restorecon for the post-state confirmation
             // tests. Sets each operand's (or, with -R, each node at/below
             // the operand's) security.selinux xattr to its scripted policy
@@ -1818,7 +1973,9 @@ impl FakeFs {
             // non-zero exit or noop mode relabels nothing.
             ("restorecon", args) => {
                 let code = self.restorecon_exit;
-                if code != 0 || self.restorecon_noop {
+                // `-n` says what would be relabelled and changes nothing.
+                let dry = args.contains(&"-n");
+                if code != 0 || (self.restorecon_noop && !dry) {
                     exited(code, String::new(), String::new())
                 } else {
                     let recursive = args.contains(&"-R");
@@ -1874,7 +2031,9 @@ impl FakeFs {
                                 policy.clone()
                             }
                         };
-                        if old != newctx {
+                        if old != newctx && dry {
+                            out.push_str(&format!("Would relabel {p} from {old} to {newctx}\n"));
+                        } else if old != newctx {
                             let mut bytes = newctx.as_bytes().to_vec();
                             bytes.push(0);
                             let value = format!("0s{}", crate::targetfs::b64_encode(&bytes));
@@ -1988,6 +2147,9 @@ impl FakeFs {
                 let out = self.fsvtree(op, rest, stdin, uid);
                 return Some((out, touched));
             }
+            ("sh", ["-c", script, "sh", op, rest @ ..]) if *script == crate::unpack::SCRIPT => {
+                self.fsunpack(op, rest, uid)
+            }
             ("sh", ["-c", script, "sh", op, rest @ ..]) if *script == crate::fsstage::SCRIPT => {
                 let out = self.fsstage(op, rest, stdin, uid, gid, &mut touched);
                 return Some((out, touched));
@@ -2044,6 +2206,23 @@ impl FakeFs {
                 } else {
                     self.mkdir_node(p, 0o755, uid, gid);
                     ok()
+                }
+            }
+            // `mkdir -Z`: the directory has the type of the policy.
+            ("mkdir", ["-Z", opts @ .., "--", p]) => {
+                let mode = match opts {
+                    ["-m", m] => u32::from_str_radix(m, 8).unwrap_or(0o755),
+                    _ => 0o755,
+                };
+                if self.nodes.contains_key(*p) || !self.nodes.contains_key(&parent_of(p)) {
+                    Self::fail("mkdir: cannot create directory")
+                } else {
+                    self.mkdir_node(p, mode, uid, gid);
+                    let warning = format!(
+                        "mkdir: failed to set default creation context for '{p}': Permission denied\n"
+                    );
+                    let said = self.mkdir_label_warns.then_some(warning);
+                    exited(0, String::new(), said.unwrap_or_default())
                 }
             }
             // `mkdir -m MODE -- path`: like the plain form, but the mode is
@@ -2149,7 +2328,8 @@ impl FakeFs {
                 }
             }
             // `cp -a --preserve=… --no-target-directory -- src dest` (the
-            // backup copy): a new object with the same content and metadata.
+            // backup copy, or a restore onto its staged file): the same content
+            // and metadata, a file that is there already is written in place.
             (
                 "cp",
                 ["-a", "--preserve=mode,ownership,timestamps", "--no-target-directory", "--", src, dst],
@@ -2159,7 +2339,10 @@ impl FakeFs {
                     if !self.nodes.contains_key(&parent_of(dst)) {
                         Self::fail("cp: cannot create: No such file or directory")
                     } else {
-                        n.ino = self.ino();
+                        n.ino = match self.nodes.get(*dst) {
+                            Some(d) if matches!(d.kind, FakeKind::File(_)) => d.ino,
+                            _ => self.ino(),
+                        };
                         self.nodes.insert(dst.to_string(), n);
                         ok()
                     }
@@ -2269,6 +2452,11 @@ pub struct FakeAccounts {
     /// Fail the n-th call (1-based) of a program (basename) without its
     /// effect, e.g. the second `chage` of an expiry fence.
     pub fail_nth: BTreeMap<String, usize>,
+    /// The run connects over SSH as this account, instead of being a local
+    /// run of the target's own `uid`.
+    pub ssh_login: Option<String>,
+    /// `SUDO_UID` as `sudo` sets it for a local run.
+    pub sudo_uid: Option<String>,
     /// Every modeled account command that reached the target, in order:
     /// program basename, argv and standard input. Clones of the target share
     /// it, so a test can read it after the run.
@@ -2303,6 +2491,8 @@ impl Default for FakeAccounts {
             forced_shadow: None,
             shadow_tail: BTreeMap::new(),
             fail_nth: BTreeMap::new(),
+            ssh_login: None,
+            sudo_uid: None,
             calls: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         }
     }
@@ -2312,6 +2502,8 @@ impl Default for FakeAccounts {
 pub const DEFAULT_SHADOW_TAIL: &str = "19000:0:99999:7:::";
 /// The day `chpasswd` writes into field 3 of the model.
 pub const FAKE_TODAY: &str = "20430";
+/// The clock of the scripted target: noon of [`FAKE_TODAY`], UTC.
+pub const FAKE_TODAY_SECS: u64 = 20_430 * 86_400 + 43_200;
 
 fn out(code: i32, stdout: String, stderr: String) -> Output {
     Output {

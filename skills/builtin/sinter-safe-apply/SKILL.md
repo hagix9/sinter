@@ -125,6 +125,35 @@ sinter approvals list                                         # unused, used, ex
   `nm_connection` uses a NetworkManager checkpoint with rollback. **Recovery
   after a cut connection is never guaranteed.**
 
+## The lock on the host (v1.25.0+)
+
+An apply and a `backup restore` take a lock on the target.
+**The host lock is not complete mutual exclusion:**
+
+- Runs as root exclude each other. Runs of the same ordinary account exclude each other.
+- While a run as root is active, a run that an ordinary account starts later is refused as a rule.
+- A run as root that starts while an ordinary account's run is active is **NOT** excluded.
+- Runs of different ordinary accounts do **NOT** exclude each other.
+- The lock was added in v1.25.0: an older Sinter is not detected, in either direction.
+- Other tools and manual work are not excluded.
+
+Never tell anyone that two applies cannot meet. A refusal ends
+with exit 3 before any change; `error.code` in the JSON says which one:
+
+- `host_lock_busy`: another run is active. Try again later, or the person
+  adds `--host-lock-wait <seconds>`.
+- `host_lock_unfinished`: a run was cut off and a command of it may still be
+  running. A person looks at the host first. Never remove the record to get on.
+- `host_lock_unavailable`: the host cannot give a lock. `--allow-no-host-lock`
+  goes on without that protection for one run: the person decides.
+- `host_lock_unsafe`: the lock is not as Sinter makes it. Report it.
+
+`host_lock_lost` (exit 6): the result is not known. Look at the host, then plan
+again. A handler that a stopped apply left out is owed: the plan lists it and the
+next apply runs it. A `command` handler may run more than once after a lost
+connection. An apply that leaves one owed exits 5, an audit that finds one
+exits 8: never report either as a success.
+
 ## Recipes with `command` and approvals (v1.18.0+)
 
 Plan never runs a `command`, so what one that would run does is unknown in

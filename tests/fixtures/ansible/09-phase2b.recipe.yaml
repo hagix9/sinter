@@ -3,7 +3,7 @@
 # `sinter plan` against a test host, before any apply.
 # Source: 09-phase2b.yml (sha256 52ad8368137fbef4eafd854da343b1e0414a4a282f1e20689ab53b213dced4f9)
 # Report: 09-phase2b.report.json
-# Result: INCOMPLETE: 19 converted, 10 partial, 21 unconverted of 50 items. This recipe does NOT do everything the playbook does.
+# Result: INCOMPLETE: 18 converted, 12 partial, 20 unconverted of 50 items. This recipe does NOT do everything the playbook does.
 # Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
 # Play 1: The play uses become: run sinter plan, apply and audit with --sudo.
 version: 1
@@ -59,7 +59,7 @@ resources:
     type: file
     with:
       path: "/var/lib/app/touched"
-  # [14] 09-phase2b.yml:77 task "Remove an old file" (file) CONVERTED
+  # [14] 09-phase2b.yml:77 task "Remove an old file" (file) PARTIAL: removes_regular_file_only (Ansible removes whatever is at the path, also a directory with everything in it or a symbolic link; Sinter removes a regular file and stops with an error at anything else. For a link, write a link resource with state: absent)
   - id: "file-etc-app-old-conf"
     type: file
     with:
@@ -115,9 +115,18 @@ resources:
       value: "4"
       separator: " = "
       create: false
-  # [21] 09-phase2b.yml:115 task "Regexp without blanks before the separator" (lineinfile) UNCONVERTED: lineinfile_regexp_unsupported (only ^KEY\s*= (or [ \t]*, : ) and ^KEY\s / ^KEY\s+ name exactly the lines of one key)
+  # [21] 09-phase2b.yml:115 task "Regexp without blanks before the separator" (lineinfile) PARTIAL: lineinfile_key_match_wider (the regexp misses KEY lines with other blanks before the separator, and Ansible then adds a second line; Sinter takes them for the same key and changes that line)
+  - id: "merge-etc-app-plain-conf"
+    type: file_merge
+    with:
+      path: "/etc/app/plain.conf"
+      merge: "key_value"
+      key: "mode"
+      value: "fast"
+      separator: "="
+      create: false
   # [22] 09-phase2b.yml:120 task "Insert after a comment" (lineinfile) UNCONVERTED: insert_position_not_supported (insertafter: Sinter appends a new part at the end of the file)
-  # [23] 09-phase2b.yml:126 task "Back references" (lineinfile) UNCONVERTED: lineinfile_backrefs (backrefs rewrites the matched line with regexp groups), lineinfile_regexp_unsupported (only ^KEY\s*= (or [ \t]*, : ) and ^KEY\s / ^KEY\s+ name exactly the lines of one key)
+  # [23] 09-phase2b.yml:126 task "Back references" (lineinfile) UNCONVERTED: lineinfile_backrefs (backrefs rewrites the matched line with regexp groups), lineinfile_regexp_unsupported (only ^KEY= , ^KEY\s*= (or [ \t]*, : ) and ^KEY\s / ^KEY\s+ name the lines of one key)
   # [24] 09-phase2b.yml:132 task "Remove a key" (lineinfile) CONVERTED
   - id: "merge-etc-app-legacy-conf"
     type: file_merge
@@ -167,7 +176,7 @@ resources:
       value: "3"
       separator: "="
       create: true
-  # [30] 09-phase2b.yml:167 task "Remove a sysctl key" (sysctl) PARTIAL: sysctl_absent_file_differs (/etc/sysctl.conf)
+  # [30] 09-phase2b.yml:167 task "Remove a sysctl key" (sysctl) PARTIAL: sysctl_absent_file_differs (Ansible removes the line from /etc/sysctl.conf; Sinter removes only its own file in /etc/sysctl.d, so a line there still counts at the next boot. Remove it with file_merge)
   - id: "sysctl-net-ipv4-tcp-syncookies"
     type: sysctl
     with:
@@ -248,7 +257,7 @@ resources:
     with:
       name: "java-17-openjdk-headless"
       state: "present"
-  # [47] 09-phase2b.yml:245 task "Cron job in cron.d" (cron) UNCONVERTED: cron_entry_not_exact (Ansible edits one named entry of a crontab and keeps the other lines; no Sinter resource has that meaning)
+  # [47] 09-phase2b.yml:245 task "Cron job in cron.d" (cron) UNCONVERTED: cron_entry_not_exact (Ansible edits one named entry of a crontab and keeps the other lines; use a systemd_timer resource, or a file in /etc/cron.d)
   # [48] 09-phase2b.yml:253 task "Same key again" (lineinfile) UNCONVERTED: duplicate_target (declared again by a later task)
   # [49] 09-phase2b.yml:258 task "Same key a second time" (lineinfile) UNCONVERTED: duplicate_target (file_merge)
 handlers:

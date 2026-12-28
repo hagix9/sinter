@@ -1,0 +1,6 @@
+# {{ ansible_managed }}
+{% for u in upstreams %}
+server {{ u }}
+{% endfor %}
+name {{ ansible_hostname | lower }}
+port {{ http_port }}

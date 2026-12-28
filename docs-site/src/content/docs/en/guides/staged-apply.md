@@ -103,7 +103,7 @@ fails when the application is still not healthy. `apply` then ends with exit 5, 
 the hosts after this one are `not_run`.
 
 - The check runs only when the restart was notified, that is when the file changed.
-  See [A failed handler is not repeated](#a-failed-handler-is-not-repeated).
+  See [A failed handler is not repeated](#a-failed-handler-is-not-repeated-before-v1250).
 - A `command` **resource** cannot take its place: resources run before the handlers,
   so it would check the old process.
 - `sinter audit` compares the state with the recipe. It runs no command and no
@@ -254,8 +254,8 @@ early, and the script checks on every run, also when no handler runs.
      the changed file: choose an older one with `--from`. Correct the recipe too, or the next apply writes the same
      content again.
 4. **Do the pending handlers by hand**, for example `sudo systemctl restart
-   myapp.service`. The next apply does not run them. See
-   [Recovering by hand](/en/concepts/execution-model/#apply--observe-mutate-verify).
+   myapp.service`. From v1.25.0 the next apply also makes up for them when the resource is as declared. See
+   [Handlers of an apply that stopped](/en/concepts/execution-model/#handlers-of-an-apply-that-stopped).
 5. **Check the health of this host.** When it is good, run the script again with the full
    list. Hosts that are already correct report no change and are checked again.
 
@@ -264,9 +264,11 @@ start.
 
 ## Three traps
 
-### A failed handler is not repeated
+### A failed handler is not repeated (before v1.25.0)
 
-Suppose the health check fails on `web01`, and you run the same apply over all hosts
+From v1.25.0 the next apply runs a handler again that failed or did not run, and stops again if it
+still fails. The trap remains with older versions, with `--allow-no-host-lock` and with plugin
+handlers: suppose the health check fails on `web01`, and you run the same apply over all hosts
 again without a repair. The file on `web01` is already correct, so nothing changes,
 no handler is notified and `web01` counts as a success. **The run goes on to `web02`**
 and brings the same bad change there.
@@ -314,9 +316,10 @@ sinter apply network.yaml --inventory hosts.yaml --sudo web02 --approval <ID>
 
 ## Also good to know
 
-- `sinter apply` takes no lock on a host. Do not run two applies against the same host at
-  the same time, and do not run the script while someone else applies. See
-  [One apply per host at a time](/en/reference/cli/#one-apply-per-host-at-a-time).
+- From v1.25.0 `sinter apply` takes a lock on the host: while another apply as root, or of the
+  same account, is active there, the script stops with exit code 3 and changes nothing. It is not
+  complete mutual exclusion; for what it does not hold back see
+  [The host lock of apply](/en/reference/cli/#the-host-lock-of-apply).
 - [Tunnel apply](/en/guides/tunnel-apply/) refuses `command` resources and handlers, so a
   recipe cannot carry this health check there. Request the first host alone, check it from
   outside, then request the others.

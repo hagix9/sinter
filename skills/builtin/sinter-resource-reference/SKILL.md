@@ -1,6 +1,6 @@
 ---
 name: sinter-resource-reference
-description: "Look up Sinter's built-in resource types and their fields. Explains how to read the bundled machine-readable reference (references/resources.json and resources.ja.json, copied from the documentation site), lists all 22 built-in types with their purpose, supported systems and MCP availability, and points to the first-party plugin types. Use when you need the exact fields, defaults or platforms of a resource type, or to check whether a type exists before using it in a recipe."
+description: "Look up Sinter's built-in resource types and their fields. Explains how to read the bundled machine-readable reference (references/resources.json and resources.ja.json, copied from the documentation site), lists all 26 built-in types with their purpose, supported systems and MCP availability, and points to the first-party plugin types. Use when you need the exact fields, defaults or platforms of a resource type, or to check whether a type exists before using it in a recipe."
 license: Apache-2.0 OR MIT
 ---
 
@@ -45,7 +45,7 @@ do not substitute a `command` resource.
   { "summary", "parameters": { "<name>": "<description>" } } } }`; field names,
   types and defaults come from `resources.json`.
 
-**Coverage.** The JSON lists all 22 built-in types. The table below gives
+**Coverage.** The JSON lists all 26 built-in types. The table below gives
 the key fields and MCP status; the reference page of each type
 (`reference/resources/<type>` on the documentation site) has the details.
 
@@ -57,15 +57,15 @@ MCP: whether `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host`
 
 | Type | Since | Purpose | Key fields | Systems | MCP |
 |---|---|---|---|---|---|
-| `file` | v1.0.0 | Regular file content and metadata | `path`, `state`, `content` / `source`, `owner`, `group`, `mode`, `validate`, `on_conflict`, `selinux_relabel` (v1.18.0+) | all | yes (no `source`, no secret) |
-| `directory` | v1.0.0 | Directory and metadata | `path`, `state`, `owner`, `group`, `mode`, `parents` (v1.16.0+), `on_conflict`, `selinux_relabel` (v1.18.0+) | all | yes |
+| `file` | v1.0.0 | Regular file content and metadata | `path`, `state`, `content` / `source` / `url` + `sha256` (download, v1.25.0+), `owner`, `group`, `mode`, `validate`, `on_conflict`, `selinux_relabel` (v1.18.0+) | all | yes (no `source`, no `url`, no secret) |
+| `directory` | v1.0.0 | Directory and metadata | `path`, `state`, `owner`, `group`, `mode`, `parents` (v1.16.0+), `archive` + `sha256` (unpack, v1.25.0+), `on_conflict`, `selinux_relabel` (v1.18.0+) | all | yes (no `archive`) |
 | `link` | v1.0.0 | Symbolic link | `path`, `target`, `state`, `on_conflict` (v1.18.0+) | all | yes |
 | `template` | v1.0.0 | Render a controller-side template | `path`, `source`, `vars`, `syntax` (v1.18.0+), `owner`, `group`, `mode`, `validate` | all | no in practice (`source` is refused) |
 | `command` | v1.0.0 | Program with exact argv | `program`, `args`, `cwd`, `env`, `timeout_seconds`, `success_codes`, `creates` / `removes`, `changed_when`, `register` | all | yes (never executed) |
 | `package` | v1.0.0 | Install / remove (apt, dnf) | `name`, `state` (required), `env`, `creates_accounts` (v1.16.0+) | all | yes |
 | `service` | v1.0.0 | systemd run state and enablement | `name`, `state`, `enabled` | all | yes |
 | `group` | v1.2.0 | Local group | `name`, `state`, `gid`, `system` | all | yes |
-| `user` | v1.2.0 | Local user | `name`, `state`, `uid`, `group`, `groups`, `groups_absent`, `shell`, `home`, `create_home`, `system`, `password_hash`, `password_locked` / `password_aging` (v1.18.0+) | all | yes (no secret) |
+| `user` | v1.2.0 | Local user | `name`, `state`, `uid`, `group`, `groups`, `groups_absent`, `shell`, `home`, `create_home`, `system`, `password_hash`, `password_locked` / `password_aging` (v1.18.0+), `expires` (v1.25.0+: `YYYY-MM-DD` UTC, `never`, `expired`) | all | yes (no secret) |
 | `postgresql_role` | v1.5.1 | Role of a local PostgreSQL server | `name`, `state`, role attributes, `connection_limit`, `password_verifier`, `os_user`, `psql`, `port`, `database` | RHEL family | yes (no secret) |
 | `systemd_timer` | v1.15.0 | Timer unit file, enablement, run state | `name`, `unit`, `on_calendar`, `on_boot_sec`, `persistent`, `state`, `enabled` | all | no |
 | `nm_connection` | v1.15.0 | NetworkManager Ethernet profile | `name`, `ifname`, `autoconnect`, `ipv4`, `ipv6`, `state`, `active`, `mtu`, `zone` (since v1.22.0) | NetworkManager hosts | yes (v1.17.0+, read-only) |
@@ -78,6 +78,8 @@ MCP: whether `sinter_validate_manifest` / `sinter_plan` / `sinter_plan_host`
 | `hostname` | v1.16.0 | Static host name | `name` | all | no |
 | `timezone` | v1.16.0 | System time zone | `name` | all | yes (v1.17.0+, read-only) |
 | `selinux_boolean` | v1.22.0 | One SELinux boolean, runtime and persistent | `name`, `value`, `persist` | RHEL family 9 / 10 with SELinux enabled | no |
+| `selinux_fcontext` | v1.25.0 | One local SELinux file context rule; with `relabel` also the labels of existing files | `target`, `setype`, `file_type`, `relabel`, `state` | RHEL family 9 / 10 with SELinux enabled | no |
+| `selinux_port` | v1.25.0 | SELinux type of one port or range | `port`, `protocol`, `setype`, `state` | RHEL family 9 / 10 with SELinux enabled | no |
 | `locale` | v1.16.0 | System default locale | `lang`, `lc` | all | yes (v1.17.0+, read-only) |
 | `kernel_module` | v1.16.0 | Module loaded now and at boot, or blacklisted | `name`, `state`, `runtime`, `persist` | all | no |
 | `tuned` | v1.16.0 | Selected TuneD profile | `profile` / `recommended` / `state: off`, `verify` | RHEL family 9 / 10; Ubuntu with `tuned` installed | no |
@@ -106,6 +108,15 @@ Safety-relevant behaviour to mention when a recipe uses these types:
   installs TuneD or starts its service; `selinux_boolean` never enables
   SELinux and fails on a host without it, and its persistent comparison is
   the local customization only (the policy default is not read).
+- `selinux_fcontext` and `selinux_port` (v1.25.0+) manage local rules only.
+  They refuse a target or port that the policy itself gives to another type,
+  fail on a host without SELinux, and never change the SELinux mode. Declare
+  the directory, then `selinux_fcontext` with `relabel: true`, then the files.
+  A local file rule goes before every rule of the policy with a wildcard, also a
+  more specific one. So a target is refused when it reaches a `.ssh` directory,
+  `/etc/ssh` or the like, the home of an account that can log in, a whole tree
+  of the operating system, or rules of the policy of another type. There is no
+  override; propose a directory of its own or a single file.
 - `package` `state: absent` removes exactly the named package and fails if
   other packages depend on it (v1.8.0+).
 - `user` `state: absent` runs `userdel` without `-r` or `-f`.

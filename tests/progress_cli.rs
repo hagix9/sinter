@@ -527,6 +527,7 @@ fn a_returned_error_is_never_a_completed_run() {
             message: "CANARY-ERROR-TEXT".into(),
             mutation: sinter::error::MutationState::None,
             backup: None,
+            code: None,
         };
         assert_eq!(outcome_of_error(&e), RunOutcome::Failed, "{kind:?}");
     }

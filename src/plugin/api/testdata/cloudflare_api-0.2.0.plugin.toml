@@ -1,0 +1,89 @@
+# cloudflare_api 0.2.0: one type per zone setting (plugin format 2, pre-alpha).
+#
+# One type per setting, not one type with { setting, value }: a single type
+# would need 24 `deny` rows to refuse pairs such as ssl = "1.2", and a refused
+# pair would be reported as a denied combination instead of an invalid value.
+# See SPEC.md §3.1.
+format = 2
+transport = "https"
+id = "cloudflare_api"
+version = "0.2.0"
+requires_core = ["api.https@1", "api.auth.bearer@1", "api.body.json@1"]
+catalog = { id = "cloudflare_api", version = "0.2.0" }
+
+[[type]]
+name = "cloudflare_api.zone_ssl"
+fields = { value = { kind = "enum", values = ["off", "flexible", "full", "strict"] } }
+deny = []
+
+[[type.facet]]
+name = "value"
+observe = "ssl_get"
+want = "field:value"
+ensure = { off = "ssl_set", flexible = "ssl_set", full = "ssl_set", strict = "ssl_set" }
+
+[[type]]
+name = "cloudflare_api.zone_always_use_https"
+fields = { value = { kind = "enum", values = ["off", "on"] } }
+deny = []
+
+[[type.facet]]
+name = "value"
+observe = "always_use_https_get"
+want = "field:value"
+ensure = { off = "always_use_https_set", on = "always_use_https_set" }
+
+[[type]]
+name = "cloudflare_api.zone_automatic_https_rewrites"
+fields = { value = { kind = "enum", values = ["off", "on"] } }
+deny = []
+
+[[type.facet]]
+name = "value"
+observe = "automatic_https_rewrites_get"
+want = "field:value"
+ensure = { off = "automatic_https_rewrites_set", on = "automatic_https_rewrites_set" }
+
+[[type]]
+name = "cloudflare_api.zone_min_tls_version"
+fields = { value = { kind = "enum", values = ["tls1_0", "tls1_1", "tls1_2", "tls1_3"] } }
+deny = []
+
+[[type.facet]]
+name = "value"
+observe = "min_tls_version_get"
+want = "field:value"
+ensure = { tls1_0 = "min_tls_version_set_1_0", tls1_1 = "min_tls_version_set_1_1", tls1_2 = "min_tls_version_set_1_2", tls1_3 = "min_tls_version_set_1_3" }
+
+[[type]]
+name = "cloudflare_api.zone_http3"
+fields = { value = { kind = "enum", values = ["off", "on"] } }
+deny = []
+
+[[type.facet]]
+name = "value"
+observe = "http3_get"
+want = "field:value"
+ensure = { off = "http3_set", on = "http3_set" }
+
+[[type]]
+name = "cloudflare_api.zone_tls_1_3"
+fields = { value = { kind = "enum", values = ["off", "on", "zrt"] } }
+deny = []
+
+[[type.facet]]
+name = "value"
+observe = "tls_1_3_get"
+want = "field:value"
+ensure = { off = "tls_1_3_set", on = "tls_1_3_set", zrt = "tls_1_3_set" }
+
+[[type]]
+name = "cloudflare_api.zone_opportunistic_encryption"
+fields = { value = { kind = "enum", values = ["off", "on"] } }
+deny = []
+
+[[type.facet]]
+name = "value"
+observe = "opportunistic_encryption_get"
+want = "field:value"
+ensure = { off = "opportunistic_encryption_set", on = "opportunistic_encryption_set" }

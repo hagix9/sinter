@@ -1,0 +1,189 @@
+{
+  "complete": true,
+  "items": [
+    {
+      "ids": [
+        "pkg-chrony"
+      ],
+      "index": 1,
+      "kind": "task",
+      "line": 11,
+      "module": "package",
+      "name": "Install chrony",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_weak_deps_backend_unknown",
+          "text": "The package module does not name its backend. If Ansible selects dnf on the target, the dnf module passes install_weak_deps=True and installs weak dependencies, while Sinter leaves the choice to the host's DNF configuration (dnf.conf); on an APT host this does not apply. The result can differ only on a DNF host whose dnf.conf sets install_weak_deps=False; for Ansible's behaviour there, add install_weak_deps: true to the resource in a recipe for DNF hosts."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "merge-etc-chrony-conf",
+        "merge-etc-chrony-conf-2"
+      ],
+      "index": 2,
+      "kind": "task",
+      "line": 13,
+      "module": "lineinfile",
+      "name": "Add the servers",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        },
+        {
+          "code": "lineinfile_line_eol",
+          "text": "When the declared line is already the last line and the file does not end with a line feed, Ansible adds the line feed; Sinter leaves the file unchanged."
+        },
+        {
+          "code": "file_merge_strict_reader",
+          "text": "file_merge refuses a file it cannot read with certainty (CRLF line ends, not UTF-8, larger than 256 KiB, more than one hard link); Ansible would edit it."
+        },
+        {
+          "code": "loop_expanded",
+          "text": "The loop over a literal list was written out: one resource per iteration, in the list's order. Sinter stops at the first one that fails; Ansible runs the remaining iterations."
+        },
+        {
+          "code": "handler_runs_at_end_of_apply",
+          "text": "Sinter runs notified handlers once at the end of apply; Ansible flushes them after pre_tasks, roles/tasks and post_tasks."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "timezone-asia-tokyo"
+      ],
+      "index": 3,
+      "kind": "task",
+      "line": 19,
+      "module": "community.general.timezone",
+      "name": "Set the timezone",
+      "notes": [],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "svc-chronyd"
+      ],
+      "index": 4,
+      "kind": "task",
+      "line": 22,
+      "module": "service",
+      "name": "Start chronyd",
+      "notes": [
+        {
+          "code": "systemd_only",
+          "text": "Sinter manages systemd units only."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "handler-restart-chronyd"
+      ],
+      "index": 5,
+      "kind": "handler",
+      "line": 25,
+      "module": "service",
+      "name": "restart chronyd",
+      "notes": [],
+      "play": 1,
+      "reasons": [],
+      "section": "handlers",
+      "status": "converted"
+    }
+  ],
+  "next_steps": [
+    "sinter validate 14-chrony.recipe.yaml",
+    "sinter plan <recipe> --host <test host> (add --sudo when the play used become); review every change",
+    "convert or rewrite every partial and unconverted item by hand before relying on the recipe",
+    "sinter apply, then sinter audit"
+  ],
+  "play_notes": [
+    {
+      "code": "hosts_not_converted",
+      "play": 1,
+      "text": "hosts was not converted to targets; run with --host or add targets for an inventory."
+    },
+    {
+      "code": "vars_not_converted",
+      "play": 1,
+      "text": "Play vars did not become recipe variables: a plain reference to a literal one was replaced by its value, and a task that needs any other is unconverted."
+    },
+    {
+      "code": "run_with_sudo",
+      "play": 1,
+      "text": "The play uses become: run sinter plan, apply and audit with --sudo."
+    }
+  ],
+  "recipe": "14-chrony.recipe.yaml",
+  "recipe_sha256": "30c6a8d7a15b288ce2a33f517c9dc93261c7b2f49aab6e53a8f9d68b24e9a9a6",
+  "schema": "sinter-ansible-convert-report/1",
+  "semantic_notes": [
+    {
+      "code": "candidate_only",
+      "text": "The recipe is a candidate. It was not applied and nothing was contacted. A converted task declares the same end state as the Ansible task; it is not proof that the playbook and the recipe behave the same on every host."
+    },
+    {
+      "code": "no_jinja2",
+      "text": "Jinja2 was never evaluated. Only a plain reference to a literal play variable or to the item of a literal loop was looked up in the playbook; a task with any other Jinja2 is unconverted."
+    },
+    {
+      "code": "fail_fast",
+      "text": "Sinter stops at the first failed resource; Ansible's ignore_errors, rescue and per-host continuation are not reproduced."
+    },
+    {
+      "code": "no_variable_precedence",
+      "text": "Inventories, group_vars, host_vars, variable files and --extra-vars were not read. A play variable is used only when nothing in the playbook can override it."
+    },
+    {
+      "code": "module_resolution",
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe, kernel_blacklist, sefcontext and seport); a local library/ or collection override was not detected."
+    }
+  ],
+  "source": {
+    "file": "14-chrony.yml",
+    "sha256": "c66bd9dfff0daad5d0e80ba1963ea297f2281168743069976cc6d2ebf751e76b"
+  },
+  "summary": {
+    "converted": 5,
+    "items": 5,
+    "kinds": {
+      "block": 0,
+      "handler": 1,
+      "import_playbook": 0,
+      "include": 0,
+      "role": 0,
+      "task": 4
+    },
+    "levels": {
+      "confirmed_on_host": "not_checked",
+      "purpose_reached": "not_checked",
+      "same_meaning": 5,
+      "written": 5
+    },
+    "partial": 0,
+    "unconverted": 0
+  },
+  "validation": "passed"
+}

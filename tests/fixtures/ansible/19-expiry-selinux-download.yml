@@ -1,0 +1,93 @@
+# Synthetic: account expiry, SELinux rules and downloads (v1.25.0).
+# The accepted forms first, then what is refused with a precise reason.
+- name: New resources
+  hosts: all
+  become: true
+  vars:
+    exporter_sha: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  tasks:
+    - name: An account that ends in 2099
+      ansible.builtin.user: { name: guest1, create_home: false, expires: 4070952000 }
+    - name: An account without an end
+      ansible.builtin.user: { name: guest2, create_home: false, expires: -1 }
+    - name: Directory of the site
+      ansible.builtin.file: { path: /srv/site, state: directory, mode: "0755" }
+    - name: Label of the site
+      community.general.sefcontext:
+        target: "/srv/site(/.*)?"
+        setype: httpd_sys_content_t
+    - name: Label the files that exist
+      ansible.builtin.command: restorecon -irv /srv/site
+    - name: Label of the uploads
+      community.general.sefcontext:
+        target: '/srv/site/up\.d/.*\.png'
+        ftype: f
+        setype: httpd_sys_rw_content_t
+        state: present
+    - name: Label the uploads on this file system
+      ansible.builtin.command:
+        argv: [/usr/sbin/restorecon, -R, -x, /srv/site/up.d]
+    - name: An old label goes
+      community.general.sefcontext: { path: "/srv/old(/.*)?", setype: var_t, state: absent }
+    - name: An old label and perhaps an equivalence
+      community.general.sefcontext: { target: "/srv/older(/.*)?", state: absent }
+    - name: Ports of the site
+      community.general.seport:
+        ports: 28080,28100-28110
+        proto: tcp
+        setype: http_port_t
+    - name: A port goes
+      community.general.seport: { ports: [28090], proto: udp, setype: http_port_t, state: absent }
+    - name: Settings from the web
+      ansible.builtin.get_url:
+        url: https://dl.example.com/site.conf
+        dest: /etc/site.conf
+        checksum: "sha256:{{ exporter_sha }}"
+        owner: root
+        group: root
+        mode: "0644"
+    - name: Program archive
+      ansible.builtin.get_url:
+        url: https://dl.example.com/exporter-1.0.tar.gz
+        dest: /opt/exporter-1.0.tar.gz
+        checksum: sha256:0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF
+        timeout: 30
+        mode: "0644"
+
+    - name: An account that ended long ago
+      ansible.builtin.user: { name: guest3, create_home: false, expires: 1422403387 }
+    - name: An end that is no number
+      ansible.builtin.user: { name: guest4, create_home: false, expires: "2099-01-01" }
+    - name: One tree counts as another
+      community.general.sefcontext: { target: /srv/containers, substitute: /var/lib/containers }
+    - name: A label with a level
+      community.general.sefcontext: { target: /srv/secret, setype: var_t, selevel: s0 }
+    - name: No label at all
+      community.general.sefcontext: { target: /srv/none, setype: <<none>> }
+    - name: Labels of everything
+      ansible.builtin.command: restorecon -Rv /
+    - name: An SCTP port
+      community.general.seport: { ports: 28095, proto: sctp, setype: http_port_t }
+    - name: Without a checksum
+      ansible.builtin.get_url: { url: "https://dl.example.com/a", dest: /etc/a }
+    - name: Without encryption
+      ansible.builtin.get_url: { url: "http://dl.example.com/b", dest: /etc/b, checksum: "sha256:{{ exporter_sha }}" }
+    - name: With a checksum file
+      ansible.builtin.get_url: { url: "https://dl.example.com/c", dest: /etc/c, checksum: "sha256:https://dl.example.com/SHA256SUMS" }
+    - name: With another algorithm
+      ansible.builtin.get_url: { url: "https://dl.example.com/d", dest: /etc/d, checksum: "md5:0123456789abcdef0123456789abcdef" }
+    - name: With credentials
+      ansible.builtin.get_url:
+        url: https://dl.example.com/e
+        dest: /etc/e
+        checksum: "sha256:{{ exporter_sha }}"
+        url_username: reader
+        url_password: notarealhash
+    - name: A repository file
+      ansible.builtin.get_url: { url: "https://dl.example.com/x.repo", dest: /etc/yum.repos.d/x.repo, checksum: "sha256:{{ exporter_sha }}" }
+    - name: Into a directory
+      ansible.builtin.get_url: { url: "https://dl.example.com/f", dest: /opt/, checksum: "sha256:{{ exporter_sha }}" }
+    - name: Unpack it
+      ansible.builtin.unarchive: { src: /opt/exporter-1.0.tar.gz, dest: /opt, remote_src: true }
+    - name: Unpack a zip file from the web
+      ansible.builtin.unarchive: { src: "https://dl.example.com/x.zip", dest: /opt, remote_src: true }

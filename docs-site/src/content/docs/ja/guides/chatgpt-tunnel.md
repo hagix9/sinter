@@ -187,5 +187,11 @@ ChatGPT からこの tunnel を使える人は全員、同じ targets file に�
   ユーザーごとの認可はありません。
 - 読み取り専用のツール一覧、名前付きターゲットのモデル、必須の `known_hosts`、
   秘密情報の参照の拒否は `sinter mcp` のものそのままです。
+- `sensitive` の印がない平文の秘密は見分けられず、応答に含まれて ChatGPT に届く
+  ことがあります（[セキュリティモデル](/ja/reference/mcp/#セキュリティモデル)）。
+- `sinter serve` には OpenAI のクライアントとサービスが必要です。この接続が
+  OpenAI のものだからです。Sinter のほかの部分には必要ありません。`sinter mcp` は、
+  読み取り専用のツールも [Tunnel Apply](/ja/guides/tunnel-apply/) も、外部の
+  サービスなしで、ローカルの MCP クライアントから stdio で使えます。
 - このガイドは企業のセキュリティレビューではありません。組織としてのレビューは
   別の判断です。

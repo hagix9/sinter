@@ -361,7 +361,8 @@ was refused. RHEL was not verified.
 
 - **Aging and expiry** (shadow fields 3–8: last change, minimum, maximum,
   warning, inactive, expiry) are carried and restored with
-  `password_aging`. An **expired account stays expired** and a
+  `password_aging`. An **expired account stays expired** (from v1.25.0 the recipe
+  says `expires: expired` for it, not the day in the past) and a
   password-expired account stays password-expired.
 - **Sinter never unlocks an account.** A target account locked with a
   different hash and a desired `password_locked: false` is refused.

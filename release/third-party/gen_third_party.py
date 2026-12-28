@@ -114,8 +114,10 @@ def alternatives(expr):
     return alts
 
 
-def cargo_metadata(repo, target):
+def cargo_metadata(repo, target, features=()):
     cmd = ["cargo", "metadata", "--locked", "--offline", "--format-version", "1", "--filter-platform", target]
+    if features:
+        cmd += ["--features", ",".join(features)]
     r = subprocess.run(cmd, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if r.returncode != 0:
         sys.stderr.write(r.stderr.decode("utf-8", "replace")[-2000:])

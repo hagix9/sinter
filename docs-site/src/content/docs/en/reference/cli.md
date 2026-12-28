@@ -33,7 +33,10 @@ See [Core MCP](/en/reference/mcp/) for the `mcp` subcommand and `--targets-file`
 subcommand, and [Resource Plugins](/en/reference/resource-plugins/) for
 `sinter plugin list`, `verify`, `install`, `remove`, `describe` and, from
 v1.19.0, the third-party `update`, `permit`, `unpermit` and `publisher`
-commands and `--unsigned` / `--dev-plugins`.
+commands and `--unsigned` / `--dev-plugins`. `--api` of `validate`, `plan` and `audit`
+exists only in a Sinter built with the feature `api`, and that of `apply` only with
+`api-emulator-write`, for an AWS Emulator on the same machine:
+[Plugins for External HTTPS APIs](/en/guides/api-plugins/#compare-a-service-with-a-recipe).
 `sinter serve` (from v1.14.0) is described in
 [ChatGPT via the Secure MCP Tunnel](/en/guides/chatgpt-tunnel/), and its named
 profiles (`serve --name`, `serve list|check --all|start|stop|status`, since v1.17.0)
@@ -134,28 +137,70 @@ runs `systemctl daemon-reload` on the system manager before the service or
 handler that needs it, and at the end of a successful apply; see
 [service](/en/reference/resources/service/#automatic-manager-synchronization).
 
-### One apply per host at a time
+### The host lock of apply
 
-**`sinter apply` does not lock the host.** Nothing in Sinter stops a second apply, started from the
-same or another machine, from changing the same host while the first is running. The result can be
-a mixture of two recipes, or a handler that runs in the middle of the other apply.
+*From v1.25.0.* `sinter apply`, `sinter backup restore` and `sinter runner` take a **lock on the
+managed host** before they change it and hold it until their last command, handlers included. The
+lock is on the host itself, so it works whichever machine, name, address or inventory is used, and
+also for applies requested over MCP or the Tunnel, which the runner carries out. A run that meets the
+lock is refused **before any change**, with exit code 3. `plan`, `audit` and `backup list` take no lock.
 
-- **Run applies to one host one after the other.** Count every place that starts one: terminals,
-  Jenkins and other CI jobs, orchestrators such as TasukiFlow, scheduled jobs and
-  `sinter runner`. Let one place be in charge of each host, or give its jobs a queue per host.
-- **One host can have several names.** A host name, an IP address, an SSH alias and names in
-  different inventories may all be the same machine. Queue by the machine, not by the name.
-- **The other protections do not cover this.** `sinter runner` has a
-  [host lock](/en/guides/tunnel-apply/#starting-and-stopping-the-runner), but only between runners
-  that share its lock directory, and only per pinned host key; `sinter apply` ignores it. An
-  approval cannot be used twice, but two different approvals can run at once.
-- **After a lost connection, a killed `sinter` or exit 6 (indeterminate), a command may still be
-  running on the host.** Check on the host that no package operation, service change or other
-  command of that apply is left before anything else changes it.
-- **Do not repeat such an apply automatically.** Look at the host, run `plan` again, then decide.
-  A plan or approval from before does not describe the host any more.
+**The host lock is not complete mutual exclusion:**
 
-Applies to different hosts do not disturb each other and may run at the same time.
+- Runs as root exclude each other. Runs of the same ordinary account exclude each other.
+- While a run as root is active, a run that an ordinary account starts later is refused as a rule.
+- A run as root that starts while an ordinary account's run is active is **NOT** excluded.
+- Runs of different ordinary accounts do **NOT** exclude each other.
+- The lock was added in v1.25.0: an older Sinter is not detected, in either direction.
+- Other tools and manual work are not excluded.
+
+An ordinary account can therefore not use this lock to hold up the configuration management of root. Give one host to one
+account, or run the applies of different accounts one after the other.
+
+Applies to different hosts do not disturb each other and may run at the same time. In a bundle,
+each recipe takes the lock for itself and releases it at its end; another apply can come in between.
+
+| Option (`apply`, `backup restore`) | Meaning |
+|---|---|
+| `--host-lock-wait SECONDS` | Wait for a run that is active, 0 to 3600 seconds; 0 (refuse at once) is the default |
+| `--allow-no-host-lock` | Go on without a lock on a host that **cannot give one**, for this run only. The run says so. It does not help against the other refusals |
+
+With `--format json` the error carries a `code`:
+
+| `error.code` | Exit | Meaning | What to do |
+|---|---|---|---|
+| `host_lock_busy` | 3 | Another apply or restore is active; the message names its run and process | Try again later, or `--host-lock-wait` |
+| `host_lock_unfinished` | 3 | An earlier run was cut off, and a command of it may still be running | Look on the host; see below |
+| `host_lock_unavailable` | 3 | The host cannot give a lock: no `flock` (package util-linux), or sshd allows one session only (`MaxSessions 1`) | Correct that, or `--allow-no-host-lock` |
+| `host_lock_unsafe` | 3 | The lock's directory or files are not as Sinter makes them | Find out who changed them |
+| `handlers_owed_unknown` | 3 | The record of [handlers that are owed](/en/concepts/execution-model/#handlers-of-an-apply-that-stopped) cannot be read (`apply` only) | Look at the directory it is in. `no-machine-id`: run `systemd-machine-id-setup` on the host, or go on without a record with `--allow-no-host-lock` |
+| `host_lock_lost` | 6 | The lock was lost during the run. Nothing more was changed, the result is not known | Look at the host, then `plan` again |
+
+- **After a lost connection or a killed `sinter`** a command can go on running on the host. The next
+  apply is then refused (`host_lock_unfinished`) until the host shows that nothing of that run is
+  left: it was restarted, the login session of that run has ended, or its processes have. Time alone
+  never opens it. When you have made sure on the host that nothing is left, remove the record that the
+  message names, or restart the host. Sinter has no option for that.
+- **Over SSH this normally clears itself** when the command has ended, because the host sees the end of
+  the login session (not on EL 8). A run **on the host itself** as a systemd service has no login
+  session: if it is stopped or killed while a command runs, also by `systemctl stop`, the record stays
+  until you remove it or restart the host. The same holds for a cron job whose processes were all
+  killed. For unattended runs, prefer an apply over SSH, or let the service finish. CI systems were
+  not measured: a runner that applies over SSH should behave as SSH does, one that applies to its own
+  machine as a service does.
+- **When the network fails without closing the connection**, the host does not notice at once: the lock
+  stays held (`host_lock_busy`) until its sshd gives the connection up, which can take a long time.
+  `ClientAliveInterval` in the host's `sshd_config` makes that sooner. To end it by hand, look at the
+  process that the message names and end its login session (`loginctl terminate-session`).
+- **A left-over lock file is not a lock.** `/run/sinter-apply/apply.lock` (root) and the files in
+  `~/.sinter-apply` (ordinary accounts) stay after a run. Do not delete them while a run is active.
+- **Do not repeat an apply with exit 6 automatically.** Look at the host, run `plan` again, then
+  decide. An approval whose apply was refused by the lock is spent; make a new one.
+
+- **Update every machine that applies to a host** before you rely on the lock: Sinter up to v1.24.0
+  neither takes nor sees it. Until then run applies to one host one after the other, or give the jobs
+  a queue per host.
+- **Work that a command handed to another service**, such as a systemd job, is not covered either.
 
 ### --accept-risk (*v1.22.0+*)
 
@@ -698,6 +743,7 @@ or an unknown format.
 
 ```sh
 sinter convert ansible <PLAYBOOK> --output <RECIPE> [--report <REPORT>]
+                       [--firewalld-plugin [--plugin-root <DIR>]]
 ```
 
 Converts the tasks and handlers of the first play of an Ansible playbook into a
@@ -706,7 +752,9 @@ JSON report (default: `<RECIPE>.convert.json`). Works offline: no host is contac
 nor Jinja2 is run. Both files are new; an existing file is never overwritten.
 Exit 0: everything converted; 2: input or output refused, nothing written; 4: both
 files written, but some items are partial or not converted; 5: a file could not be
-written or the generated recipe did not load. See
+written or the generated recipe did not load. With `--firewalld-plugin` (since v1.25.0)
+tasks of the `firewalld` module become resources of the plugin `firewalld` 0.3.0, which must be
+installed (exit 2 if it is not); `--plugin-root` names another plugin root. See
 [Convert an Ansible playbook](/en/guides/convert-ansible/).
 
 ## secrets
@@ -2014,7 +2062,8 @@ else the default one; for a store that a recipe names, give `--store`. `list`
 only reads, and shows no content.
 
 `restore` puts **one file or symbolic link** back, with its owner, mode, times,
-ACL and other attributes. Without `--from` it takes the newest copy below
+ACL and other attributes. The SELinux label is not taken from the copy: a file that exists keeps
+its label, a missing one gets the type of the policy (*v1.25.0+*). Without `--from` it takes the newest copy below
 `latest/`. `--from` names any copy on the host, of any layout, also those of
 earlier versions. A directory is not restored; the message gives the `cp -a`
 command.
@@ -2051,6 +2100,8 @@ command.
   between the replacement and the last check, the new file stays. It is valid
   for `visudo`, but the access of your account was not checked. If `sudo` no
   longer works, see [below](#if-sudo-does-not-work-after-a-restore).
+- From v1.25.0 it takes the [lock of the host](#the-host-lock-of-apply) after your answer and
+  before the first change, with the options `--host-lock-wait` and `--allow-no-host-lock`.
 - **No service is reloaded or restarted.** Do that yourself, and correct the
   recipe too: the next `apply` writes what the recipe says.
 - Without a terminal: `sinter backup restore PATH HOST --mode auto`. With
@@ -2451,9 +2502,10 @@ With `-dd`, the `known/` prefix shows whether the resource's current state was f
 observed (`known`) or is partly unknown (`unknown`). Handlers, when they run,
 are listed at the end under `handlers:`; handlers queued but not executed
 appear under `pending handlers`: in a `plan` those `apply` will run, in an
-`apply` that stopped those that did not run. **The next `apply` does not make up
-for the latter**: the file they belong to already matches then, so nothing
-notifies them. Do by hand what they do (for example `systemctl reload nginx`).
+`apply` that stopped those that did not run. From v1.25.0 the line says whether
+**the next `apply` makes up for them** ([how](/en/concepts/execution-model/#handlers-of-an-apply-that-stopped));
+do by hand what the others do (for example `systemctl reload nginx`). What earlier
+runs owe is listed under `handlers owed since an earlier change:`.
 
 When a file's content changes together with its mode, owner or group, the line
 of the `plan` says so too: `also changes: mode 0600 -> 0644`.
@@ -2552,17 +2604,16 @@ only counted there; one that did not is shown with what was expected and observe
 |--------|---------|
 | `PASS` | A declared [check](/en/reference/recipe-format/#checks-v1230) found what it expects. |
 | `UNHEALTHY` | It found something else. Exit 7, like drift; `status: unhealthy` when nothing drifted. |
-| `NOT_CONFIRMED` | It could not be established: no permission, a missing program, an answer that failed or may be incomplete. Exit 0, or 8 with `--audit-policy strict`. |
+| `NOT_CONFIRMED` | It could not be established: no permission, a missing program, an answer that failed or may be incomplete. Exit 0, or 8 with `--audit-policy strict`; always 8 for `owed_handler` (*v1.25.0+*). |
 | `ERROR` | The observation could not be made at all, for example because the connection was lost. Exit 6. |
 
 `NOT_CONFIRMED <service> [loaded_config]` needs no declaration. A file, template,
 `file_merge` or `ini_file` notifies a `service` handler, the service runs, and the
 file was written after the service last started (`restart`) or last changed state
-(`reload`). This happens when an apply stopped between the file and the handler:
-the next apply finds the file right and does not run the handler, so the service
-keeps its earlier configuration. Restart or reload it, or find out that it was
-done another way. Audit never restarts or reloads, and Sinter does not run the
-lost handler later by itself. Times are not proof, so know the limits:
+(`reload`). This happens when the file was changed by something else, or when an
+apply stopped between the file and the handler. Restart or reload the service, or find out that it was
+done another way. Audit never restarts or reloads, and this finding alone never
+makes an apply do so. Times are not proof, so know the limits:
 
 - **Shown although the service is up to date:** the process was told directly
   (`kill -HUP`), the program watches its files, or the file was written again
@@ -2572,9 +2623,36 @@ lost handler later by itself. Times are not proof, so know the limits:
   `notify`, its handler is a command, both happened within the same second, or
   the program refused or ignored the reload.
 
-When it is shown, look at the service (`systemctl status`, its log), test its
+`NOT_CONFIRMED <handler> [owed_handler]` (*v1.25.0+*) is not about times: an apply has
+[recorded](/en/concepts/execution-model/#handlers-of-an-apply-that-stopped) that it changed the resource, and no
+run of the handler since then is on record. The next `apply` runs it. The name `handlers` stands for
+those this recipe does not have, and for a record that cannot be read. An audit that finds one never
+exits 0: without drift, `UNHEALTHY` or an error it exits 8, also without `--audit-policy strict`, and
+JUnit shows a failure. (Only where an ordinary account's host has no machine id, so that no record can
+exist, it stays exit 0.) Without `--sudo` audit
+does not see what root's applies owe.
+
+When `loaded_config` is shown, look at the service (`systemctl status`, its log), test its
 configuration, and reload or restart it when that is safe. For `nginx.site` and
 `apache.vhost` audit establishes what is loaded.
+
+#### `selinux_type`
+
+`NOT_CONFIRMED <path> [selinux_type]` (*v1.25.0+*) appears on hosts with SELinux, beside the
+`PASS` of the resource, when a managed file, directory or link has another SELinux type than the
+policy names for its path and the recipe does not say so. Three questions stay apart:
+
+- **As declared?** The result of the resource. It says nothing about the type, unless
+  `selinux_relabel: true` asks for it; then a difference is drift, and this finding is left out.
+- **The type of the policy?** This finding. It can be on purpose, so it is no drift and exit stays 0 (8 with
+  `--audit-policy strict`). When it is on purpose, declare it with `selinux_fcontext`: then the
+  policy names that type. Otherwise run `restorecon` on the path. Sinter does neither by itself.
+- **Does the service answer?** Only a declared [check](/en/reference/recipe-format/#checks-v1230) such
+  as `http` shows that. A confined service can be refused by a type, and also by a mode, a port or its own
+  configuration.
+
+A type that cannot be compared is shown as `not known`, never left out. Mounts that have one
+label for all files (NFS, a `context=` mount) are left out.
 
 ### How much audit shows
 
@@ -2640,10 +2718,10 @@ Sensitive resources never print raw values: drift details render as
 | 2 | Validation/schema error |
 | 3 | Target connection/capability/security error |
 | 4 | Plan could not be completed safely (from v1.18.0 this includes a plan whose `when` failed for one resource: that resource is `failed`, the rest is still planned) |
-| 5 | Apply failed |
+| 5 | Apply failed; from v1.25.0 also an apply that leaves a handler of its recipe [owed](/en/concepts/execution-model/#handlers-of-an-apply-that-stopped) |
 | 6 | Indeterminate — apply became indeterminate, or audit recorded one or more `ERROR` results (errors dominate drift) |
 | 7 | Audit detected drift, or a check that is `UNHEALTHY`, with no observation errors |
-| 8 | Strict audit policy found at least one not-auditable resource, with no drift or error |
+| 8 | Strict audit policy found at least one not-auditable resource, with no drift or error; from v1.25.0, with every policy: a handler is owed on the host (`owed_handler`) |
 
 ### Audit results in CI (JUnit XML)
 
@@ -2672,17 +2750,20 @@ One test suite is one recipe on one host, one test case one resource or check.
 - Standard output is the XML document only; messages go to standard error. An
   audit that ends with an error (a wrong recipe, a host it cannot reach) still
   writes a document, with an `error`. A wrong option on the command line writes
-  none.
+  none; the file is then empty, which Jenkins counts as one failed test named
+  `[empty]`.
 - The class name of a case is `<host>.<recipe>`, its name `<type> <id>` or
-  `check <type> <name>`, so a CI system can follow one result over several runs.
-  A dot in the recipe name is written `_`. The `loaded_config` notice exists only
+  `check <type> <name>`, so a CI system can follow one result over several runs
+  of the same recipe on the same host.
+  A dot in the recipe name is written `_`. The `loaded_config`, `owed_handler` and `selinux_type` notices exist only
   while there is something to report.
 - No times are written, because Sinter does not measure them per result.
 - What `--skip-recipe` and `--skip-resource` leave out is not in the results; the
   suite property `sinter.excluded` says so.
 
 A Jenkins pipeline. `post { always { … } }` collects the results also when Sinter
-exits non-zero:
+exits non-zero. `site.yaml` names its hosts with `targets`; otherwise add a
+[selector](#selecting-hosts-on-the-command-line) such as `@web`:
 
 ```groovy
 pipeline {
@@ -2703,7 +2784,8 @@ pipeline {
 Two things decide the build here. A non-zero exit code of Sinter fails the `sh`
 step and so the build. The `junit` step marks a build with failed tests as
 unstable; it does not know the exit code. To have drift only mark the build
-unstable, and let everything else fail it, take the exit code yourself:
+unstable, and let everything else fail it, take the exit code yourself. This part
+goes into `steps { … }` in place of the `sh` line, without the `post` block:
 
 ```groovy
 script {
@@ -2773,6 +2855,7 @@ the whole 1.x series. `sinter mcp` is governed by the
 | `handlers` | array | Handler objects for handlers that ran (always empty in `plan`). |
 | `handlers_pending` | array of strings | IDs of notified handlers that did not run. A `plan` lists every notified handler here. |
 | `manager_reloads` | array | Manager reload objects (see below). Always present, possibly `[]`. Additive field. |
+| `handlers_owed` | object | From v1.25.0, only when there is something to say: `state` (`known`; `unknown`: the record on the host cannot be read; `not_recorded`: a run without a host lock), `reason` (string or null) and `entries`, each with `resource` and `handler` (null when this recipe has none; `resource` is also null for a record that stands for several resources), `run`, `result` (`due`, `made_up_for`, `not_needed`, `kept`) and `reason`. A `plan` over MCP does not look and has no such field |
 | `install_weak_deps` | object | From v1.22.0, only with `--install-weak-deps` (additive): `command_line` (boolean) and the resource ids of this host it `applied_to`, those with `nothing_to_install`, and `not_applied` (objects with `id` and `reason`: `apt_target` or `plugin_type`). |
 
 Resource object (`plan` and `apply`):
@@ -2832,10 +2915,10 @@ In `plan`, entries have `phase` `planned`, `execution` `not_run` and
 | Field | Type | Values |
 |-------|------|--------|
 | `mode` | string | `"audit"` |
-| `status` | string | `no_drift` (exit 0 by default; exit 8 is possible with strict policy), `drift` (exit 7), `unhealthy` (exit 7, *v1.23.0+*, only with `checks`), `indeterminate` (exit 6) |
+| `status` | string | `no_drift` (exit 0 by default; exit 8 is possible with strict policy, and with every policy when a check is `owed_handler`, *v1.25.0+*), `drift` (exit 7), `unhealthy` (exit 7, *v1.23.0+*, only with `checks`), `indeterminate` (exit 6) |
 | `summary` | object | Integers `total`, `compliant`, `drifted`, `not_auditable`, `not_applicable`, `errors`. |
 | `resources` | array | One object per resource, in dependency/execution order. |
-| `checks` | array | *v1.23.0+*, only when there is one: `name`, `type`, `declared` (boolean; `false` for `loaded_config`), `status` (`pass`, `unhealthy`, `not_confirmed`, `error`), `subject`, `expected`, `observed`, `reason` (string or null). |
+| `checks` | array | *v1.23.0+*, only when there is one: `name`, `type`, `declared` (boolean; `false` for `loaded_config`, `owed_handler` and `selinux_type`), `status` (`pass`, `unhealthy`, `not_confirmed`, `error`), `subject`, `expected`, `observed`, `reason` (string or null). |
 | `check_summary` | object | With `checks`: integers `total`, `pass`, `unhealthy`, `not_confirmed`, `errors`. |
 
 Resource object (`audit`): `id` (string), `type` (string), `loop_index`

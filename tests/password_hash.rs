@@ -803,6 +803,35 @@ fn an_unreadable_shadow_record_is_an_error_not_a_no_change() {
     }
 }
 
+/// v1.25.0: the account in `SUDO_UID` (`sudo sinter …` on the host).
+#[test]
+fn the_expiry_fence_never_touches_the_caller_of_sudo() {
+    let f = fx("pw-sudo-uid");
+    f.put("pw.age", sha(1).as_bytes());
+    let r = f.user(
+        "      password_aging: { last_change: 20000, min_days: 0, max_days: 90, warn_days: 7, inactive_days: -1, expire_date: 20909 }\n",
+    );
+    let (src, _) = f.src(true);
+    for (uid, refused) in [(Some("990"), true), (Some("991"), false), (None, false)] {
+        let mut t = target().with_executable("/usr/bin/chage");
+        (t.uid, t.gid) = (0, 0);
+        t.accounts.sudo_uid = uid.map(String::from);
+        for mode in [Mode::Plan, Mode::Apply] {
+            let done = run(&r, mode, true, Some(src.clone()), &t);
+            if refused {
+                let text = err_text(done);
+                if mode == Mode::Plan {
+                    assert!(text.contains("the account that called sudo"), "{text}");
+                }
+                assert!(calls(&t).is_empty());
+            } else {
+                assert!(done.is_ok(), "{uid:?}: {:?}", done.err().map(|e| e.message));
+            }
+        }
+        assert_eq!(ran(&t, "chpasswd") > 0, !refused, "{uid:?}");
+    }
+}
+
 #[test]
 fn a_non_local_user_is_refused_and_nothing_is_written() {
     let f = fx("pw-nss");
@@ -1190,4 +1219,41 @@ fn m03_a_failed_chpasswd_after_a_removal_reobserves_the_membership() {
     }
     let n = String::from_utf8_lossy(&notes.borrow()).to_string();
     clean(&f, &[&want], &[n]);
+}
+
+/// Another administrator whose password the same recipe replaces does not
+/// count as one that stays usable.
+#[test]
+fn an_expiry_does_not_count_an_administrator_with_a_declared_hash() {
+    let f = fx("pw-lastadmin");
+    f.put("pw.age", sha(1).as_bytes());
+    let app = "  - id: a\n    type: user\n    with: { name: app, expires: 2027-04-01 }\n";
+    let mut t = target()
+        .with_group("wheel", 10)
+        .with_user("boss", 991, 990, "/home/boss", "/bin/bash")
+        .with_membership("wheel", "app")
+        .with_membership("wheel", "boss")
+        .with_shadow("root", "*")
+        .with_shadow("boss", &sha(2))
+        .with_executable("/usr/bin/chage");
+    (t.uid, t.gid) = (0, 0);
+    // Without the hash boss counts.
+    let rep = run(&f.recipe(app), Mode::Plan, false, None, &t).unwrap();
+    assert_eq!(rep.resources[0].change, Change::Changed);
+    let both = format!("{app}{}", user_res("b", "boss", "secrets/pw.age", ""));
+    let text = match run(
+        &f.recipe(&both),
+        Mode::Apply,
+        false,
+        Some(f.src(true).0),
+        &t,
+    ) {
+        Err(e) => e.message,
+        Ok(rep) => format!("{:?}", rep.resources[0].reason),
+    };
+    assert!(
+        text.contains("no other administrator would stay usable"),
+        "{text}"
+    );
+    assert!(calls(&t).iter().all(|c| !c.contains("chage")));
 }

@@ -1,0 +1,607 @@
+{
+  "complete": false,
+  "items": [
+    {
+      "ids": [
+        "pkg-webapp",
+        "pkg-openssl"
+      ],
+      "index": 1,
+      "kind": "task",
+      "line": 22,
+      "module": "apt",
+      "name": "Package list from a variable",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        },
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "package_list_split",
+          "text": "Ansible installs the list in one transaction; Sinter declares one package resource per name and stops at the first failure."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "dir-srv-www",
+        "dir-srv-www-example",
+        "dir-srv-www-example-static"
+      ],
+      "index": 2,
+      "kind": "task",
+      "line": 26,
+      "module": "file",
+      "name": "Directories",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        },
+        {
+          "code": "parents_not_created",
+          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
+        },
+        {
+          "code": "loop_expanded",
+          "text": "The loop over a literal list was written out: one resource per iteration, in the list's order. Sinter stops at the first one that fails; Ansible runs the remaining iterations."
+        },
+        {
+          "code": "handler_runs_at_end_of_apply",
+          "text": "Sinter runs notified handlers once at the end of apply; Ansible flushes them after pre_tasks, roles/tasks and post_tasks."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "file-srv-www-example-port-txt"
+      ],
+      "index": 3,
+      "kind": "task",
+      "line": 36,
+      "module": "copy",
+      "name": "Text with a number",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "group-ops"
+      ],
+      "index": 4,
+      "kind": "task",
+      "line": 41,
+      "module": "group",
+      "name": "Admin group",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "user-opsa",
+        "user-opsb"
+      ],
+      "index": 5,
+      "kind": "task",
+      "line": 44,
+      "module": "user",
+      "name": "Accounts",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        },
+        {
+          "code": "uid_never_changed",
+          "text": "Ansible renumbers an existing user to the declared uid; Sinter refuses a uid mismatch instead of changing it."
+        },
+        {
+          "code": "loop_expanded",
+          "text": "The loop over a literal list was written out: one resource per iteration, in the list's order. Sinter stops at the first one that fails; Ansible runs the remaining iterations."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "password_not_embedded",
+          "detail": null,
+          "effect": "partial"
+        },
+        {
+          "code": "home_created_for_existing_user",
+          "detail": null,
+          "effect": "partial"
+        }
+      ],
+      "section": "tasks",
+      "status": "partial"
+    },
+    {
+      "ids": [
+        "ini-etc-webapp-limits-ini"
+      ],
+      "index": 6,
+      "kind": "task",
+      "line": 56,
+      "module": "ini_file",
+      "name": "Options of one file",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        },
+        {
+          "code": "ini_strict_reader",
+          "text": "Sinter refuses an INI file it cannot read with certainty (duplicate keys, valueless options, indented keys); Ansible would edit it."
+        },
+        {
+          "code": "loop_expanded",
+          "text": "The loop over a literal list was written out: one resource per iteration, in the list's order. Sinter stops at the first one that fails; Ansible runs the remaining iterations."
+        },
+        {
+          "code": "ini_settings_merged",
+          "text": "The iterations of the loop set several options of one file: they became one ini_file resource with all settings, because a recipe declares each file once."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [
+        "svc-cups",
+        "svc-avahi-daemon",
+        "svc-bluetooth"
+      ],
+      "index": 7,
+      "kind": "task",
+      "line": 64,
+      "module": "systemd",
+      "name": "Flattened list",
+      "notes": [
+        {
+          "code": "systemd_only",
+          "text": "Sinter manages systemd units only."
+        },
+        {
+          "code": "loop_expanded",
+          "text": "The loop over a literal list was written out: one resource per iteration, in the list's order. Sinter stops at the first one that fails; Ansible runs the remaining iterations."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "tasks",
+      "status": "converted"
+    },
+    {
+      "ids": [],
+      "index": 8,
+      "kind": "task",
+      "line": 70,
+      "module": "file",
+      "name": "Filter",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "jinja_template",
+          "detail": "only {{ name }}, {{ name.key }} and {{ name['key'] }} are resolved, no filter or expression",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 9,
+      "kind": "task",
+      "line": 74,
+      "module": "copy",
+      "name": "Expression in a variable",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "jinja_template",
+          "detail": "only {{ name }}, {{ name.key }} and {{ name['key'] }} are resolved, no filter or expression",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 10,
+      "kind": "task",
+      "line": 76,
+      "module": "copy",
+      "name": "Unknown variable",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "jinja_template",
+          "detail": "{{ inventory_value }} is not a literal of the play",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 11,
+      "kind": "task",
+      "line": 78,
+      "module": "copy",
+      "name": "Fact",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "jinja_template",
+          "detail": "{{ ansible_hostname }} is not a literal of the play",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 12,
+      "kind": "task",
+      "line": 80,
+      "module": "copy",
+      "name": "Named like a secret",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "jinja_template",
+          "detail": "{{ db_password }} is named like a secret; use a Sinter secret instead",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 13,
+      "kind": "task",
+      "line": 82,
+      "module": "file",
+      "name": "Octal integer",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "jinja_template",
+          "detail": "{{ octal }} is neither a text, a decimal integer nor a boolean (quote it)",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 14,
+      "kind": "task",
+      "line": 84,
+      "module": "copy",
+      "name": "Boolean in a text",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "jinja_template",
+          "detail": "a list, map or boolean inside a text is not converted",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 15,
+      "kind": "task",
+      "line": 86,
+      "module": "copy",
+      "name": "Text that reads as a list",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "jinja_template",
+          "detail": "{{ listing }} looks like a Python literal",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 16,
+      "kind": "task",
+      "line": 88,
+      "module": "copy",
+      "name": "Statement",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "jinja_template",
+          "detail": "a Jinja2 statement or comment is not evaluated",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 17,
+      "kind": "task",
+      "line": 90,
+      "module": "apt",
+      "name": "One item cannot be converted",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "package_name_spec",
+          "detail": "name; loop item 2",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 18,
+      "kind": "task",
+      "line": 95,
+      "module": "apt",
+      "name": "The same object twice",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "loop_expanded",
+          "text": "The loop over a literal list was written out: one resource per iteration, in the list's order. Sinter stops at the first one that fails; Ansible runs the remaining iterations."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "duplicate_target",
+          "detail": "package",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 19,
+      "kind": "task",
+      "line": 100,
+      "module": "apt",
+      "name": "Empty list",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "loop_not_converted",
+          "detail": "loop: the list is empty, the task does nothing",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 20,
+      "kind": "task",
+      "line": 105,
+      "module": "file",
+      "name": "Other lookup",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "loop_not_converted",
+          "detail": "with_fileglob",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 21,
+      "kind": "task",
+      "line": 110,
+      "module": "file",
+      "name": "Loop with an index",
+      "notes": [],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "loop_not_converted",
+          "detail": "loop_control other than label and loop_var",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [],
+      "index": 22,
+      "kind": "task",
+      "line": 117,
+      "module": "apt",
+      "name": "Loop with a condition",
+      "notes": [
+        {
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
+        },
+        {
+          "code": "loop_expanded",
+          "text": "The loop over a literal list was written out: one resource per iteration, in the list's order. Sinter stops at the first one that fails; Ansible runs the remaining iterations."
+        }
+      ],
+      "play": 1,
+      "reasons": [
+        {
+          "code": "conditional_not_converted",
+          "detail": "only comparisons of the OS family, the distribution or its major version with a literal are converted; write the condition as when: of the resource",
+          "effect": "unconverted"
+        }
+      ],
+      "section": "tasks",
+      "status": "unconverted"
+    },
+    {
+      "ids": [
+        "handler-restart-web"
+      ],
+      "index": 23,
+      "kind": "handler",
+      "line": 124,
+      "module": "service",
+      "name": "restart web",
+      "notes": [
+        {
+          "code": "play_vars_resolved",
+          "text": "A play variable was replaced by the literal the playbook gives it. A value from ansible-playbook -e (--extra-vars) would have overridden it and is not known here."
+        }
+      ],
+      "play": 1,
+      "reasons": [],
+      "section": "handlers",
+      "status": "converted"
+    }
+  ],
+  "next_steps": [
+    "sinter validate 11-literals.recipe.yaml",
+    "sinter plan <recipe> --host <test host> (add --sudo when the play used become); review every change",
+    "convert or rewrite every partial and unconverted item by hand before relying on the recipe",
+    "sinter apply, then sinter audit"
+  ],
+  "play_notes": [
+    {
+      "code": "hosts_not_converted",
+      "play": 1,
+      "text": "hosts was not converted to targets; run with --host or add targets for an inventory."
+    },
+    {
+      "code": "vars_not_converted",
+      "play": 1,
+      "text": "Play vars did not become recipe variables: a plain reference to a literal one was replaced by its value, and a task that needs any other is unconverted."
+    },
+    {
+      "code": "run_with_sudo",
+      "play": 1,
+      "text": "The play uses become: run sinter plan, apply and audit with --sudo."
+    }
+  ],
+  "recipe": "11-literals.recipe.yaml",
+  "recipe_sha256": "76bb3e63e62fb8979a194eac7daabbebde5f630c00c92453f55fac84e09f76b9",
+  "schema": "sinter-ansible-convert-report/1",
+  "semantic_notes": [
+    {
+      "code": "candidate_only",
+      "text": "The recipe is a candidate. It was not applied and nothing was contacted. A converted task declares the same end state as the Ansible task; it is not proof that the playbook and the recipe behave the same on every host."
+    },
+    {
+      "code": "no_jinja2",
+      "text": "Jinja2 was never evaluated. Only a plain reference to a literal play variable or to the item of a literal loop was looked up in the playbook; a task with any other Jinja2 is unconverted."
+    },
+    {
+      "code": "fail_fast",
+      "text": "Sinter stops at the first failed resource; Ansible's ignore_errors, rescue and per-host continuation are not reproduced."
+    },
+    {
+      "code": "no_variable_precedence",
+      "text": "Inventories, group_vars, host_vars, variable files and --extra-vars were not read. A play variable is used only when nothing in the playbook can override it."
+    },
+    {
+      "code": "module_resolution",
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe, kernel_blacklist, sefcontext and seport); a local library/ or collection override was not detected."
+    }
+  ],
+  "source": {
+    "file": "11-literals.yml",
+    "sha256": "115d81c28db703db8b527d2281076e089ad4134eabff0fd667e9c316f60b5ca5"
+  },
+  "summary": {
+    "converted": 7,
+    "items": 23,
+    "kinds": {
+      "block": 0,
+      "handler": 1,
+      "import_playbook": 0,
+      "include": 0,
+      "role": 0,
+      "task": 22
+    },
+    "levels": {
+      "confirmed_on_host": "not_checked",
+      "purpose_reached": "not_checked",
+      "same_meaning": 7,
+      "written": 8
+    },
+    "partial": 1,
+    "unconverted": 15
+  },
+  "validation": "passed"
+}

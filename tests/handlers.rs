@@ -261,6 +261,10 @@ resources:
 
 #[test]
 fn missing_service_deferred_in_plan_with_present_package_dep() {
+    // Between the change and the reload of a `systemctl enable` of another test,
+    // systemd reports NeedDaemonReload for every unit, a missing one too; the
+    // plan is then deferred, not refused.
+    let _svc = lock_service();
     let dir = trusted_root("service-deferred");
     let recipe = write_recipe(
         &dir,
@@ -298,10 +302,12 @@ resources:
 "#,
     );
     let err = try_run_recipe_target(&recipe2, Mode::Plan, false, None);
-    assert!(
-        err.is_err(),
-        "missing service without dep must be plan error"
-    );
+    if let Ok(r) = err {
+        panic!(
+            "missing service without dep must be plan error, got {:?}",
+            find(&r, "svc").reason
+        );
+    }
 }
 
 #[test]
@@ -312,6 +318,7 @@ fn service_failed_unit_is_not_clean_stopped() {
         skip_or_fail("requires systemd and passwordless sudo to create a genuine failed unit");
         return;
     }
+    let _svc = lock_service();
     let unit = "sinter-r4-failed-unit.service";
     let unit_path = format!("/etc/systemd/system/{}", unit);
     // Create a real failing oneshot unit and put it into ActiveState=failed.

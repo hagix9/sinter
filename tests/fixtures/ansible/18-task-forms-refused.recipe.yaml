@@ -1,0 +1,40 @@
+# Candidate Sinter recipe converted from an Ansible playbook by `sinter convert ansible`.
+# NOT APPLIED and nothing was contacted. Review it, run `sinter validate`, then
+# `sinter plan` against a test host, before any apply.
+# Source: 18-task-forms-refused.yml (sha256 d662773da061cc2e225e8fefc783a2d6cc4a2bdb4b440fdfa18401a295691905)
+# Report: 18-task-forms-refused.report.json
+# Result: INCOMPLETE: 0 converted, 0 partial, 30 unconverted of 30 items. This recipe does NOT do everything the playbook does.
+# Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
+# Play 1: The play uses become: run sinter plan, apply and audit with --sudo.
+version: 1
+resources: []
+  # [1] 18-task-forms-refused.yml:8 task "Free text" (yum) UNCONVERTED: free_form_arguments
+  # [2] 18-task-forms-refused.yml:10 task "Free text after a value" (yum) UNCONVERTED: free_form_arguments
+  # [3] 18-task-forms-refused.yml:12 task "A key twice" (yum) UNCONVERTED: free_form_arguments
+  # [4] 18-task-forms-refused.yml:14 task "Escapes" (copy) UNCONVERTED: free_form_arguments
+  # [5] 18-task-forms-refused.yml:16 task "Quotes inside a word" (copy) UNCONVERTED: free_form_arguments
+  # [6] 18-task-forms-refused.yml:20 task "Relative mode" (file) UNCONVERTED: unsupported_value (mode)
+  # [7] 18-task-forms-refused.yml:22 task "A class left out" (file) UNCONVERTED: unsupported_value (mode)
+  # [8] 18-task-forms-refused.yml:24 task "X" (file) UNCONVERTED: unsupported_value (mode)
+  # [9] 18-task-forms-refused.yml:28 task "Content into a directory" (copy) UNCONVERTED: dest_is_directory
+  # [10] 18-task-forms-refused.yml:32 task "A text is not a number" (dnf) UNCONVERTED: conditional_not_converted (only comparisons of the OS family, the distribution or its major version with a literal are converted; write the condition as when: of the resource)
+  # [11] 18-task-forms-refused.yml:35 task "Unknown distribution" (dnf) UNCONVERTED: conditional_not_converted (only comparisons of the OS family, the distribution or its major version with a literal are converted; write the condition as when: of the resource)
+  # [12] 18-task-forms-refused.yml:38 task "A registered value" (dnf) UNCONVERTED: conditional_not_converted (only comparisons of the OS family, the distribution or its major version with a literal are converted; write the condition as when: of the resource)
+  # [13] 18-task-forms-refused.yml:43 block "Error handling" UNCONVERTED: block_not_converted
+  # [14] 18-task-forms-refused.yml:45 task "Inside" (dnf) UNCONVERTED: inside_block (block)
+  # [15] 18-task-forms-refused.yml:48 task "Repair" (dnf) UNCONVERTED: inside_block (rescue)
+  # [16] 18-task-forms-refused.yml:50 block "Another user" UNCONVERTED: block_tasks_incomplete
+  # [17] 18-task-forms-refused.yml:53 task "As app" (file) UNCONVERTED: become_user_not_root
+  # [18] 18-task-forms-refused.yml:55 block "Environment" UNCONVERTED: block_not_converted
+  # [19] 18-task-forms-refused.yml:58 task "Behind a proxy" (dnf) UNCONVERTED: inside_block (block)
+  # [20] 18-task-forms-refused.yml:60 block "Unknown condition" UNCONVERTED: block_tasks_incomplete
+  # [21] 18-task-forms-refused.yml:63 task "TLS" (dnf) UNCONVERTED: conditional_not_converted (only comparisons of the OS family, the distribution or its major version with a literal are converted; write the condition as when: of the resource)
+  # [22] 18-task-forms-refused.yml:65 block "Not by default" UNCONVERTED: block_tasks_incomplete
+  # [23] 18-task-forms-refused.yml:68 task "Never" (dnf) UNCONVERTED: tag_never
+  # [24] 18-task-forms-refused.yml:73 task "Two owners" (community.general.sudoers) UNCONVERTED: unsupported_value (group)
+  # [25] 18-task-forms-refused.yml:75 task "A list in a text" (community.general.sudoers) UNCONVERTED: unsupported_value (commands)
+  # [26] 18-task-forms-refused.yml:77 task "A file sudo ignores" (community.general.sudoers) UNCONVERTED: unsupported_value (name)
+  # [27] 18-task-forms-refused.yml:79 task "A second line" (community.general.sudoers) UNCONVERTED: unsupported_value (commands)
+  # [28] 18-task-forms-refused.yml:81 task "Outside the directory" (community.general.sudoers) UNCONVERTED: unsupported_value (name)
+  # [29] 18-task-forms-refused.yml:85 task "Remove a key" (lineinfile) UNCONVERTED: lineinfile_regexp_unsupported (Sinter would also remove KEY lines with other blanks, which the regexp does not match)
+  # [30] 18-task-forms-refused.yml:87 task "Comments too" (lineinfile) UNCONVERTED: lineinfile_regexp_unsupported (only ^KEY= , ^KEY\s*= (or [ \t]*, : ) and ^KEY\s / ^KEY\s+ name the lines of one key)

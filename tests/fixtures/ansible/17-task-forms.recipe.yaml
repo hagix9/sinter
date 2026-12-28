@@ -1,0 +1,134 @@
+# Candidate Sinter recipe converted from an Ansible playbook by `sinter convert ansible`.
+# NOT APPLIED and nothing was contacted. Review it, run `sinter validate`, then
+# `sinter plan` against a test host, before any apply.
+# Source: 17-task-forms.yml (sha256 e5a515b38cf5a2517cc77ed18242944ed44ac934ecfbab4d36152d4225fc68f6)
+# Report: 17-task-forms.report.json
+# Result: INCOMPLETE: 14 converted, 2 partial, 0 unconverted of 16 items. This recipe does NOT do everything the playbook does.
+# Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
+# Play 1: Play vars did not become recipe variables: a plain reference to a literal one was replaced by its value, and a task that needs any other is unconverted.
+# Play 1: The play uses become: run sinter plan, apply and audit with --sudo.
+version: 1
+resources:
+  # [1] 17-task-forms.yml:11 task "Install packages" (yum) CONVERTED
+  - id: "pkg-httpd"
+    type: package
+    with:
+      name: "httpd"
+      state: "present"
+  - id: "pkg-mod-ssl"
+    type: package
+    with:
+      name: "mod_ssl"
+      state: "present"
+  # [2] 17-task-forms.yml:14 task "Application directory" (file) CONVERTED
+  - id: "dir-srv-app"
+    type: directory
+    with:
+      path: "/srv/app"
+      owner: "root"
+      group: "root"
+      mode: "0755"
+  # [3] 17-task-forms.yml:16 task "Message of the day" (copy) CONVERTED
+  - id: "file-etc-motd"
+    type: file
+    with:
+      path: "/etc/motd"
+      content: "managed by hand = no"
+      mode: "0644"
+  # [4] 17-task-forms.yml:18 task "Start httpd" (service) CONVERTED
+  - id: "svc-httpd"
+    type: service
+    with:
+      name: "httpd"
+      state: "running"
+      enabled: true
+    depends_on: ["pkg-httpd"]
+    notify: ["handler-restart-httpd"]
+  # [5] 17-task-forms.yml:25 task "Time servers" (template) CONVERTED
+  - id: "file-etc-chrony-d-17-time-conf-j2"
+    type: file
+    with:
+      path: "/etc/chrony.d/17-time.conf.j2"
+      content: "server 192.0.2.10 iburst\n"
+      mode: "0644"
+  # [6] 17-task-forms.yml:30 task "Host names" (blockinfile) CONVERTED
+  - id: "merge-etc-hosts"
+    type: file_merge
+    with:
+      path: "/etc/hosts"
+      merge: "block"
+      marker: "host1"
+      content: "192.0.2.21 host1"
+      create: false
+  - id: "merge-etc-hosts-2"
+    type: file_merge
+    with:
+      path: "/etc/hosts"
+      merge: "block"
+      marker: "host2"
+      content: "192.0.2.22 host2"
+      create: false
+  # [7] 17-task-forms.yml:40 block "Rocky and RHEL" CONVERTED
+  # [8] 17-task-forms.yml:44 task "Repository tools" (dnf) CONVERTED
+  - id: "pkg-dnf-utils"
+    type: package
+    when: "facts.os.id == 'rocky' || facts.os.id == 'rhel'"
+    with:
+      name: "dnf-utils"
+      state: "present"
+  # [9] 17-task-forms.yml:46 block "Newer releases" CONVERTED
+  # [10] 17-task-forms.yml:49 task "Crypto tools" (dnf) CONVERTED
+  - id: "pkg-crypto-policies-scripts"
+    type: package
+    when: "(facts.os.id == 'rocky' || facts.os.id == 'rhel') && facts.os.version_major >= 9 && facts.os.family == 'redhat'"
+    with:
+      name: "crypto-policies-scripts"
+      state: "present"
+  # [11] 17-task-forms.yml:54 task "Backup may run its script" (community.general.sudoers) CONVERTED
+  - id: "file-etc-sudoers-d-allow-backup"
+    type: file
+    with:
+      path: "/etc/sudoers.d/allow-backup"
+      content: "backup ALL=NOPASSWD: /usr/local/bin/backup\n"
+      mode: "0440"
+      validate: { program: "/usr/sbin/visudo", args: ["-cf"] }
+  # [12] 17-task-forms.yml:59 task "Operators with their own password" (community.general.sudoers) CONVERTED
+  - id: "file-etc-sudoers-d-operators"
+    type: file
+    with:
+      path: "/etc/sudoers.d/operators"
+      content: "Defaults:%operators !requiretty\n%operators web01=(www)NOEXEC:SETENV: /usr/bin/systemctl reload httpd, /usr/bin/journalctl\n"
+      mode: "0440"
+      validate: { program: "/usr/sbin/visudo", args: ["-cf"] }
+  # [13] 17-task-forms.yml:71 task "Old rule" (community.general.sudoers) CONVERTED
+  - id: "file-etc-sudoers-d-old-rule"
+    type: file
+    with:
+      path: "/etc/sudoers.d/old-rule"
+      state: "absent"
+  # [14] 17-task-forms.yml:75 task "SELinux at boot" (lineinfile) PARTIAL: lineinfile_key_match_wider (the regexp misses KEY lines with other blanks before the separator, and Ansible then adds a second line; Sinter takes them for the same key and changes that line)
+  - id: "merge-etc-selinux-config"
+    type: file_merge
+    with:
+      path: "/etc/selinux/config"
+      merge: "key_value"
+      key: "SELINUX"
+      value: "enforcing"
+      separator: "="
+      create: false
+  # [15] 17-task-forms.yml:77 task "Listen address" (lineinfile) PARTIAL: lineinfile_key_match_wider (the regexp misses KEY lines with other blanks before the separator, and Ansible then adds a second line; Sinter takes them for the same key and changes that line)
+  - id: "merge-etc-app-conf"
+    type: file_merge
+    with:
+      path: "/etc/app.conf"
+      merge: "key_value"
+      key: "Listen"
+      value: "8080"
+      separator: " "
+      create: false
+handlers:
+  # [16] 17-task-forms.yml:80 handler "restart httpd" (service) CONVERTED
+  - id: "handler-restart-httpd"
+    type: service
+    service: "httpd"
+    action: restart

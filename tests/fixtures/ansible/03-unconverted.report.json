@@ -13,7 +13,7 @@
       "reasons": [
         {
           "code": "unsupported_module",
-          "detail": null,
+          "detail": "a command is never converted; use a declarative resource, or write a command resource with a guard (creates, removes) yourself",
           "effect": "unconverted"
         }
       ],
@@ -32,7 +32,7 @@
       "reasons": [
         {
           "code": "unsupported_module",
-          "detail": null,
+          "detail": "a command is never converted; use a declarative resource, or write a command resource with a guard (creates, removes) yourself",
           "effect": "unconverted"
         }
       ],
@@ -50,8 +50,8 @@
       "play": 1,
       "reasons": [
         {
-          "code": "unsupported_module",
-          "detail": null,
+          "code": "copy_src_not_found",
+          "detail": "no file at templates/<src> or <src> beside the playbook",
           "effect": "unconverted"
         }
       ],
@@ -70,7 +70,7 @@
       "reasons": [
         {
           "code": "lineinfile_regexp_unsupported",
-          "detail": "only ^KEY\\s*= (or [ \\t]*, : ) and ^KEY\\s / ^KEY\\s+ name exactly the lines of one key",
+          "detail": "only ^KEY= , ^KEY\\s*= (or [ \\t]*, : ) and ^KEY\\s / ^KEY\\s+ name the lines of one key",
           "effect": "unconverted"
         }
       ],
@@ -86,16 +86,17 @@
       "line": 19,
       "module": "file",
       "name": "Remove a path of unknown kind",
-      "notes": [
+      "notes": [],
+      "play": 1,
+      "reasons": [
         {
-          "code": "file_regular_only",
-          "text": "Sinter's file resource acts on a regular file only and fails when the path is a directory, a symbolic link or another object; Ansible's file module would act on it."
+          "code": "removes_regular_file_only",
+          "detail": "Ansible removes whatever is at the path, also a directory with everything in it or a symbolic link; Sinter removes a regular file and stops with an error at anything else. For a link, write a link resource with state: absent",
+          "effect": "partial"
         }
       ],
-      "play": 1,
-      "reasons": [],
       "section": "tasks",
-      "status": "converted"
+      "status": "partial"
     },
     {
       "ids": [
@@ -179,10 +180,6 @@
       "name": "Create only if missing",
       "notes": [
         {
-          "code": "parents_not_created",
-          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
-        },
-        {
           "code": "new_file_mode_default",
           "text": "No mode was declared: the mode of a newly created file or directory is each tool's default. Declare mode to make it explicit."
         }
@@ -211,10 +208,6 @@
         {
           "code": "validate_converted",
           "text": "validate was converted from Ansible's '<program> <arguments> %s' form: Sinter runs the same argv (no shell) with its staged file as the last argument and publishes only on exit 0. Sinter's default timeout of 300 seconds applies."
-        },
-        {
-          "code": "parents_not_created",
-          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
         },
         {
           "code": "new_file_mode_default",
@@ -350,23 +343,24 @@
       "status": "unconverted"
     },
     {
-      "ids": [],
+      "ids": [
+        "pkg-git"
+      ],
       "index": 17,
       "kind": "task",
       "line": 68,
       "module": "apt",
       "name": "Free-form arguments",
-      "notes": [],
-      "play": 1,
-      "reasons": [
+      "notes": [
         {
-          "code": "free_form_arguments",
-          "detail": null,
-          "effect": "unconverted"
+          "code": "package_backend_by_target",
+          "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
         }
       ],
+      "play": 1,
+      "reasons": [],
       "section": "tasks",
-      "status": "unconverted"
+      "status": "converted"
     },
     {
       "ids": [],
@@ -393,28 +387,19 @@
       "status": "unconverted"
     },
     {
-      "ids": [],
+      "ids": [
+        "file-etc-sym-conf"
+      ],
       "index": 19,
       "kind": "task",
       "line": 75,
       "module": "copy",
       "name": "Symbolic mode",
-      "notes": [
-        {
-          "code": "parents_not_created",
-          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
-        }
-      ],
+      "notes": [],
       "play": 1,
-      "reasons": [
-        {
-          "code": "unsupported_value",
-          "detail": "mode",
-          "effect": "unconverted"
-        }
-      ],
+      "reasons": [],
       "section": "tasks",
-      "status": "unconverted"
+      "status": "converted"
     },
     {
       "ids": [],
@@ -480,7 +465,7 @@
       "reasons": [
         {
           "code": "sysctl_absent_file_differs",
-          "detail": "/etc/sysctl.conf",
+          "detail": "Ansible removes the line from /etc/sysctl.conf; Sinter removes only its own file in /etc/sysctl.d, so a line there still counts at the next boot. Remove it with file_merge",
           "effect": "partial"
         },
         {
@@ -566,7 +551,7 @@
       "reasons": [
         {
           "code": "jinja_template",
-          "detail": "arguments",
+          "detail": "{{ web_package }} is not a literal of the play",
           "effect": "unconverted"
         }
       ],
@@ -707,7 +692,7 @@
     }
   ],
   "recipe": "03-unconverted.recipe.yaml",
-  "recipe_sha256": "8df6a569d1930902b41eac3207c9316df1adf7d7eafe983e590e37dca63f2b55",
+  "recipe_sha256": "75b412affb9123d052e32cb9398defcc3fa189f6c5e2e0e8983fe1f31ebf6f68",
   "schema": "sinter-ansible-convert-report/1",
   "semantic_notes": [
     {
@@ -716,7 +701,7 @@
     },
     {
       "code": "no_jinja2",
-      "text": "Jinja2 was never evaluated and no variable was resolved; any task that uses them is unconverted."
+      "text": "Jinja2 was never evaluated. Only a plain reference to a literal play variable or to the item of a literal loop was looked up in the playbook; a task with any other Jinja2 is unconverted."
     },
     {
       "code": "fail_fast",
@@ -724,11 +709,11 @@
     },
     {
       "code": "no_variable_precedence",
-      "text": "Ansible's variable precedence, inventories, group_vars and host_vars were not read."
+      "text": "Inventories, group_vars, host_vars, variable files and --extra-vars were not read. A play variable is used only when nothing in the playbook can override it."
     },
     {
       "code": "module_resolution",
-      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe and kernel_blacklist); a local library/ or collection override was not detected."
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe, kernel_blacklist, sefcontext and seport); a local library/ or collection override was not detected."
     }
   ],
   "source": {
@@ -736,7 +721,7 @@
     "sha256": "bbdc76122e7fa24a9289ff046aea075cb4c99f6302404734227c759da0fc69da"
   },
   "summary": {
-    "converted": 2,
+    "converted": 3,
     "items": 31,
     "kinds": {
       "block": 0,
@@ -746,8 +731,14 @@
       "role": 0,
       "task": 31
     },
-    "partial": 1,
-    "unconverted": 28
+    "levels": {
+      "confirmed_on_host": "not_checked",
+      "purpose_reached": "not_checked",
+      "same_meaning": 3,
+      "written": 5
+    },
+    "partial": 2,
+    "unconverted": 26
   },
   "validation": "passed"
 }

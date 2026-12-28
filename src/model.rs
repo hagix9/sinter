@@ -1281,7 +1281,7 @@ fn secret_writes_of(
             // does not track; when one is secret, its files are unresolved
             // within the area of the type (audit A-04, `backup::Area`).
             "hostname" | "locale" | "timezone" | "tuned" | "crypto_policy" | "nm_connection"
-            | "dnf_module" | "selinux_boolean"
+            | "dnf_module" | "selinux_boolean" | "selinux_fcontext" | "selinux_port"
                 if secret =>
             {
                 push(&mut out, None)
@@ -2224,12 +2224,21 @@ fn validate_declaration_shape_inner(
                         .is_some_and(|v| value_references_sensitive_var(v, sensitive_var_names)),
             )?;
             require_content_type(&d.with, ctx)?;
+            crate::fetch::check_declaration(&d.with, ctx)?;
+            if field_sensitive("url") && !d.sensitive {
+                return Err(SinterError::schema(format!(
+                    "{}: {}",
+                    ctx,
+                    crate::fetch::SENSITIVE_URL
+                )));
+            }
             if let Some(v) = d.with.get("validate") {
                 validate_validate_spec(v, ctx)?;
             }
         }
         "directory" => {
             validate_with_fields(&d.with, DIR_FIELDS, ctx)?;
+            crate::unpack::check_declaration(&d.with, ctx)?;
             validate_on_conflict(&d.with, ctx)?;
             validate_selinux_relabel(&d.with, ctx)?;
             validate_path_state(&d.with, "directory", ctx)?;
@@ -2470,6 +2479,20 @@ fn validate_declaration_shape_inner(
                 field_sensitive("name"),
             )?;
             require_static_string_field(&d.with, "name", ctx, field_sensitive("name"))?;
+        }
+        "selinux_fcontext" => {
+            validate_with_fields(&d.with, crate::selinux_rules::FCONTEXT_FIELDS, ctx)?;
+            let redact = field_sensitive("target") || field_sensitive("setype");
+            crate::selinux_rules::FcontextSpec::check_literals(&d.with, ctx, redact)?;
+            require_static_string_field(&d.with, "target", ctx, redact)?;
+        }
+        "selinux_port" => {
+            validate_with_fields(&d.with, crate::selinux_rules::PORT_FIELDS, ctx)?;
+            let redact = field_sensitive("port") || field_sensitive("setype");
+            crate::selinux_rules::PortSpec::check_literals(&d.with, ctx, redact)?;
+            if let Some(Value::Str(s)) = d.with.get("port") {
+                require_static_identifier_string(s, "port", ctx, redact)?;
+            }
         }
         "timezone" => {
             validate_with_fields(&d.with, crate::timezone::FIELDS, ctx)?;
@@ -3554,6 +3577,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                         validate_on_conflict(&r.with, &resource_ctx)?;
                         validate_selinux_relabel(&r.with, &resource_ctx)?;
                         crate::restore_recipe::validate_source_host(&r.with, &resource_ctx)?;
+                        crate::fetch::check_declaration(&r.with, &resource_ctx)?;
                         if let Some(v) = r.with.get("validate") {
                             validate_validate_spec(v, &resource_ctx)?;
                         }
@@ -3573,6 +3597,9 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                         })?;
                         Ok(path)
                     })?;
+                    if let Some(p) = path.as_deref().filter(|_| crate::fetch::declares(&r.with)) {
+                        crate::fetch::check_path(&resource_ctx, p)?;
+                    }
                     fr.path = path;
                     validate_file_common(
                         &r.with,
@@ -3624,6 +3651,7 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                 "directory" => {
                     staged(&mut stage, Stage::ValueFree, || {
                         validate_with_fields(&r.with, DIR_FIELDS, &resource_ctx)?;
+                        crate::unpack::check_declaration(&r.with, &resource_ctx)?;
                         validate_on_conflict(&r.with, &resource_ctx)?;
                         validate_selinux_relabel(&r.with, &resource_ctx)
                     })?;
@@ -3641,6 +3669,9 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                         })?;
                         Ok(path)
                     })?;
+                    if let Some(p) = path.as_deref().filter(|_| crate::unpack::declares(&r.with)) {
+                        crate::unpack::check_path(&resource_ctx, p)?;
+                    }
                     fr.path = path;
                 }
                 "link" => {
@@ -4281,6 +4312,65 @@ fn freeze_in_budget(mut state: LoadState, entry: &Path, overrides: &VarOverrides
                                         name, owner, r.id
                                     )
                                 }));
+                            }
+                        }
+                    }
+                }
+                "selinux_fcontext" | "selinux_port" => {
+                    use crate::selinux_rules::{
+                        FcontextSpec, PortSpec, FCONTEXT_FIELDS, PORT_FIELDS,
+                    };
+                    let port = r.type_ == "selinux_port";
+                    let field = if port { "port" } else { "target" };
+                    let redact = field_sensitive(field) || field_sensitive("setype");
+                    staged(&mut stage, Stage::ValueFree, || {
+                        let fields = if port { PORT_FIELDS } else { FCONTEXT_FIELDS };
+                        validate_with_fields(&r.with, fields, &resource_ctx)?;
+                        if port {
+                            PortSpec::check_literals(&r.with, &resource_ctx, redact)
+                        } else {
+                            FcontextSpec::check_literals(&r.with, &resource_ctx, redact)
+                        }
+                    })?;
+                    // `target` / `port` is static: resolved here and held to
+                    // its grammar before any target is reached. What it is
+                    // the rule of is owned by one resource.
+                    let owned = staged_field(&mut stage, &tol, field, || {
+                        let mut resolved = r.with.clone();
+                        // `port` may be a number, or a variable that is one.
+                        let v = static_value(&r.with, field, &scope, &resource_ctx, redact)?;
+                        resolved.insert(field.to_string(), v);
+                        // `setype` may be known only later.
+                        if !matches!(r.with.get("setype"), None | Some(Value::Null)) {
+                            resolved.insert("setype".to_string(), Value::Str("x".to_string()));
+                        }
+                        Ok(if port {
+                            let s = PortSpec::from_values(&resolved, &resource_ctx, redact)?;
+                            format!("{} port {}", s.protocol, s.ports.text())
+                        } else {
+                            let s = FcontextSpec::from_values(&resolved, &resource_ctx, redact)?;
+                            format!("{} ({})", s.target, s.file_type())
+                        })
+                    })?;
+                    if let Some(owned) = owned {
+                        if let Some(owner) = account_name_owner
+                            .insert((r.type_.clone(), owned.clone()), r.id.clone())
+                        {
+                            if !ownership_may_depend_on_values(&tol, &peer_refs, field, &owner) {
+                                stage = Stage::Ownership {
+                                    field,
+                                    peer: owner.clone(),
+                                };
+                                return Err(SinterError::schema(format!(
+                                    "conflicting ownership of {} by resources {} and {}",
+                                    if redact {
+                                        "an SELinux rule".to_string()
+                                    } else {
+                                        format!("the SELinux rule for {}", owned)
+                                    },
+                                    owner,
+                                    r.id
+                                )));
                             }
                         }
                     }
@@ -6166,6 +6256,41 @@ fn validate_changed_when_fields(e: &Expr, ctx: &str, sensitive: bool) -> Result<
     }
 }
 
+/// The value of `key` as the recipe alone gives it: no facts, no registers,
+/// nothing sensitive.
+fn static_value(
+    with: &BTreeMap<String, Value>,
+    key: &str,
+    scope: &Scope,
+    ctx: &str,
+    sensitive: bool,
+) -> Result<Value> {
+    let raw = with.get(key).unwrap_or(&Value::Null);
+    let ev = eval_value_interpolated(raw, scope).map_err(|e| {
+        if sensitive {
+            SinterError::schema(format!(
+                "{}: {} must be a statically-known string (value redacted): {}",
+                ctx,
+                key,
+                e.category()
+            ))
+        } else {
+            SinterError::schema(format!(
+                "{}: {} must be a statically-known string ({}); facts and registers may not form identifiers",
+                ctx, key, e
+            ))
+        }
+    })?;
+    if ev.sensitive {
+        return Err(SinterError::schema(format!(
+            "{}: {} may not be built from sensitive values",
+            ctx, key
+        )));
+    }
+    ev.val
+        .ok_or_else(|| SinterError::schema(format!("{}: {} must be statically known", ctx, key)))
+}
+
 fn static_string(
     with: &BTreeMap<String, Value>,
     key: &str,
@@ -6190,29 +6315,8 @@ fn static_string(
     if raw.is_null() {
         return Ok(String::new());
     }
-    let ev = eval_value_interpolated(raw, scope).map_err(|e| {
-        if sensitive {
-            SinterError::schema(format!(
-                "{}: {} must be a statically-known string (value redacted): {}",
-                ctx,
-                key,
-                e.category()
-            ))
-        } else {
-            SinterError::schema(format!(
-                "{}: {} must be a statically-known string ({}); facts and registers may not form identifiers",
-                ctx, key, e
-            ))
-        }
-    })?;
-    if ev.sensitive {
-        return Err(SinterError::schema(format!(
-            "{}: {} may not be built from sensitive values",
-            ctx, key
-        )));
-    }
-    match ev.val {
-        Some(Value::Str(s)) => {
+    match static_value(with, key, scope, ctx, sensitive)? {
+        Value::Str(s) => {
             if s.contains('\0') {
                 return Err(SinterError::schema(format!(
                     "{}: {} may not contain NUL bytes",
@@ -6221,15 +6325,11 @@ fn static_string(
             }
             Ok(s)
         }
-        Some(other) => Err(SinterError::schema(format!(
+        other => Err(SinterError::schema(format!(
             "{}: {} must be a string, got {}",
             ctx,
             key,
             other.type_name()
-        ))),
-        None => Err(SinterError::schema(format!(
-            "{}: {} must be statically known",
-            ctx, key
         ))),
     }
 }
@@ -6251,6 +6351,11 @@ pub const FILE_FIELDS: &[&str] = &[
     "state",
     "content",
     "source",
+    // v1.25.0: content the target downloads and checks (`crate::fetch`).
+    "url",
+    "sha256",
+    "max_bytes",
+    "timeout_seconds",
     "owner",
     "group",
     "mode",
@@ -6269,6 +6374,13 @@ pub const DIR_FIELDS: &[&str] = &[
     "group",
     "mode",
     "parents",
+    // v1.25.0: a directory made from an archive (`crate::unpack`).
+    "archive",
+    "sha256",
+    "strip_top",
+    "max_bytes",
+    "max_entries",
+    "timeout_seconds",
     "on_conflict",
     "selinux_relabel",
 ];
@@ -6482,6 +6594,8 @@ pub const USER_FIELDS: &[&str] = &[
     // v1.18.0 MIG-E3 (design `migration-collect-restore.md` §7.3).
     "password_locked",
     "password_aging",
+    // v1.25.0: the expiry of the account (shadow field 8).
+    "expires",
 ];
 
 #[cfg(test)]

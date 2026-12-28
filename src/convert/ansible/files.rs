@@ -16,15 +16,20 @@ use crate::pkgtrust;
 // copy src (design §5.2)
 // ---------------------------------------------------------------------------
 
-/// Resolve a `copy` `src` the way Ansible resolves it for a task of a
-/// playbook (`files/<src>` beside the playbook, then `<src>` in the
-/// playbook's directory; an absolute path as written) and return the
-/// `source` text for the recipe: relative to the recipe's directory, or the
+/// Resolve a `copy` or `template` `src` the way Ansible resolves it for a
+/// task of a playbook (`files/<src>`, for a template `templates/<src>`,
+/// beside the playbook, then `<src>` in the playbook's directory; an absolute
+/// path as written) and return the `source` text for the recipe and the file: relative to the recipe's directory, or the
 /// absolute path as written. Only the found file is looked at: its kind
 /// (without following a final symbolic link) and whether it starts with an
 /// Ansible Vault header, which Ansible would decrypt and Sinter would copy
 /// as it is. Its content never reaches the recipe or the report.
-pub(super) fn copy_source(src: &str, ctl: Option<&Controller>, out: &mut Out) -> Option<String> {
+pub(super) fn copy_source(
+    dir: &str,
+    src: &str,
+    ctl: Option<&Controller>,
+    out: &mut Out,
+) -> Option<(String, PathBuf)> {
     if src.is_empty() {
         out.bad_value("src");
         return None;
@@ -76,8 +81,8 @@ pub(super) fn copy_source(src: &str, ctl: Option<&Controller>, out: &mut Out) ->
     } else {
         let mut v = Vec::new();
         // Ansible does not add files/ again when src already starts with it.
-        if src.split('/').next() != Some("files") {
-            v.push(ctl.playbook_dir.join("files").join(p));
+        if src.split('/').next() != Some(dir) {
+            v.push(ctl.playbook_dir.join(dir).join(p));
         }
         v.push(ctl.playbook_dir.join(p));
         v
@@ -106,7 +111,11 @@ pub(super) fn copy_source(src: &str, ctl: Option<&Controller>, out: &mut Out) ->
         None => {
             out.reasons.push(uncv(
                 "copy_src_not_found",
-                Some("no file at files/<src> or <src> beside the playbook"),
+                Some(if dir == "files" {
+                    "no file at files/<src> or <src> beside the playbook"
+                } else {
+                    "no file at templates/<src> or <src> beside the playbook"
+                }),
             ));
             return None;
         }
@@ -160,8 +169,7 @@ pub(super) fn copy_source(src: &str, ctl: Option<&Controller>, out: &mut Out) ->
             if t.chars()
                 .all(|c| !c.is_control() && c != '{' && c != '}' && c != '\\') =>
         {
-            out.note("copy_src_resolved");
-            Some(t)
+            Some((t, file))
         }
         _ => {
             out.reasons.push(uncv(
@@ -171,6 +179,91 @@ pub(super) fn copy_source(src: &str, ctl: Option<&Controller>, out: &mut Out) ->
             None
         }
     }
+}
+
+/// Largest template read, in bytes.
+const MAX_TEMPLATE: u64 = 256 * 1024;
+
+/// The body of a `template` task that needs no Jinja2 (design §5.19): the
+/// template file itself as `source` when it holds no Jinja2, or its text as
+/// `content` when every expression is a literal reference (§4.3.1). Anything
+/// else is unconverted and the reason names what the template uses.
+pub(super) fn template_body(
+    src: &str,
+    ctx: &mut Ctx,
+    out: &mut Out,
+) -> Option<(&'static str, String)> {
+    let (source, file) = copy_source("templates", src, ctx.ctl, out)?;
+    let mut why = String::new();
+    let body = static_template(&file, &source, ctx, out, &mut why);
+    if body.is_none() {
+        out.reasons.push(uncv("template_not_converted", Some(&why)));
+    }
+    body
+}
+
+fn static_template(
+    file: &Path,
+    source: &str,
+    ctx: &mut Ctx,
+    out: &mut Out,
+    why: &mut String,
+) -> Option<(&'static str, String)> {
+    let mut fail = |detail: &str| {
+        *why = detail.to_string();
+        None
+    };
+    let text = match read_template(file) {
+        Ok(t) => t,
+        Err(why) => return fail(why),
+    };
+    if text.contains('\r') {
+        return fail("the template has carriage returns, which Ansible rewrites");
+    }
+    if text.starts_with("#jinja2:") {
+        return fail("the template sets Jinja2 options in its first line");
+    }
+    if !has_jinja(&text) {
+        out.note("copy_src_resolved");
+        out.note("template_static");
+        return Some(("source", source.to_string()));
+    }
+    match ctx.scope.render(&text) {
+        Ok(t) if crate::discover::classify_content(t.as_bytes()).is_err() => fail(
+            "the text could hold a secret or is not plain text, so it was not copied into the recipe",
+        ),
+        Ok(t) => {
+            out.note("template_rendered");
+            if ctx.scope.used_play_var {
+                out.note("play_vars_resolved");
+            }
+            Some(("content", t))
+        }
+        Err(why) => fail(&why),
+    }
+}
+
+/// The text of a template file; a final symbolic link is not followed.
+fn read_template(p: &Path) -> std::result::Result<String, &'static str> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    const UNREADABLE: &str = "the template could not be read";
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(p)
+        .map_err(|_| UNREADABLE)?;
+    if !f.metadata().map_err(|_| UNREADABLE)?.file_type().is_file() {
+        return Err(UNREADABLE);
+    }
+    let mut buf = Vec::new();
+    f.take(MAX_TEMPLATE + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| UNREADABLE)?;
+    if buf.len() as u64 > MAX_TEMPLATE {
+        return Err("the template is larger than 256 KiB");
+    }
+    String::from_utf8(buf).map_err(|_| "the template is not UTF-8")
 }
 
 /// Whether a regular file starts with Ansible Vault's header. A final
@@ -314,22 +407,25 @@ enum Sep {
 /// A `regexp` that matches exactly the lines Sinter's `key_value` takes for
 /// one key: `^KEY\s*=`, `^KEY[ \t]*=` (and `:` for both), or `^KEY\s` /
 /// `^KEY\s+` for a space separator. `KEY` is `[A-Za-z0-9_-]` with `\.` for a
-/// dot. Anything else (a bare `^KEY`, which also matches longer keys;
-/// `^KEY=`, which misses `KEY = v`; `^#?KEY`, which matches comments; any
-/// other regular expression) is `None`.
-fn key_regexp(r: &str) -> Option<(String, Sep)> {
+/// dot. `^KEY=` and `^KEY ` name fewer lines than Sinter takes for the key
+/// (they miss `KEY = v`): the third value is `false`. Anything else (a bare
+/// `^KEY`, which also matches longer keys; `^#?KEY`, which matches comments;
+/// any other regular expression) is `None`.
+fn key_regexp(r: &str) -> Option<(String, Sep, bool)> {
     let body = r.strip_prefix('^')?;
-    let forms: [(&str, Sep); 6] = [
-        ("\\s*=", Sep::Equals),
-        ("[ \\t]*=", Sep::Equals),
-        ("\\s*:", Sep::Colon),
-        ("[ \\t]*:", Sep::Colon),
-        ("\\s+", Sep::Space),
-        ("\\s", Sep::Space),
+    let forms: [(&str, Sep, bool); 8] = [
+        ("\\s*=", Sep::Equals, true),
+        ("[ \\t]*=", Sep::Equals, true),
+        ("\\s*:", Sep::Colon, true),
+        ("[ \\t]*:", Sep::Colon, true),
+        ("\\s+", Sep::Space, true),
+        ("\\s", Sep::Space, true),
+        ("=", Sep::Equals, false),
+        (" ", Sep::Space, false),
     ];
-    let (key_re, sep) = forms
+    let (key_re, sep, exact) = forms
         .iter()
-        .find_map(|(suffix, sep)| body.strip_suffix(suffix).map(|k| (k, *sep)))?;
+        .find_map(|(suffix, sep, exact)| body.strip_suffix(suffix).map(|k| (k, *sep, *exact)))?;
     let mut key = String::new();
     let mut chars = key_re.chars();
     while let Some(c) = chars.next() {
@@ -345,7 +441,7 @@ fn key_regexp(r: &str) -> Option<(String, Sep)> {
     if key.is_empty() || key.len() > 128 {
         return None;
     }
-    Some((key, sep))
+    Some((key, sep, exact))
 }
 
 /// Split `line` into Sinter's separator and value for `key` and `sep`.
@@ -468,6 +564,8 @@ fn merge_res(
         sensitive: false,
         claim: format!("file_merge:{}\n{}", path, identity),
         slug: path,
+        implied: false,
+        when: None,
     });
 }
 
@@ -557,11 +655,24 @@ pub(super) fn m_lineinfile(a: &Args, out: &mut Out) {
             None => {
                 out.reasons.push(uncv(
                     "lineinfile_regexp_unsupported",
-                    Some("only ^KEY\\s*= (or [ \\t]*, : ) and ^KEY\\s / ^KEY\\s+ name exactly the lines of one key"),
+                    Some("only ^KEY= , ^KEY\\s*= (or [ \\t]*, : ) and ^KEY\\s / ^KEY\\s+ name the lines of one key"),
                 ));
                 None
             }
-            Some((key, sep)) => {
+            Some((_, _, false)) if absent => {
+                out.reasons.push(uncv(
+                    "lineinfile_regexp_unsupported",
+                    Some("Sinter would also remove KEY lines with other blanks, which the regexp does not match"),
+                ));
+                None
+            }
+            Some((key, sep, exact)) => {
+                if !exact {
+                    out.reasons.push(part(
+                        "lineinfile_key_match_wider",
+                        Some("the regexp misses KEY lines with other blanks before the separator, and Ansible then adds a second line; Sinter takes them for the same key and changes that line"),
+                    ));
+                }
                 let kv = if absent {
                     // Ansible removes every line the regexp matches; line
                     // is not used.
@@ -1010,21 +1121,36 @@ mod tests {
     fn key_regexps_are_recognised_exactly() {
         assert_eq!(
             key_regexp("^SELINUX\\s*="),
-            Some(("SELINUX".into(), Sep::Equals))
+            Some(("SELINUX".into(), Sep::Equals, true))
+        );
+        assert_eq!(
+            key_regexp("^SELINUX="),
+            Some(("SELINUX".into(), Sep::Equals, false))
+        );
+        assert_eq!(
+            key_regexp("^Listen "),
+            Some(("Listen".into(), Sep::Space, false))
         );
         assert_eq!(
             key_regexp("^net\\.ipv4\\.ip_forward[ \\t]*="),
-            Some(("net.ipv4.ip_forward".into(), Sep::Equals))
+            Some(("net.ipv4.ip_forward".into(), Sep::Equals, true))
         );
         assert_eq!(
             key_regexp("^PermitRootLogin\\s"),
-            Some(("PermitRootLogin".into(), Sep::Space))
+            Some(("PermitRootLogin".into(), Sep::Space, true))
         );
-        assert_eq!(key_regexp("^log\\s*:"), Some(("log".into(), Sep::Colon)));
+        assert_eq!(
+            key_regexp("^log\\s*:"),
+            Some(("log".into(), Sep::Colon, true))
+        );
         for r in [
-            "^SELINUX=",
             "^SELINUX",
             "^#?SELINUX\\s*=",
+            "^#?SELINUX=",
+            "^\\s*SELINUX=",
+            "^SELINUX=.*",
+            "=",
+            "^=",
             "SELINUX\\s*=",
             "^net.ipv4\\s*=",
             "^a b\\s*=",

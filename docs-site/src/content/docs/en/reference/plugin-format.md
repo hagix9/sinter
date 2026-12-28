@@ -240,7 +240,8 @@ refuse its resources.
 
 ## Format 2: external HTTPS APIs
 
-*From v1.22.0: checking only. No operation can run; Sinter sends nothing.*
+*From v1.22.0: checking. From v1.25.0, a Sinter built with the feature `api` can read
+with such a plugin (`GET` only); no Sinter sends a changing operation.*
 
 A format 2 package describes requests to a web API. Start with
 [Plugins for External HTTPS APIs](/en/guides/api-plugins/). (The files of the
@@ -258,16 +259,19 @@ another layout, which third-party packages cannot use.)
 The plugin file lists what it needs from Sinter as `name@version`. A needed
 capability that is missing from the list is refused and named. So is one that this Sinter
 does not have. `describe` shows for each one whether this Sinter can check it (`schema`)
-and run it (`execution`; `no` for all in this version).
+and read with it (`execution`; `no` for all in the released programs).
 
 | Capability | Needed when |
 |---|---|
 | `api.https@1` | always |
 | `api.auth.bearer@1` | `auth = "bearer"` |
-| `api.auth.aws_sigv4@1` | `auth = "aws-sigv4"` |
+| `api.auth.aws_sigv4@1` | `auth = "aws-sigv4"`. A Sinter with the feature `api` runs it only against an [AWS Emulator](/en/guides/api-plugins/#read-from-an-aws-emulator) |
 | `api.body.json@1` | a JSON body is sent or a JSON answer is read |
 | `api.body.xml@1` | an XML body is sent or an XML answer is read |
 | `api.read_post@1` | an observe operation uses `POST` |
+| `api.list@1` | an `extract` has `list` (from v1.25.0) |
+| `api.read_only@1` | a type has `read_only = true` (from v1.25.0) |
+| `api.within@1` | a type has `within` (from v1.25.0) |
 
 `api.observed`, `api.value.map` and `api.value.list` are reserved names and refused.
 
@@ -299,8 +303,27 @@ and run it (`execution`; `no` for all in this version).
 | `error_code` | Where the error code is: `{ json = "/pointer" }` or `{ xml = "Error/Code" }`; `after = "#"` keeps the part after the last `#` |
 | `error_map` | observe: `"400:Code" = "state"` |
 | `rejected` | mutate: `"409"` or `"400:Code"`, only answers that prove that nothing was changed. `400` and `403` need a code; `408`, `425`, `429`, 3xx and 5xx are refused |
-| `extract` | observe: `{ pointer = "/a/b", as = "..." }` or `{ xml = "Root/Child", as = "..." }`. `as = "enum"` needs `value_map` and gives a state; another class gives a value. `absent_if_missing = true` makes a missing value the state `absent` |
+| `extract` | observe: `{ pointer = "/a/b", as = "..." }` or `{ xml = "Root/Child", as = "..." }`. `as = "enum"` needs `value_map` and gives a state; another class gives a value. `absent_if_missing = true` makes a missing value the state `absent`. `list`: see [lists](#lists-extractlist) |
 | `read` | observe, mandatory; see below |
+
+### Lists (`extract.list`)
+
+*From v1.25.0.* For a service that finds a thing by a search. The answer is a JSON list,
+and the value comes from its one element (`pointer` starts in the element).
+
+```toml
+extract = { pointer = "/ttl", as = "int", min = 1, max = 86400, absent_if_missing = true, list = { at = "/result", total = "/info/count", pages = "/info/pages", same = { "/name" = "{name}" } } }
+```
+
+| Key | Rule |
+|---|---|
+| `at` | The list |
+| `total`, `pages` | Where the service says how many matches and pages there are; at least one of them |
+| `same` | 1 to 8 values each element must have, compared as text. Each must also be a value of `query`, so that the request asks for exactly these elements |
+
+No element is the state `absent`. One element is the value. More than one, a total that is
+not the number of elements, more than one page, or an element that was not asked for is
+**not determined**. Sinter reads one page: ask for the largest page and a narrow search.
 
 ### `read`
 
@@ -342,4 +365,8 @@ Used for `bind`, for `slots` (key `class`) and for the fields of a type (key `ki
   them. A missing case is a difference that `apply` will not be able to remove.
 - `precheck` and `deny` work as in format 1. There is no `expand`, `config`, validator,
   handler or sensitive field.
+- `read_only = true` (from v1.25.0): the type can only be compared. Its facets have no
+  `ensure`.
+- `within = { name = "zone_name" }` (from v1.25.0): the field (class `name`) must be the
+  `bind` value or a name below it. Anything else is refused before a request.
 - An operation that no type, precheck or `api.identity` uses gives a warning.

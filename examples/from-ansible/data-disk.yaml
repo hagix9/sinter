@@ -1,0 +1,47 @@
+# A file system that is mounted now and at every boot. For `mount` tasks.
+#
+# A systemd mount unit does what a line in /etc/fstab does. Its name is the
+# path of the mount point: /srv/data is srv-data.mount (systemd-escape -p shows
+# the name). Sinter makes no file system: the disk must have one. WantedBy=
+# is a weak dependency: a missing disk delays the boot and does not stop it. A
+# service that needs the data gets RequiresMountsFor=/srv/data in its unit.
+#
+# With SELinux a new file system has no labels, and services may not read it.
+# After the first mount run `restorecon -R /srv/data` once; the labels stay on
+# the disk. For a type of your own see web-directory-selinux.yaml.
+#
+# REPLACE the UUID (`lsblk -f` shows it) and the type.
+version: 1
+
+resources:
+  - id: mount_point
+    type: directory
+    with: { path: /srv/data }
+
+  - id: unit
+    type: file
+    with:
+      path: /etc/systemd/system/srv-data.mount
+      content: |
+        [Unit]
+        Description=Data disk
+
+        [Mount]
+        What=/dev/disk/by-uuid/11111111-2222-3333-4444-555555555555
+        Where=/srv/data
+        Type=ext4
+        Options=noatime
+
+        [Install]
+        WantedBy=multi-user.target
+      owner: root
+      group: root
+      mode: "0644"
+
+  - id: mounted
+    type: service
+    depends_on: [mount_point, unit]
+    with: { name: srv-data.mount, state: running, enabled: true }
+
+checks:
+  data: { type: mount, path: /srv/data, fstype: ext4, options: [noatime] }

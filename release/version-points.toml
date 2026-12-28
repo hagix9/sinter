@@ -359,6 +359,16 @@ paths = [
 owner = "known"
 note = "v1.23.0 development sources and tests: version mentions are stable facts, reviewed at step 3"
 
+# ---- known: v1.25.0 files that name the design they implement (docs/design/v1.24.0) ----
+[[point]]
+id = "K-v1250-lock"
+paths = ["src/applylock.rs", "src/applylock.sh", "src/owed.rs", "src/owed.sh",
+  "tests/applylock_engine.rs", "tests/applylock_script.rs", "tests/host_lock_statement.rs", "tests/owed_engine.rs",
+  "tests/owed_script.rs"]
+owner = "known"
+extract = "none"
+note = "the path of the design documents of the host lock and the owed handlers"
+
 # ---- known: v1.24.0 development files naming a release as data ----
 # Registered before the version bump: comments and tests that name the release a layout or a field came with.
 [[point]]
@@ -403,7 +413,7 @@ d_impact_sources = ["src/**/*.rs", "tests/**/*.rs", "tests/**/*.py", "release/te
 # reads the sample package under docs/design/v1.19.0/third-party-plugin-sample (v1.19.0 G-1): src/plugin/package.rs,
 #   src/plugin/package_tests.rs
 d_impact_tests = ["src/plugin/package.rs", "src/plugin/package_tests.rs", "src/skills/tests.rs", "src/model.rs", "tests/file_merge.rs", "tests/plugin_quickstart_docs.rs", "tests/installer/test_install.py",
-  "src/progress_tty/tests.rs", "tests/platform_next.rs", "release/tests/test_acceptance_impact.py",
+  "src/progress_tty/tests.rs", "tests/platform_next.rs", "tests/host_lock_statement.rs", "release/tests/test_acceptance_impact.py",
   "release/tests/test_acceptance_v1150.py", "release/tests/test_approval_set_tier_r.py",
   "release/tests/test_check_versions.py", "release/tests/test_workflow_contract.py",
   "release/tests/test_verify_artifact.py", "release/tests/test_check_acceptance_manifest.py",

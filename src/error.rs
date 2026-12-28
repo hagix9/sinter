@@ -40,6 +40,9 @@ pub struct SinterError {
     /// Structured pre-apply backup report when this error is a backup
     /// failure (`None` otherwise). Never contains file content.
     pub backup: Option<Box<crate::backup::BackupReport>>,
+    /// A fixed code for programs that call Sinter (`error.code` in JSON);
+    /// only the errors of the host lock have one ([`crate::applylock`]).
+    pub code: Option<&'static str>,
 }
 
 impl SinterError {
@@ -49,6 +52,7 @@ impl SinterError {
             message: msg.into(),
             mutation: MutationState::None,
             backup: None,
+            code: None,
         }
     }
     pub fn connect(msg: impl Into<String>) -> Self {
@@ -57,6 +61,7 @@ impl SinterError {
             message: msg.into(),
             mutation: MutationState::None,
             backup: None,
+            code: None,
         }
     }
     pub fn plan(msg: impl Into<String>) -> Self {
@@ -65,6 +70,7 @@ impl SinterError {
             message: msg.into(),
             mutation: MutationState::None,
             backup: None,
+            code: None,
         }
     }
     pub fn apply(msg: impl Into<String>) -> Self {
@@ -73,6 +79,7 @@ impl SinterError {
             message: msg.into(),
             mutation: MutationState::None,
             backup: None,
+            code: None,
         }
     }
     pub fn indeterminate(msg: impl Into<String>) -> Self {
@@ -81,6 +88,7 @@ impl SinterError {
             message: msg.into(),
             mutation: MutationState::Possible,
             backup: None,
+            code: None,
         }
     }
     pub fn unknown(msg: impl Into<String>) -> Self {
@@ -89,6 +97,7 @@ impl SinterError {
             message: msg.into(),
             mutation: MutationState::None,
             backup: None,
+            code: None,
         }
     }
 

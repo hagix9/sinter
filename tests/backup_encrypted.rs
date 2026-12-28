@@ -438,6 +438,7 @@ fn a_secret_of_unknown_place_refuses_only_its_area() {
         ("type: nm_connection, sensitive: true, with: { name: lan, zone: public }", "/etc/NetworkManager/system-connections/lan.nmconnection"),
         ("type: dnf_module, sensitive: true, with: { name: nodejs, stream: '20', state: enabled }", "/etc/dnf/modules.d/nodejs.module"),
         ("type: selinux_boolean, sensitive: true, with: { name: httpd_can_network_connect, value: true }", "/etc/selinux/targeted"),
+        ("type: selinux_port, sensitive: true, with: { port: 8181, setype: http_port_t }", "/etc/selinux/targeted"),
         ("type: kernel_module, sensitive: true, with: { name: dummy }", "/etc/modules-load.d"),
         ("type: postgresql_role, with: { name: app, password_verifier: { secret: v.age } }", "/etc/postgresql"),
     ] {

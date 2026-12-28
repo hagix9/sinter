@@ -24,7 +24,7 @@ pub(super) fn take_fake() -> Option<FakeTarget> {
     FAKE.with(|f| f.borrow_mut().take())
 }
 
-pub(super) fn record_engine(engine: &Engine) {
+pub(super) fn record_engine(engine: &mut Engine) {
     let permit = engine.fs.mutation_permit().is_ok();
     ENGINES.with(|e| e.borrow_mut().push((engine.opts.mode, permit)));
 }
@@ -499,7 +499,7 @@ fn an_apply_mode_engine_is_refused_by_the_audit_runner() {
         fault: None,
         fake_target: Some(fake()),
     };
-    let e = Engine::new(model, opts).unwrap();
+    let mut e = Engine::new(model, opts).unwrap();
     assert!(
         e.fs.mutation_permit().is_ok(),
         "an apply engine has a permit"
@@ -534,6 +534,9 @@ fn refused_manifests() -> Vec<(&'static str, String)> {
         ("source", r("file", "path: /etc/x, source: /etc/shadow")),
         ("content secret", r("file", "path: /etc/x, content: { secret: s.age }")),
         ("password_hash secret", r("user", "name: appu, password_hash: { secret: s.age }")),
+        ("shadow lock", r("user", "name: appu, password_locked: true")),
+        ("shadow aging", r("user", "name: appu, password_aging: { max_days: 90 }")),
+        ("shadow expiry", r("user", "name: appu, expires: never")),
         ("password_verifier secret", r("postgresql_role", "name: app, password_verifier: { secret: s.age }")),
         ("unknown type", r("bogus", "name: x")),
         ("firewalld type without plugin", r("firewalld.service", "zone: public, service: http")),
@@ -546,6 +549,14 @@ fn refused_manifests() -> Vec<(&'static str, String)> {
         (
             "selinux_boolean",
             r("selinux_boolean", "name: httpd_can_network_connect, value: true"),
+        ),
+        (
+            "selinux_fcontext",
+            r("selinux_fcontext", "target: /srv/a, setype: var_t"),
+        ),
+        (
+            "selinux_port",
+            r("selinux_port", "port: 8181, setype: http_port_t"),
         ),
         ("malformed", "version: 1\nresources: [\n".to_string()),
         ("not a mapping", "- just\n- a list\n".to_string()),
@@ -574,6 +585,7 @@ fn refused_manifests_never_reach_the_host() {
                 }
                 "source" => "source",
                 "content secret" | "password_hash secret" | "password_verifier secret" => "decrypt",
+                "shadow lock" | "shadow aging" | "shadow expiry" => "(shadow) is not read over MCP",
                 "unknown type" | "firewalld type without plugin" => "unknown resource type",
                 "systemd_timer" => "systemd_timer",
                 "file_merge" => "file_merge",
@@ -582,6 +594,8 @@ fn refused_manifests_never_reach_the_host() {
                 "tuned" => "tuned",
                 "kernel_module" => "kernel_module",
                 "selinux_boolean" => "selinux_boolean",
+                "selinux_fcontext" => "selinux_fcontext",
+                "selinux_port" => "selinux_port",
                 _ => "",
             };
             assert!(
@@ -731,6 +745,8 @@ fn the_refused_types_are_exactly_the_listed_ones() {
         "kernel_module",
         "tuned",
         "selinux_boolean",
+        "selinux_fcontext",
+        "selinux_port",
     ];
     const OFFERED: &[&str] = &[
         "file",
@@ -1471,4 +1487,55 @@ fn require_target_tools_is_not_an_mcp_argument() {
         assert!(is_error(&r), "{tool}: {r}");
         assert!(fake_left(), "{tool}: connected");
     }
+}
+
+/// v1.25.0: the runner reports what the lock and the owed handlers of its apply
+/// said; the public form has the states and ids, not the free text.
+#[test]
+fn the_report_of_an_apply_tells_the_lock_and_what_is_owed() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("r.yaml");
+    std::fs::write(&p, BOOT_REF).unwrap();
+    let mut report = Engine::new(
+        crate::model::load_model(&p).unwrap(),
+        RunOptions {
+            mode: Mode::Plan,
+            sudo: true,
+            target: TargetSpec { ssh: None },
+            verbose: false,
+            fault: None,
+            fake_target: Some(fake()),
+        },
+    )
+    .unwrap()
+    .run()
+    .unwrap();
+    let v = plan_report_json(&report, true);
+    assert!(v.get("host_lock").is_none() && v.get("handlers_owed").is_none());
+    report.host_lock = Some(crate::applylock::HostLockReport {
+        unavailable: Some("LOCK_TEXT".into()),
+        ..Default::default()
+    });
+    report.handlers_owed = Some(crate::owed::Report {
+        unknown: Some("OWED_TEXT".into()),
+        not_recorded: None,
+        entries: vec![crate::owed::Item {
+            key: "KEY_TEXT".into(),
+            resource: Some("conf".into()),
+            handler: Some("h".into()),
+            run: "run-a".into(),
+            fate: crate::owed::Fate::Kept,
+            why: "WHY_TEXT".into(),
+        }],
+    });
+    let full = plan_report_json(&report, false).to_string();
+    let public = plan_report_json(&report, true);
+    assert!(!full.contains("KEY_TEXT"));
+    for t in ["LOCK_TEXT", "OWED_TEXT", "WHY_TEXT"] {
+        assert!(full.contains(t), "{t}");
+        assert!(!public.to_string().contains(t), "{t}");
+    }
+    assert_eq!(public["handlers_owed"]["state"], "unknown");
+    assert_eq!(public["handlers_owed"]["entries"][0]["result"], "kept");
+    assert!(public["host_lock"].is_object());
 }

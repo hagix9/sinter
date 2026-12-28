@@ -14,6 +14,7 @@ use crate::checks::CheckStatus;
 use crate::diff::sanitize_line;
 use crate::engine::RunReport;
 use crate::model::FrozenResource;
+use crate::owed::Fate;
 use crate::result::{Change, Disposition, Execution, HandlerOutcomeState, ResourceResult};
 use crate::style::{paint, Tone};
 use std::collections::BTreeMap;
@@ -161,6 +162,8 @@ pub struct Entry {
     pub handlers: Vec<String>,
     /// Handlers a stopped apply did not run.
     pub handlers_left: Vec<String>,
+    /// Not run, and recorded on the host: the next apply makes up for them.
+    pub handlers_owed: Vec<String>,
     /// Why there is no report.
     pub error: Option<String>,
     pub backup: Option<BackupReport>,
@@ -193,6 +196,7 @@ impl Entry {
             items: Vec::new(),
             handlers: Vec::new(),
             handlers_left: Vec::new(),
+            handlers_owed: Vec::new(),
             error: None,
             backup: None,
         }
@@ -223,14 +227,29 @@ impl Entry {
                 HandlerOutcomeState::NotRun => e.handlers_left.push(name),
             }
         }
-        let pending = r
-            .handlers_pending
-            .iter()
-            .map(|h| format!("handler: {}", sanitize_line(h)));
-        if command == Command::Plan {
-            e.handlers.extend(pending);
-        } else {
-            e.handlers_left.extend(pending);
+        for h in &r.handlers_pending {
+            let name = format!("handler: {}", sanitize_line(h));
+            if command == Command::Plan {
+                e.handlers.push(name);
+            } else if r.handlers_owed.as_ref().is_some_and(|o| o.is_owed(h)) {
+                e.handlers_owed.push(name);
+            } else {
+                e.handlers_left.push(name);
+            }
+        }
+        // Of an earlier run, and this one did not make up for it.
+        if command == Command::Apply {
+            for i in r.handlers_owed.iter().flat_map(|o| &o.entries) {
+                let Some(h) = i.handler.as_ref().filter(|_| i.fate == Fate::Kept) else {
+                    continue;
+                };
+                let known =
+                    r.handlers_pending.contains(h) || r.handlers_run.iter().any(|x| x.id == *h);
+                let name = format!("handler: {}", sanitize_line(h));
+                if !known && !e.handlers_left.contains(&name) {
+                    e.handlers_left.push(name);
+                }
+            }
         }
         for m in &r.manager_reloads {
             use crate::result::Verification as V;
@@ -468,6 +487,14 @@ pub fn render_detail(command: Command, entries: &[Entry], color: bool, level: u8
     };
     let warn = Tone::Warn;
     list(&hosts, run, warn, color, |e| e.handlers.clone(), &mut out);
+    list(
+        &hosts,
+        "HANDLERS NOT RUN (the next apply makes up for them)",
+        warn,
+        color,
+        |e| e.handlers_owed.clone(),
+        &mut out,
+    );
     list(
         &hosts,
         "HANDLERS NOT RUN (the next apply does not repeat them by itself)",

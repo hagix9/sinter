@@ -22,6 +22,8 @@ fn simple_res(ty: &'static str, with: Vec<(&'static str, V)>, claim: String, slu
         sensitive: false,
         claim,
         slug,
+        implied: false,
+        when: None,
     }
 }
 
@@ -456,6 +458,316 @@ pub(super) fn dnf_module_spec(names: &[String], state: Option<&str>, out: &mut O
         format!("dnf_module:{}", module),
         module.to_string(),
     ));
+}
+
+/// The key types `authorized_keys` lines start their key with.
+const KEY_TYPES: &[&str] = &[
+    "ssh-ed25519",
+    "ssh-rsa",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "sk-ssh-ed25519@openssh.com",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
+];
+
+/// One public key line as Ansible writes it, or `None` when it is not
+/// certainly one (a URL, a file name, a private key).
+fn key_line(l: &str) -> Option<String> {
+    if l.chars().any(char::is_control) {
+        return None;
+    }
+    let words: Vec<&str> = l.split(' ').filter(|w| !w.is_empty()).collect();
+    let at = words.iter().position(|w| KEY_TYPES.contains(w))?;
+    let blob = words.get(at + 1)?;
+    let ok = blob.len() >= 32
+        && blob
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
+    if !ok {
+        return None;
+    }
+    // Options can hold quoted blanks: such a line stays as written.
+    Some(if at == 0 {
+        words.join(" ")
+    } else {
+        l.trim_matches(' ').to_string()
+    })
+}
+
+/// `community.general.sudoers` (design §5.22) → the `file` with the text the
+/// module writes, mode 0440, checked with `visudo`.
+pub(super) fn m_sudoers(a: &Args, out: &mut Out) {
+    a.only(
+        &[
+            "name",
+            "user",
+            "group",
+            "commands",
+            "defaults",
+            "host",
+            "runas",
+            "nopassword",
+            "noexec",
+            "setenv",
+            "sudoers_path",
+            "state",
+            "validation",
+        ],
+        out,
+    );
+    // Every text goes into one line of the rule.
+    let text = |k: &str, out: &mut Out| {
+        let n = a.get(k)?;
+        let s = as_str(n).filter(|s| !s.is_empty() && !s.contains(char::is_control));
+        if s.is_none() {
+            out.bad_value(k);
+        }
+        s
+    };
+    let list = |k: &str, out: &mut Out| {
+        let n = a.get(k)?;
+        // A text with a comma is a list to Ansible.
+        let l = as_str_or_list(n).filter(|l| {
+            !l.is_empty()
+                && l.iter()
+                    .all(|s| !s.is_empty() && !s.contains(char::is_control))
+                && (as_str(n).is_none() || !l[0].contains(','))
+        });
+        if l.is_none() {
+            out.bad_value(k);
+        }
+        l
+    };
+    let state = present_absent(a, out);
+    let dir = match a.get("sudoers_path") {
+        None => Some("/etc/sudoers.d".to_string()),
+        n => abs_path(n, "sudoers_path", out),
+    };
+    let name = match a.get("name").map(as_str) {
+        None => {
+            out.missing("name");
+            None
+        }
+        // sudo skips a file whose name has a dot or ends in ~.
+        Some(Some(n))
+            if !n.is_empty()
+                && n.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) =>
+        {
+            Some(n)
+        }
+        Some(_) => {
+            out.bad_value("name");
+            None
+        }
+    };
+    let user = text("user", out);
+    let group = text("group", out);
+    let host = text("host", out);
+    let runas = text("runas", out);
+    let commands = list("commands", out);
+    let defaults = list("defaults", out);
+    let nopassword = opt_bool(a, "nopassword", out).unwrap_or(true);
+    let noexec = opt_bool(a, "noexec", out).unwrap_or(false);
+    let setenv = opt_bool(a, "setenv", out).unwrap_or(false);
+    let check = match a.get("validation").map(as_str) {
+        None => true,
+        Some(Some(v)) if v == "detect" || v == "required" => true,
+        Some(Some(v)) if v == "absent" => false,
+        Some(_) => {
+            out.bad_value("validation");
+            false
+        }
+    };
+    let (Some(dir), Some(name), Some(state), false) = (dir, name, state, out.failed()) else {
+        return;
+    };
+    let path = format!("{}/{}", dir.trim_end_matches('/'), name);
+    let mut with = vec![("path", V::S(path.clone()))];
+    if state == "absent" {
+        with.push(("state", V::S("absent".into())));
+    } else {
+        let who = match (user, group) {
+            (Some(u), None) => u,
+            (None, Some(g)) => format!("%{}", g),
+            (None, None) => return out.missing("user"),
+            _ => return out.bad_value("group"),
+        };
+        let Some(commands) = commands else {
+            return out.missing("commands");
+        };
+        let mut content = String::new();
+        for d in defaults.unwrap_or_default() {
+            content.push_str(&format!("Defaults:{} {}\n", who, d));
+        }
+        content.push_str(&format!(
+            "{} {}={}{}{}{} {}\n",
+            who,
+            host.unwrap_or("ALL".into()),
+            runas.map(|r| format!("({})", r)).unwrap_or_default(),
+            if noexec { "NOEXEC:" } else { "" },
+            if nopassword { "NOPASSWD:" } else { "" },
+            if setenv { "SETENV:" } else { "" },
+            commands.join(", ")
+        ));
+        with.push(("content", V::S(content)));
+        with.push(("mode", V::S("0440".into())));
+        if check {
+            with.push((
+                "validate",
+                V::M(vec![
+                    ("program", V::S("/usr/sbin/visudo".into())),
+                    ("args", V::L(vec![V::S("-cf".into())])),
+                ]),
+            ));
+            out.note("sudoers_file");
+        }
+    }
+    out.res.push(Res {
+        id: String::new(),
+        ty: "file",
+        with,
+        notify: Vec::new(),
+        depends_on: Vec::new(),
+        sensitive: false,
+        claim: format!("path:{}", path),
+        slug: path,
+        implied: false,
+        when: None,
+    });
+}
+
+/// `authorized_key` (design §5.20): the `.ssh` directory and one exact line
+/// per key. Only adding keys: Ansible removes a key whatever its comment and
+/// options are, an exact line would leave such a key usable.
+pub(super) fn m_authorized_key(a: &Args, out: &mut Out, accounts: &BTreeMap<String, Res>) {
+    a.only(
+        &["user", "key", "state", "path", "manage_dir", "exclusive"],
+        out,
+    );
+    if present_absent(a, out) == Some("absent") {
+        out.reasons.push(uncv(
+            "authorized_key_removal",
+            Some("Ansible removes the key whatever its comment and options are; Sinter removes only an exact line, and a key left behind would still give access"),
+        ));
+    }
+    if opt_bool(a, "exclusive", out) == Some(true) {
+        out.reasons.push(uncv(
+            "authorized_key_exclusive",
+            Some("exclusive removes every other key; declare the whole file with a file resource"),
+        ));
+    }
+    let manage_dir = opt_bool(a, "manage_dir", out).unwrap_or(true);
+    let user = match a.get("user").map(as_account) {
+        None => {
+            out.missing("user");
+            None
+        }
+        // The name becomes a part of a path.
+        Some(Some(u))
+            if !u.starts_with(['.', '-'])
+                && u.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')) =>
+        {
+            Some(u)
+        }
+        Some(_) => {
+            out.bad_value("user");
+            None
+        }
+    };
+    let lines = match a.get("key") {
+        None => {
+            out.missing("key");
+            None
+        }
+        Some(n) => {
+            let l: Option<Vec<String>> = as_str(n).and_then(|t| {
+                t.lines()
+                    .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                    .map(key_line)
+                    .collect()
+            });
+            match l {
+                Some(l) if !l.is_empty() => Some(l),
+                _ => {
+                    out.reasons.push(uncv(
+                        "unsupported_value",
+                        Some("key: only public key lines are converted, no URL or lookup"),
+                    ));
+                    None
+                }
+            }
+        }
+    };
+    let path = match a.get("path") {
+        Some(n) => abs_path(Some(n), "path", out),
+        None => user.as_ref().map(|u| {
+            let home = accounts
+                .get(&format!("user:{}", u))
+                .and_then(|r| r.with.iter().find(|(k, _)| *k == "home"))
+                .and_then(|(_, v)| match v {
+                    V::S(h) => Some(h.trim_end_matches('/').to_string()),
+                    _ => None,
+                });
+            let home = match home {
+                Some(h) => h,
+                None if u == "root" => crate::paths::ROOT_HOME.to_string(),
+                None => {
+                    out.reasons.push(part(
+                        "authorized_key_home_assumed",
+                        Some("Ansible asks the host for the home directory; the recipe assumes it below /home. Check the path"),
+                    ));
+                    format!("/home/{}", u)
+                }
+            };
+            format!("{}/.ssh/authorized_keys", home)
+        }),
+    };
+    let (user, lines, path) = match (user, lines, path) {
+        (Some(u), Some(l), Some(p)) => (u, l, p),
+        _ => return,
+    };
+    if manage_dir {
+        match path.rsplit_once('/') {
+            Some((dir, _)) if dir.ends_with("/.ssh") => {
+                let mut r = simple_res(
+                    "directory",
+                    vec![
+                        ("path", V::S(dir.to_string())),
+                        ("owner", V::S(user.clone())),
+                        ("mode", V::S("0700".into())),
+                    ],
+                    format!("path:{}", dir),
+                    dir.to_string(),
+                );
+                r.implied = true;
+                out.res.push(r);
+            }
+            _ => out.reasons.push(uncv(
+                "authorized_key_manage_dir",
+                Some("with a path outside a .ssh directory, set manage_dir: false: Ansible changes the owner and mode of the directory otherwise"),
+            )),
+        }
+    }
+    out.note("authorized_key_exact_line");
+    out.note("file_merge_strict_reader");
+    for l in lines {
+        out.res.push(simple_res(
+            "file_merge",
+            vec![
+                ("path", V::S(path.clone())),
+                ("merge", V::S("line".into())),
+                ("line", V::S(l.clone())),
+                ("create", V::B(true)),
+                ("owner", V::S(user.clone())),
+                ("mode", V::S("0600".into())),
+            ],
+            format!("file_merge:{}\n{}", path, l),
+            path.clone(),
+        ));
+    }
 }
 
 /// `ansible.posix.seboolean` → `selinux_boolean` (design §5.18). Ansible's

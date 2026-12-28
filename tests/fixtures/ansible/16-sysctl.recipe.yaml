@@ -1,0 +1,59 @@
+# Candidate Sinter recipe converted from an Ansible playbook by `sinter convert ansible`.
+# NOT APPLIED and nothing was contacted. Review it, run `sinter validate`, then
+# `sinter plan` against a test host, before any apply.
+# Source: 16-sysctl.yml (sha256 42af65bdf3d8154212abd3d2a23e4916f6a8d7ffd5124fbdc04fabeba1478b5c)
+# Report: 16-sysctl.report.json
+# Result: INCOMPLETE: 4 converted, 1 partial, 0 unconverted of 5 items. This recipe does NOT do everything the playbook does.
+# Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
+# Play 1: The play uses become: run sinter plan, apply and audit with --sudo.
+version: 1
+resources:
+  # [1] 16-sysctl.yml:7 task "Kernel parameters" (ansible.posix.sysctl) PARTIAL: sysctl_persistent_file_differs (/etc/sysctl.conf)
+  - id: "sysctl-net-ipv4-ip-forward"
+    type: sysctl
+    with:
+      name: "net.ipv4.ip_forward"
+      value: "0"
+  - id: "sysctl-vm-swappiness"
+    type: sysctl
+    with:
+      name: "vm.swappiness"
+      value: 10
+  # [2] 16-sysctl.yml:15 task "Limit the journal" (community.general.ini_file) CONVERTED
+  - id: "ini-etc-systemd-journald-conf"
+    type: ini_file
+    with:
+      path: "/etc/systemd/journald.conf"
+      create: true
+      create_sections: true
+      mode: "0644"
+      settings:
+        - { section: "Journal", key: "SystemMaxUse", value: "500M" }
+        - { section: "Journal", key: "MaxRetentionSec", value: "1month" }
+    notify: ["handler-restart-journald"]
+  # [3] 16-sysctl.yml:26 task "Stop unused services" (ansible.builtin.systemd) CONVERTED
+  - id: "svc-cups"
+    type: service
+    with:
+      name: "cups"
+      state: "stopped"
+      enabled: false
+  - id: "svc-avahi-daemon"
+    type: service
+    with:
+      name: "avahi-daemon"
+      state: "stopped"
+      enabled: false
+  # [4] 16-sysctl.yml:32 task "SELinux tools" (ansible.builtin.dnf) CONVERTED
+  - id: "pkg-policycoreutils-python-utils"
+    type: package
+    when: "facts.os.family == 'redhat'"
+    with:
+      name: "policycoreutils-python-utils"
+      state: "present"
+handlers:
+  # [5] 16-sysctl.yml:37 handler "restart journald" (ansible.builtin.service) CONVERTED
+  - id: "handler-restart-journald"
+    type: service
+    service: "systemd-journald"
+    action: restart

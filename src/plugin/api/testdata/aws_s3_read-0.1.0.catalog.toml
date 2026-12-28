@@ -1,0 +1,59 @@
+# aws_s3_read 0.1.0: reads of an S3 bucket, GET only. Pre-alpha. Sinter
+# 1.25.0, built with the feature `api`, runs them against an AWS Emulator on
+# the same machine and never against AWS.
+#
+# Both reads are the same request (GetBucketVersioning), so a run sends it once
+# for each bucket. HeadBucket is not used: Sinter sends only GET, and an answer
+# to HEAD has no body that says why.
+format = 2
+transport = "https"
+id = "aws_s3_read"
+version = "0.1.0"
+
+[api]
+auth = "aws-sigv4"
+
+[api.bind]
+account = { class = "digits", max_len = 12 }
+region = { class = "label", max_len = 32 }
+
+[[api.host]]
+id = "s3"
+name = "s3.{bind.region}.amazonaws.com"
+signing_name = "s3"
+
+# Only the code NoSuchBucket means "absent". 403, a redirect or another Region
+# leave the bucket "not determined".
+[[op]]
+id = "s3_bucket_exists"
+class = "observe"
+host = "s3"
+method = "GET"
+path = ["{bucket}"]
+query = { versioning = "" }
+headers = { "x-amz-expected-bucket-owner" = "{bind.account}" }
+status = { "200" = "present" }
+success = { xml_root = "VersioningConfiguration" }
+error_code = { xml = "Error/Code" }
+error_map = { "404:NoSuchBucket" = "absent" }
+timeout_secs = 10
+slots = { bucket = { class = "name", max_len = 63 } }
+read = { effect = "none", reference = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketVersioning.html" }
+
+[[op]]
+id = "s3_bucket_versioning"
+class = "observe"
+host = "s3"
+method = "GET"
+path = ["{bucket}"]
+query = { versioning = "" }
+headers = { "x-amz-expected-bucket-owner" = "{bind.account}" }
+status = { "200" = "ok" }
+success = { xml_root = "VersioningConfiguration" }
+error_code = { xml = "Error/Code" }
+error_map = { "404:NoSuchBucket" = "absent" }
+# No Status element: versioning was never set on this bucket.
+extract = { xml = "VersioningConfiguration/Status", as = "enum", value_map = { Enabled = "enabled", Suspended = "suspended" }, absent_if_missing = true }
+timeout_secs = 10
+slots = { bucket = { class = "name", max_len = 63 } }
+read = { effect = "none", reference = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketVersioning.html" }

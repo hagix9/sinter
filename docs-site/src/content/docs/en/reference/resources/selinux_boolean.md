@@ -84,8 +84,9 @@ value = true
 ## What Sinter does not do
 
 - It does not enable SELinux or change its mode, relabel files, load
-  policy modules, or manage ports or file contexts (`semanage port`,
-  `semanage fcontext`).
+  policy modules, or manage ports or file contexts (see
+  [`selinux_port`](/en/reference/resources/selinux_port/) and
+  [`selinux_fcontext`](/en/reference/resources/selinux_fcontext/)).
 - It does not remove a local customization (there is no `state: absent`).
 - With `persist: false` it neither reads nor changes the persistent value;
   the running value returns to it at the next boot or policy reload.

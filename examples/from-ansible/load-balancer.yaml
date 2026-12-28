@@ -1,0 +1,46 @@
+# A load balancer for a list of web servers. For templates that loop over a
+# group of the inventory.
+#
+# The list is a variable of the recipe, so `plan` shows a server that comes or
+# goes as a change of the file. `syntax: 2` gives the template loops and
+# conditions. haproxy checks the finished file before it is put into place.
+version: 1
+
+vars:
+  backends:
+    value:
+      - { name: web1, address: "192.0.2.21:80" }
+      - { name: web2, address: "192.0.2.22:80" }
+
+resources:
+  - id: haproxy
+    type: package
+    with: { name: haproxy, state: present }
+
+  - id: config
+    type: template
+    depends_on: [haproxy]
+    notify: [reload_haproxy]
+    with:
+      path: /etc/haproxy/haproxy.cfg
+      source: templates/haproxy.cfg
+      syntax: 2
+      owner: root
+      group: root
+      mode: "0644"
+      validate: { program: /usr/sbin/haproxy, args: ["-c", "-f"] }
+
+  - id: service
+    type: service
+    depends_on: [haproxy, config]
+    with: { name: haproxy, state: running, enabled: true }
+
+handlers:
+  - id: reload_haproxy
+    service: haproxy
+    action: reload
+
+# haproxy can refuse a new configuration after systemd was told that the reload
+# worked, for example when another program has the port. `sinter audit` looks.
+checks:
+  web: { type: port, port: 80, service: haproxy }

@@ -71,6 +71,8 @@ pub const CORE_TYPES: &[&str] = &[
     "hostname",
     "timezone",
     "selinux_boolean",
+    "selinux_fcontext",
+    "selinux_port",
     "locale",
     "kernel_module",
     "sysctl",

@@ -1,0 +1,40 @@
+# Synthetic playbook written for the Sinter converter tests: kernel settings
+# and services (one of the four samples measured first).
+- name: Kernel settings and services
+  hosts: all
+  become: true
+  tasks:
+    - name: Kernel parameters
+      ansible.posix.sysctl:
+        name: "{{ item.key }}"
+        value: "{{ item.value }}"
+        reload: true
+      loop:
+        - { key: net.ipv4.ip_forward, value: "0" }
+        - { key: vm.swappiness, value: 10 }
+    - name: Limit the journal
+      community.general.ini_file:
+        path: /etc/systemd/journald.conf
+        section: Journal
+        option: "{{ item.key }}"
+        value: "{{ item.value }}"
+        mode: "0644"
+      with_items:
+        - { key: SystemMaxUse, value: 500M }
+        - { key: MaxRetentionSec, value: 1month }
+      notify: restart journald
+    - name: Stop unused services
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        state: stopped
+        enabled: false
+      with_items: [cups, avahi-daemon]
+    - name: SELinux tools
+      ansible.builtin.dnf:
+        name: policycoreutils-python-utils
+      when: ansible_facts['os_family'] == "RedHat"
+  handlers:
+    - name: restart journald
+      ansible.builtin.service:
+        name: systemd-journald
+        state: restarted

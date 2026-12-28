@@ -72,7 +72,12 @@ struct Lab {
     dir: tempfile::TempDir,
     web: Server,
     db: Server,
+    _turn: std::sync::MutexGuard<'static, ()>,
 }
+
+/// Every lab is the same account on this machine, so applies of two labs at
+/// the same time refuse each other (DESIGN §73): one lab at a time.
+static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn keygen(path: &Path) {
     assert!(Command::new("ssh-keygen")
@@ -153,6 +158,7 @@ impl Lab {
             common::skip_or_fail("SINTER_TEST_LOCAL_SSHD not set");
             return None;
         }
+        let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let base = PathBuf::from(std::env::var("HOME").unwrap()).join(".sinter-tests");
         std::fs::create_dir_all(&base).unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -211,7 +217,12 @@ impl Lab {
             ),
         );
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
-        Some(Lab { dir, web, db })
+        Some(Lab {
+            dir,
+            web,
+            db,
+            _turn: turn,
+        })
     }
 
     fn p(&self, n: &str) -> PathBuf {

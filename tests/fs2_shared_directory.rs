@@ -1207,7 +1207,7 @@ fn the_sticky_model_forbids_a_plain_user_to_replace_or_remove_roots_entry() {
     let (out, _) = fs
         .run(
             "sh",
-            &step("stage", &["/tmp", "-", "0644", "1001", "1001"]),
+            &step("stage", &["/tmp", "-", "0644", "1001", "1001", "-"]),
             Some(b"theirs"),
             ALICE,
             ALICE,
@@ -2962,7 +2962,7 @@ fn staged(fs: &mut FakeFs, uid: u32, dir: &str) -> Vec<String> {
         fs,
         uid,
         "stage",
-        &[dir, "-", "0644", &uid.to_string(), &uid.to_string()],
+        &[dir, "-", "0644", &uid.to_string(), &uid.to_string(), "-"],
         Some(b"data"),
     );
     assert_eq!(code, 0, "{err}");
@@ -3133,7 +3133,7 @@ fn model_a_setgid_directory_and_an_unsafe_parent_are_refused_before_anything_is_
         &mut fs,
         0,
         "stage",
-        &["/sgid", "-", "0644", "0", "0"],
+        &["/sgid", "-", "0644", "0", "0", "-"],
         Some(b"x"),
     );
     assert_eq!(code, 3);
@@ -3143,7 +3143,7 @@ fn model_a_setgid_directory_and_an_unsafe_parent_are_refused_before_anything_is_
         &mut fs,
         1000,
         "stage",
-        &["/open", "-", "0644", "1000", "1000"],
+        &["/open", "-", "0644", "1000", "1000", "-"],
         Some(b"x"),
     );
     assert_eq!(code, 3, "{err}");
@@ -3152,7 +3152,7 @@ fn model_a_setgid_directory_and_an_unsafe_parent_are_refused_before_anything_is_
         &mut fs,
         1000,
         "stage",
-        &["/tmp", "-", "0644", "1000", "1000"],
+        &["/tmp", "-", "0644", "1000", "1000", "-"],
         Some(b"x"),
     );
     assert_eq!(code, 0, "a sticky directory of root is fine");

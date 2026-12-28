@@ -1,0 +1,115 @@
+# cloudflare_dns_read 0.1.0: read DNS records of one Cloudflare zone.
+#
+# Pre-alpha. For a Sinter built with the cargo feature `api` (1.25.0 or later),
+# which reads with GET and never writes. This package has no operation that
+# writes. Nothing here was ever sent to Cloudflare.
+#
+# The three reads are one request: Sinter asks once and compares three values
+# of the one record that has the name and the type. No record: `absent`. More
+# than one record, or an answer that is not complete: "not determined", never
+# "no difference" (README.md).
+format = 2
+transport = "https"
+id = "cloudflare_dns_read"
+version = "0.1.0"
+
+[api]
+auth = "bearer"
+
+[api.bind]
+zone_id = { class = "hex", max_len = 32 }
+zone_name = { class = "name", max_len = 253 }
+
+[[api.host]]
+id = "main"
+name = "api.cloudflare.com"
+
+# Whom the token acts as: it is active, and the zone is the bound one.
+[[api.identity]]
+op = "token_verify"
+pointer = "/result/status"
+equals = "active"
+
+[[api.identity]]
+op = "zone_details"
+pointer = "/result/id"
+equals = "{bind.zone_id}"
+
+[[api.identity]]
+op = "zone_details"
+pointer = "/result/name"
+equals = "{bind.zone_name}"
+
+[[api.identity]]
+op = "zone_details"
+pointer = "/result/status"
+equals = "active"
+
+[[op]]
+id = "token_verify"
+class = "observe"
+host = "main"
+method = "GET"
+path = ["client", "v4", "user", "tokens", "verify"]
+headers = { accept = "application/json" }
+timeout_secs = 10
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+read = { effect = "none", reference = "https://developers.cloudflare.com/api/resources/user/subresources/tokens/methods/verify/" }
+
+[[op]]
+id = "zone_details"
+class = "observe"
+host = "main"
+method = "GET"
+path = ["client", "v4", "zones", "{bind.zone_id}"]
+headers = { accept = "application/json" }
+timeout_secs = 10
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+read = { effect = "none", reference = "https://developers.cloudflare.com/api/resources/zones/methods/get/" }
+
+[[op]]
+id = "dns_record_content"
+class = "observe"
+host = "main"
+method = "GET"
+path = ["client", "v4", "zones", "{bind.zone_id}", "dns_records"]
+headers = { accept = "application/json" }
+timeout_secs = 10
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+query = { "name.exact" = "{name}", type = "{record_type}", per_page = "100" }
+slots = { name = { class = "name", max_len = 253 }, record_type = { class = "enum", values = ["A", "AAAA", "CNAME"] } }
+extract = { pointer = "/content", as = "text", absent_if_missing = true, list = { at = "/result", total = "/result_info/total_count", pages = "/result_info/total_pages", same = { "/name" = "{name}", "/type" = "{record_type}" } } }
+read = { effect = "none", reference = "https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/list/" }
+
+[[op]]
+id = "dns_record_ttl"
+class = "observe"
+host = "main"
+method = "GET"
+path = ["client", "v4", "zones", "{bind.zone_id}", "dns_records"]
+headers = { accept = "application/json" }
+timeout_secs = 10
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+query = { "name.exact" = "{name}", type = "{record_type}", per_page = "100" }
+slots = { name = { class = "name", max_len = 253 }, record_type = { class = "enum", values = ["A", "AAAA", "CNAME"] } }
+extract = { pointer = "/ttl", as = "int", absent_if_missing = true, list = { at = "/result", total = "/result_info/total_count", pages = "/result_info/total_pages", same = { "/name" = "{name}", "/type" = "{record_type}" } } }
+read = { effect = "none", reference = "https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/list/" }
+
+[[op]]
+id = "dns_record_proxied"
+class = "observe"
+host = "main"
+method = "GET"
+path = ["client", "v4", "zones", "{bind.zone_id}", "dns_records"]
+headers = { accept = "application/json" }
+timeout_secs = 10
+status = { "200" = "ok" }
+success = { json_equals = { pointer = "/success", value = true } }
+query = { "name.exact" = "{name}", type = "{record_type}", per_page = "100" }
+slots = { name = { class = "name", max_len = 253 }, record_type = { class = "enum", values = ["A", "AAAA", "CNAME"] } }
+extract = { pointer = "/proxied", as = "bool", absent_if_missing = true, list = { at = "/result", total = "/result_info/total_count", pages = "/result_info/total_pages", same = { "/name" = "{name}", "/type" = "{record_type}" } } }
+read = { effect = "none", reference = "https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/list/" }

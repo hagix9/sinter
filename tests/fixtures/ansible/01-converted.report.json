@@ -76,21 +76,21 @@
     },
     {
       "ids": [
-        "pkg-telnet"
+        "pkg-rsync"
       ],
       "index": 4,
       "kind": "task",
       "line": 22,
       "module": "yum",
-      "name": "Remove telnet (yum)",
+      "name": "Install rsync (yum)",
       "notes": [
         {
           "code": "package_backend_by_target",
           "text": "Sinter chooses apt or dnf from the target's OS; an apt/dnf/yum task does not pin the backend."
         },
         {
-          "code": "package_absent_exact",
-          "text": "Sinter removes exactly this package and refuses when installed packages depend on it; Ansible's package manager may remove dependents."
+          "code": "package_weak_deps_host_default",
+          "text": "install_weak_deps was not given: Ansible's dnf module then passes install_weak_deps=True and installs weak dependencies, while Sinter leaves the choice to the host's DNF configuration (dnf.conf). The result differs only on a host whose dnf.conf sets install_weak_deps=False; add install_weak_deps: true to the resource for Ansible's behaviour."
         }
       ],
       "play": 1,
@@ -217,12 +217,7 @@
       "line": 62,
       "module": "ansible.builtin.copy",
       "name": "Message of the day",
-      "notes": [
-        {
-          "code": "parents_not_created",
-          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
-        }
-      ],
+      "notes": [],
       "play": 1,
       "reasons": [],
       "section": "tasks",
@@ -238,10 +233,6 @@
       "module": "copy",
       "name": "Application configuration",
       "notes": [
-        {
-          "code": "parents_not_created",
-          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
-        },
         {
           "code": "handler_runs_at_end_of_apply",
           "text": "Sinter runs notified handlers once at the end of apply; Ansible flushes them after pre_tasks, roles/tasks and post_tasks."
@@ -397,10 +388,6 @@
         {
           "code": "tags_dropped",
           "text": "Sinter has no tags; every resource runs. Use --skip-resource to leave one out."
-        },
-        {
-          "code": "parents_not_created",
-          "text": "Ansible creates missing parent directories here; Sinter does not and fails instead. Declare the parents with directory resources if they may be missing."
         }
       ],
       "play": 1,
@@ -458,7 +445,7 @@
     }
   ],
   "recipe": "01-converted.recipe.yaml",
-  "recipe_sha256": "4a7dae90169e3c2bf538a6da5cb4dac3e3f8ee99eff2d7534e28e766c95f9610",
+  "recipe_sha256": "553abaffd4bfec638e953d83586c0de0a54033ffdb83272af99654fabeb98063",
   "schema": "sinter-ansible-convert-report/1",
   "semantic_notes": [
     {
@@ -467,7 +454,7 @@
     },
     {
       "code": "no_jinja2",
-      "text": "Jinja2 was never evaluated and no variable was resolved; any task that uses them is unconverted."
+      "text": "Jinja2 was never evaluated. Only a plain reference to a literal play variable or to the item of a literal loop was looked up in the playbook; a task with any other Jinja2 is unconverted."
     },
     {
       "code": "fail_fast",
@@ -475,16 +462,16 @@
     },
     {
       "code": "no_variable_precedence",
-      "text": "Ansible's variable precedence, inventories, group_vars and host_vars were not read."
+      "text": "Inventories, group_vars, host_vars, variable files and --extra-vars were not read. A play variable is used only when nothing in the playbook can override it."
     },
     {
       "code": "module_resolution",
-      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe and kernel_blacklist); a local library/ or collection override was not detected."
+      "text": "Short module names were taken as ansible.builtin (ansible.posix for sysctl and seboolean, community.general for ini_file, timezone, modprobe, kernel_blacklist, sefcontext and seport); a local library/ or collection override was not detected."
     }
   ],
   "source": {
     "file": "01-converted.yml",
-    "sha256": "1b7a020d439b88d8fc9459d85137f96aa46b74e30c67d78331f3a47cc702f950"
+    "sha256": "5f4c4b9e968c22bd3513d1d75e87576cd792a709d513d4cae486839c53fbac24"
   },
   "summary": {
     "converted": 21,
@@ -496,6 +483,12 @@
       "include": 0,
       "role": 0,
       "task": 19
+    },
+    "levels": {
+      "confirmed_on_host": "not_checked",
+      "purpose_reached": "not_checked",
+      "same_meaning": 21,
+      "written": 21
     },
     "partial": 0,
     "unconverted": 0

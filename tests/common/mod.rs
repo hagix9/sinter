@@ -325,12 +325,103 @@ pub fn is_mutation_command(program: &str, args: &[String]) -> bool {
     }
 }
 
+/// The run succeeded; if not, the message says what did not, and what the run
+/// reports about owed handlers.
 pub fn assert_success(report: &sinter::engine::RunReport) {
-    assert_eq!(
-        report.status,
-        AggregateStatus::Success,
-        "expected success report"
+    if report.status == AggregateStatus::Success {
+        return;
+    }
+    let mut why = String::new();
+    for r in &report.resources {
+        if r.is_failure() || r.unknown || !r.warnings.is_empty() || !r.notes.is_empty() {
+            why += &format!(
+                "\n  {} [{}]: {:?} {:?} {:?} {:?}, reason {:?}, warnings {:?}, notes {:?}",
+                r.id,
+                r.type_,
+                r.execution,
+                r.change,
+                r.verification,
+                r.disposition,
+                r.reason,
+                r.warnings,
+                r.notes
+            );
+        }
+    }
+    panic!(
+        "expected success report, got {:?}{why}\n  handlers run {:?}, pending {:?}, owed {:?}",
+        report.status, report.handlers_run, report.handlers_pending, report.handlers_owed
     );
+}
+
+/// Removes, when dropped, what the applies of one recipe recorded as owed on
+/// this machine (docs/design/v1.25.0/host-lock-and-owed-handlers.md). For a
+/// test whose real apply leaves a handler undone: the record is that of the
+/// machine, so every later audit on it would say so. An entry is named by its
+/// resource and its handler, and only the names this recipe makes are removed:
+/// the recipe needs a path (for a sensitive resource: an id) of its own.
+pub struct OwedOfRecipe {
+    paths: Vec<PathBuf>,
+}
+
+impl OwedOfRecipe {
+    /// For applies of `recipe` on this machine without `--sudo`. Create it
+    /// before the first of them.
+    pub fn of(recipe: &Path) -> OwedOfRecipe {
+        use sha2::{Digest, Sha256};
+        let digest = |parts: &[&str]| {
+            let mut h = Sha256::new();
+            for p in parts {
+                h.update((p.len() as u64).to_be_bytes());
+                h.update(p.as_bytes());
+            }
+            let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            hex[..32].to_string()
+        };
+        let model = load_model(recipe).unwrap();
+        let mut keys = Vec::new();
+        for r in model.resources.iter().filter(|r| !r.notify.is_empty()) {
+            let hidden = r.sensitive || r.derived_sensitive;
+            let (how, name) = match r.path.as_deref().filter(|_| !hidden) {
+                Some(p) => ("name", p),
+                None => ("id", r.id.as_str()),
+            };
+            let own = std::process::id().to_string();
+            assert!(name.contains(&own), "{name} is not of this test alone");
+            let res = digest(&["owed-resource-1", &r.type_, how, name, ""]);
+            for h in &r.notify {
+                keys.push(format!("{res}-{}", digest(&["owed-handler-1", h])));
+            }
+        }
+        let uid = unsafe { libc::geteuid() };
+        let dir = if uid == 0 {
+            PathBuf::from(sinter::owed::ROOT_DIR)
+        } else {
+            let home = PathBuf::from(sinter::executor::resolve_local_home(uid).unwrap());
+            // One directory per machine that uses this home.
+            let id = std::fs::read_to_string("/etc/machine-id").unwrap_or_default();
+            let mut h = Sha256::new();
+            h.update(id.trim_end_matches('\n').as_bytes());
+            let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            home.join(format!(".sinter-owed/host-{}", &hex[..16]))
+        };
+        OwedOfRecipe {
+            paths: keys.iter().map(|k| dir.join(k)).collect(),
+        }
+    }
+
+    /// How many of these entries are on this machine now.
+    pub fn recorded(&self) -> usize {
+        self.paths.iter().filter(|p| p.exists()).count()
+    }
+}
+
+impl Drop for OwedOfRecipe {
+    fn drop(&mut self) {
+        for p in &self.paths {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 
 /// The SSH daemon's systemd unit name on this controller's local host:

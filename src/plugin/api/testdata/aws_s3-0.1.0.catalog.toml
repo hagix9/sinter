@@ -1,0 +1,122 @@
+# aws_s3 0.1.0: make, change and delete S3 buckets of an AWS Emulator on the
+# same machine. Pre-alpha. Only a Sinter built with the cargo feature
+# `api-emulator-write` sends the three writes, and only to that emulator, never
+# to AWS. A bucket that is not empty is never deleted: Sinter asks for that
+# itself, before the plan and again directly before the request.
+format = 2
+transport = "https"
+id = "aws_s3"
+version = "0.1.0"
+
+[api]
+auth = "aws-sigv4"
+
+[api.bind]
+account = { class = "digits", max_len = 12 }
+region = { class = "label", max_len = 32 }
+
+[[api.host]]
+id = "s3"
+name = "s3.{bind.region}.amazonaws.com"
+signing_name = "s3"
+
+# Only the code NoSuchBucket means "absent". 403, a redirect or another Region
+# leave the bucket "not determined".
+[[op]]
+id = "s3_bucket_exists"
+class = "observe"
+host = "s3"
+method = "GET"
+path = ["{bucket}"]
+query = { versioning = "" }
+headers = { "x-amz-expected-bucket-owner" = "{bind.account}" }
+status = { "200" = "present" }
+success = { xml_root = "VersioningConfiguration" }
+error_code = { xml = "Error/Code" }
+error_map = { "404:NoSuchBucket" = "absent" }
+timeout_secs = 10
+slots = { bucket = { class = "name", max_len = 63 } }
+read = { effect = "none", reference = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketVersioning.html" }
+
+[[op]]
+id = "s3_bucket_versioning"
+class = "observe"
+host = "s3"
+method = "GET"
+path = ["{bucket}"]
+query = { versioning = "" }
+headers = { "x-amz-expected-bucket-owner" = "{bind.account}" }
+status = { "200" = "ok" }
+success = { xml_root = "VersioningConfiguration" }
+error_code = { xml = "Error/Code" }
+error_map = { "404:NoSuchBucket" = "absent" }
+# No Status element: versioning was never set on this bucket.
+extract = { xml = "VersioningConfiguration/Status", as = "enum", value_map = { Enabled = "enabled", Suspended = "suspended" }, absent_if_missing = true }
+timeout_secs = 10
+slots = { bucket = { class = "name", max_len = 63 } }
+read = { effect = "none", reference = "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketVersioning.html" }
+
+# -------------------------------------------------------------------- mutate
+# us-east-1 is not a LocationConstraint value: a bucket cannot be made there.
+[[op]]
+id = "s3_create_bucket"
+class = "mutate"
+host = "s3"
+method = "PUT"
+path = ["{bucket}"]
+headers = { "content-type" = "application/xml" }
+body = { xml = '<CreateBucketConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><LocationConstraint>{bind.region}</LocationConstraint></CreateBucketConfiguration>' }
+status = { "200" = "ok" }
+success = { empty = true }
+error_code = { xml = "Error/Code" }
+rejected = ["409:BucketAlreadyExists", "409:BucketAlreadyOwnedByYou", "400:InvalidBucketName", "400:InvalidLocationConstraint", "400:TooManyBuckets", "403:AccessDenied"]
+timeout_secs = 30
+slots = { bucket = { class = "name", max_len = 63 } }
+
+[[op]]
+id = "s3_enable_versioning"
+class = "mutate"
+host = "s3"
+method = "PUT"
+path = ["{bucket}"]
+query = { versioning = "" }
+headers = { "content-type" = "application/xml", "x-amz-expected-bucket-owner" = "{bind.account}" }
+body = { xml = '<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>Enabled</Status></VersioningConfiguration>' }
+body_digest = "content-md5"
+status = { "200" = "ok" }
+success = { empty = true }
+error_code = { xml = "Error/Code" }
+rejected = ["404:NoSuchBucket", "403:AccessDenied", "400:MalformedXML", "400:BadDigest", "400:InvalidDigest"]
+timeout_secs = 30
+slots = { bucket = { class = "name", max_len = 63 } }
+
+[[op]]
+id = "s3_suspend_versioning"
+class = "mutate"
+host = "s3"
+method = "PUT"
+path = ["{bucket}"]
+query = { versioning = "" }
+headers = { "content-type" = "application/xml", "x-amz-expected-bucket-owner" = "{bind.account}" }
+body = { xml = '<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>Suspended</Status></VersioningConfiguration>' }
+body_digest = "content-md5"
+status = { "200" = "ok" }
+success = { empty = true }
+error_code = { xml = "Error/Code" }
+rejected = ["404:NoSuchBucket", "403:AccessDenied", "400:MalformedXML", "400:BadDigest", "400:InvalidDigest", "409:InvalidBucketState"]
+timeout_secs = 30
+slots = { bucket = { class = "name", max_len = 63 } }
+
+[[op]]
+id = "s3_delete_bucket"
+class = "mutate"
+host = "s3"
+method = "DELETE"
+path = ["{bucket}"]
+headers = { "x-amz-expected-bucket-owner" = "{bind.account}" }
+status = { "204" = "ok" }
+success = { empty = true }
+error_code = { xml = "Error/Code" }
+rejected = ["409:BucketNotEmpty", "404:NoSuchBucket", "403:AccessDenied"]
+timeout_secs = 30
+slots = { bucket = { class = "name", max_len = 63 } }

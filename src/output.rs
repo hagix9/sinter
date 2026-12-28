@@ -458,23 +458,45 @@ fn render_text(
         }
     }
     // In a plan the closing summary lists the handlers that will run.
-    if !report.handlers_pending.is_empty() && (level > 0 || header != "PLAN") {
-        writeln!(out)?;
-        writeln!(
-            out,
-            "pending handlers ({}): {}",
+    let owed = |h: &String| {
+        let r = report.handlers_owed.as_ref();
+        header != "PLAN" && r.is_some_and(|o| o.is_owed(h))
+    };
+    let (later, by_hand): (Vec<&String>, Vec<&String>) =
+        report.handlers_pending.iter().partition(|h| owed(h));
+    for (ids, what) in [
+        (later, "not run; the next apply makes up for them"),
+        (
+            by_hand,
             if header == "PLAN" {
                 "apply will run them"
             } else {
                 "not run, and the next apply does not run them unless the resource changes again: do what they do by hand"
             },
-            report
-                .handlers_pending
-                .iter()
+        ),
+    ] {
+        if ids.is_empty() || (level == 0 && header == "PLAN") {
+            continue;
+        }
+        writeln!(out)?;
+        writeln!(
+            out,
+            "pending handlers ({what}): {}",
+            ids.iter()
                 .map(|s| sanitize_line(s))
                 .collect::<Vec<_>>()
                 .join(", ")
         )?;
+    }
+
+    let owed = report.handlers_owed.as_ref();
+    let owed = owed.map(|o| o.lines(&report.handlers_pending));
+    if let Some(lines) = owed.filter(|l| !l.is_empty()) {
+        writeln!(out)?;
+        writeln!(out, "handlers owed since an earlier change:")?;
+        for l in lines {
+            writeln!(out, "  {}", sanitize_line(&l))?;
+        }
     }
 
     // One that worked or is planned is a detail; one that failed, or was left
@@ -905,6 +927,13 @@ pub fn run_report_json(report: &RunReport, mode: &str) -> serde_json::Value {
     }
     if !report.allowance_notes.is_empty() {
         doc["allowance_notes"] = json!(report.allowance_notes);
+    }
+    // v1.25.0: only when there is something to say about the host lock.
+    if let Some(o) = report.handlers_owed.as_ref().filter(|o| o.notable()) {
+        doc["handlers_owed"] = o.to_json();
+    }
+    if let Some(l) = report.host_lock.as_ref().filter(|l| l.notable()) {
+        doc["host_lock"] = l.to_json();
     }
     // v1.22.0 P2C-F01: only when a program some resources need is missing,
     // so other documents are unchanged.

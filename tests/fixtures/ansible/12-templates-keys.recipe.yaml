@@ -1,0 +1,147 @@
+# Candidate Sinter recipe converted from an Ansible playbook by `sinter convert ansible`.
+# NOT APPLIED and nothing was contacted. Review it, run `sinter validate`, then
+# `sinter plan` against a test host, before any apply.
+# Source: 12-templates-keys.yml (sha256 6d143d0f83be74030238f144ff526758d1887722a6bc02d5cffa42913a8c40b0)
+# Report: 12-templates-keys.report.json
+# Result: INCOMPLETE: 8 converted, 1 partial, 11 unconverted of 20 items. This recipe does NOT do everything the playbook does.
+# Play 1: hosts was not converted to targets; run with --host or add targets for an inventory.
+# Play 1: Play vars did not become recipe variables: a plain reference to a literal one was replaced by its value, and a task that needs any other is unconverted.
+# Play 1: The play uses become: run sinter plan, apply and audit with --sudo.
+version: 1
+resources:
+  # [1] 12-templates-keys.yml:14 task "Template without Jinja2" (template) CONVERTED
+  - id: "file-etc-webapp-static-conf"
+    type: file
+    with:
+      path: "/etc/webapp/static.conf"
+      source: "templates/12-static.conf.j2"
+      owner: "root"
+      group: "root"
+      mode: "0644"
+    notify: ["handler-restart-web"]
+  # [2] 12-templates-keys.yml:22 task "Template with play variables" (ansible.builtin.template) CONVERTED
+  - id: "file-etc-webapp-site-conf"
+    type: file
+    with:
+      path: "/etc/webapp/site.conf"
+      content: "[site]\nlisten = 8080\nroot = /srv/www/example/htdocs\n"
+      mode: "0644"
+      validate: { program: "/usr/bin/webapp-check" }
+    notify: ["handler-restart-web"]
+  # [3] 12-templates-keys.yml:29 task "Template per loop item" (template) CONVERTED
+  - id: "file-etc-webapp-app1-conf"
+    type: file
+    with:
+      path: "/etc/webapp/app1.conf"
+      content: "upstream app1 port 8080\n"
+      mode: "0644"
+  - id: "file-etc-webapp-app2-conf"
+    type: file
+    with:
+      path: "/etc/webapp/app2.conf"
+      content: "upstream app2 port 8080\n"
+      mode: "0644"
+  # [4] 12-templates-keys.yml:35 task "Template that needs Jinja2" (template) UNCONVERTED: template_not_converted (the template uses statements ({% … %}), {{ ansible_managed }}, {{ u }}, expressions or filters; write a template resource with recipe variables)
+  # [5] 12-templates-keys.yml:39 task "Template that could hold a secret" (template) UNCONVERTED: template_not_converted (the text could hold a secret or is not plain text, so it was not copied into the recipe)
+  # [6] 12-templates-keys.yml:43 task "Missing template" (template) UNCONVERTED: copy_src_not_found (no file at templates/<src> or <src> beside the playbook)
+  # [7] 12-templates-keys.yml:47 task "Template with Jinja2 options" (template) UNCONVERTED: unsupported_argument (trim_blocks)
+  # [8] 12-templates-keys.yml:52 task "Account with a home directory" (user) CONVERTED
+  - id: "user-opsa"
+    type: user
+    with:
+      name: "opsa"
+      home: "/srv/home/opsa"
+      create_home: false
+  # [9] 12-templates-keys.yml:57 task "Keys of the administrators" (ansible.posix.authorized_key) PARTIAL: authorized_key_home_assumed (Ansible asks the host for the home directory; the recipe assumes it below /home. Check the path)
+  - id: "dir-srv-home-opsa-ssh"
+    type: directory
+    with:
+      path: "/srv/home/opsa/.ssh"
+      owner: "opsa"
+      mode: "0700"
+    depends_on: ["user-opsa"]
+  - id: "merge-srv-home-opsa-ssh-authorized-keys"
+    type: file_merge
+    with:
+      path: "/srv/home/opsa/.ssh/authorized_keys"
+      merge: "line"
+      line: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic00 opsa@example.invalid"
+      create: true
+      owner: "opsa"
+      mode: "0600"
+    depends_on: ["user-opsa"]
+  - id: "dir-home-opsb-ssh"
+    type: directory
+    with:
+      path: "/home/opsb/.ssh"
+      owner: "opsb"
+      mode: "0700"
+  - id: "merge-home-opsb-ssh-authorized-keys"
+    type: file_merge
+    with:
+      path: "/home/opsb/.ssh/authorized_keys"
+      merge: "line"
+      line: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic01 opsb@example.invalid"
+      create: true
+      owner: "opsb"
+      mode: "0600"
+  # [10] 12-templates-keys.yml:63 task "Second key of an administrator" (authorized_key) CONVERTED
+  - id: "merge-srv-home-opsa-ssh-authorized-keys-2"
+    type: file_merge
+    with:
+      path: "/srv/home/opsa/.ssh/authorized_keys"
+      merge: "line"
+      line: "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABsyntheticSYNTHETICsynthetic second key"
+      create: true
+      owner: "opsa"
+      mode: "0600"
+    depends_on: ["user-opsa"]
+  - id: "merge-srv-home-opsa-ssh-authorized-keys-3"
+    type: file_merge
+    with:
+      path: "/srv/home/opsa/.ssh/authorized_keys"
+      merge: "line"
+      line: "from=\"192.0.2.0/24\" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic02"
+      create: true
+      owner: "opsa"
+      mode: "0600"
+    depends_on: ["user-opsa"]
+  # [11] 12-templates-keys.yml:71 task "Key of root" (authorized_key) CONVERTED
+  - id: "dir-root-ssh"
+    type: directory
+    with:
+      path: "/root/.ssh"
+      owner: "root"
+      mode: "0700"
+  - id: "merge-root-ssh-authorized-keys"
+    type: file_merge
+    with:
+      path: "/root/.ssh/authorized_keys"
+      merge: "line"
+      line: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic03 root@example.invalid"
+      create: true
+      owner: "root"
+      mode: "0600"
+  # [12] 12-templates-keys.yml:75 task "Key in a central file" (authorized_key) CONVERTED
+  - id: "merge-etc-ssh-authorized-keys-opsb"
+    type: file_merge
+    with:
+      path: "/etc/ssh/authorized_keys/opsb"
+      merge: "line"
+      line: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsyntheticSYNTHETICsyntheticSYNTHETICsynthetic04"
+      create: true
+      owner: "opsb"
+      mode: "0600"
+  # [13] 12-templates-keys.yml:81 task "Central file with its directory" (authorized_key) UNCONVERTED: authorized_key_manage_dir (with a path outside a .ssh directory, set manage_dir: false: Ansible changes the owner and mode of the directory otherwise)
+  # [14] 12-templates-keys.yml:86 task "Key removal" (authorized_key) UNCONVERTED: authorized_key_removal (Ansible removes the key whatever its comment and options are; Sinter removes only an exact line, and a key left behind would still give access)
+  # [15] 12-templates-keys.yml:91 task "Only these keys" (authorized_key) UNCONVERTED: authorized_key_exclusive (exclusive removes every other key; declare the whole file with a file resource), authorized_key_home_assumed (Ansible asks the host for the home directory; the recipe assumes it below /home. Check the path)
+  # [16] 12-templates-keys.yml:96 task "Keys from a URL" (authorized_key) UNCONVERTED: unsupported_value (key: only public key lines are converted, no URL or lookup), authorized_key_home_assumed (Ansible asks the host for the home directory; the recipe assumes it below /home. Check the path)
+  # [17] 12-templates-keys.yml:100 task "Firewall port" (ansible.posix.firewalld) UNCONVERTED: unsupported_module (Sinter's first-party plugin firewalld has firewalld.service, firewalld.port, firewalld.source and more; convert again with --firewalld-plugin to get its resources (the recipe then loads only where the plugin is installed))
+  # [18] 12-templates-keys.yml:105 task "A command" (command) UNCONVERTED: unsupported_module (a command is never converted; use a declarative resource, or write a command resource with a guard (creates, removes) yourself)
+  # [19] 12-templates-keys.yml:107 task "A message" (debug) UNCONVERTED: unsupported_module (the module declares no state of the host; sinter plan and audit show what differs, and checks: covers ports, HTTP and mounts)
+handlers:
+  # [20] 12-templates-keys.yml:111 handler "restart web" (service) CONVERTED
+  - id: "handler-restart-web"
+    type: service
+    service: "webapp"
+    action: restart

@@ -116,10 +116,12 @@ For inspect-before-run and manual downloads, see
 Limits of a single release, and what was not run for it, are in its
 [release notes](https://github.com/hagix9/sinter/releases).
 
-- **One apply per host at a time:** `sinter apply` does not lock the host. Run applies to one
-  host one after the other, whoever starts them (terminals, CI jobs, orchestrators,
-  `sinter runner`), and do not repeat one automatically after a lost connection or exit 6.
-  See [One apply per host at a time](https://sinter.fulltrust.co.jp/en/reference/cli/#one-apply-per-host-at-a-time).
+- **Lock on the host:** from v1.25.0 `sinter apply`, `sinter backup restore` and
+  `sinter runner` take a lock on the host and refuse a second run as root, or of the same account
+  (exit 3, `host_lock_busy`). It is not complete mutual exclusion: a root run started during that of an
+  ordinary account, runs of different ordinary accounts, older versions, other tools and
+  manual work are not held back. Run those one after the other. Do not repeat an apply automatically after a lost connection or exit 6.
+  See [The host lock of apply](https://sinter.fulltrust.co.jp/en/reference/cli/#the-host-lock-of-apply).
 - **Platform:** the released artifact is Linux x86_64 only. aarch64 binaries
   are not released.
 - **Encrypted collection** (`discover --secrets`) and the `password_locked` /

@@ -83,27 +83,7 @@ impl Engine {
     /// SELinux must be installed and enabled (enforcing or permissive).
     /// Read-only. Every other state is an error naming the reason.
     fn sebool_precheck(&mut self, res: &FrozenResource) -> Result<()> {
-        if !self.fs.executable_present(GETENFORCE, false)? {
-            return Err(SinterError::apply(format!(
-                "{}: {} is not supported on this host: SELinux is not installed ({} was not found); hosts without SELinux (for example Ubuntu) cannot hold an SELinux boolean",
-                res.id, TYPE, GETENFORCE
-            )));
-        }
-        match self.fs.selinux_mode() {
-            SelinuxMode::Enforcing | SelinuxMode::Permissive => {}
-            SelinuxMode::Disabled => {
-                return Err(SinterError::apply(format!(
-                    "{}: {} needs SELinux enabled (enforcing or permissive), but getenforce reports Disabled; Sinter does not enable SELinux (that needs a reboot and a relabel)",
-                    res.id, TYPE
-                )))
-            }
-            SelinuxMode::Unknown => {
-                return Err(SinterError::apply(format!(
-                    "{}: whether SELinux is enabled could not be observed (getenforce failed or gave an answer that is not Enforcing, Permissive or Disabled)",
-                    res.id
-                )))
-            }
-        }
+        self.selinux_precheck(res, TYPE, "an SELinux boolean")?;
         if !self.fs.executable_present(GETSEBOOL, false)? {
             return Err(SinterError::apply(format!(
                 "{}: {} is not supported on this host ({} was not found)",
@@ -111,6 +91,38 @@ impl Engine {
             )));
         }
         Ok(())
+    }
+
+    /// SELinux must be installed and enabled for a resource of the type
+    /// `type_`, which declares `thing`. Read-only; every other state is an
+    /// error naming the reason.
+    pub(crate) fn selinux_precheck(
+        &mut self,
+        res: &FrozenResource,
+        type_: &str,
+        thing: &str,
+    ) -> Result<SelinuxMode> {
+        if !self.fs.executable_present(GETENFORCE, false)? {
+            return Err(SinterError::apply(format!(
+                "{}: {} is not supported on this host: SELinux is not installed ({} was not found); hosts without SELinux (for example Ubuntu) cannot hold {}",
+                res.id, type_, GETENFORCE, thing
+            )));
+        }
+        match self.fs.selinux_mode() {
+            m @ (SelinuxMode::Enforcing | SelinuxMode::Permissive) => Ok(m),
+            SelinuxMode::Disabled => {
+                Err(SinterError::apply(format!(
+                    "{}: {} needs SELinux enabled (enforcing or permissive), but getenforce reports Disabled; Sinter does not enable SELinux (that needs a reboot and a relabel)",
+                    res.id, type_
+                )))
+            }
+            SelinuxMode::Unknown => {
+                Err(SinterError::apply(format!(
+                    "{}: whether SELinux is enabled could not be observed (getenforce failed or gave an answer that is not Enforcing, Permissive or Disabled)",
+                    res.id
+                )))
+            }
+        }
     }
 
     /// The running value of `name` (`getsebool -a`). Read-only. A boolean
@@ -171,7 +183,7 @@ impl Engine {
 
     /// A small configuration file, read-only (`None`: absent). Audit reads
     /// through its own gate.
-    fn sebool_read(
+    pub(crate) fn sebool_read(
         &mut self,
         res: &FrozenResource,
         path: &str,
@@ -201,6 +213,24 @@ impl Engine {
             "{}: the persistent value of SELinux boolean {} could not be observed",
             res.id, name
         );
+        let policy = self.selinux_policy_type(res, &what, audit)?;
+        let path = booleans_local(&policy);
+        let Some(bytes) = self.sebool_read(res, &path, audit)? else {
+            return Ok(None);
+        };
+        let local = parse_booleans_local(&String::from_utf8_lossy(&bytes))
+            .map_err(|why| SinterError::apply(format!("{}: {}: {}", what, path, why)))?;
+        Ok(local.get(name).copied())
+    }
+
+    /// The policy type whose store is read (`SELINUXTYPE`), once the store
+    /// is known to be at its default place. `what` begins the errors.
+    pub(crate) fn selinux_policy_type(
+        &mut self,
+        res: &FrozenResource,
+        what: &str,
+        audit: bool,
+    ) -> Result<String> {
         let Some(config) = self.sebool_read(res, SELINUX_CONFIG, audit)? else {
             return Err(SinterError::apply(format!(
                 "{}: {} does not exist",
@@ -219,13 +249,7 @@ impl Engine {
                 )));
             }
         }
-        let path = booleans_local(&policy);
-        let Some(bytes) = self.sebool_read(res, &path, audit)? else {
-            return Ok(None);
-        };
-        let local = parse_booleans_local(&String::from_utf8_lossy(&bytes))
-            .map_err(|why| SinterError::apply(format!("{}: {}: {}", what, path, why)))?;
-        Ok(local.get(name).copied())
+        Ok(policy)
     }
 
     fn sebool_observe(

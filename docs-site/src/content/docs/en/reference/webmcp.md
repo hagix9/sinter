@@ -42,7 +42,7 @@ the JSON named below directly.
 |------|---------|
 | `sinter_search_docs` | Free-text search over the documentation index; returns page titles, URLs, and summaries. |
 | `sinter_list_resources` | Lists all documented recipe resource types with one-line summaries and doc URLs. Types that are on `main` but not in the latest release are marked `UNRELEASED` in their summaries. |
-| `sinter_get_resource` | Full parameter reference for one built-in resource type: any of the 24 types `sinter_list_resources` lists (the [Resource Reference](/en/reference/resources/) types; Resource Plugin types are not included). |
+| `sinter_get_resource` | Full parameter reference for one built-in resource type: any of the 26 types `sinter_list_resources` lists (the [Resource Reference](/en/reference/resources/) types; Resource Plugin types are not included). |
 | `sinter_get_compatibility` | Supported-platform matrix, acceptance reference (with the last release in which the platform was tested), and managed-target requirements. |
 | `sinter_get_installation` | Installation steps for a platform (`linux-x86_64` or `source`; old Ubuntu/Rocky identifiers remain aliases). |
 

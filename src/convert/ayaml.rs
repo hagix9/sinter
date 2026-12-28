@@ -209,7 +209,9 @@ pub fn classify_plain(s: &str) -> Plain {
         let mant_ok = mant
             .bytes()
             .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'_'))
-            && mant.bytes().filter(|b| *b == b'.').count() >= 1
+            // Two dots or more (an address, a version) are never a number:
+            // YAML 1.1 as PyYAML reads it has one dot in a float.
+            && mant.bytes().filter(|b| *b == b'.').count() == 1
             && mant.bytes().any(|b| b.is_ascii_digit());
         let exp_ok = exp.is_none_or(|e| {
             e.len() > 1
@@ -465,6 +467,9 @@ mod tests {
         assert_eq!(classify_plain("1:30"), Plain::NotString);
         assert_eq!(classify_plain("1.5"), Plain::NotString);
         assert_eq!(classify_plain(".5"), Plain::NotString);
+        assert_eq!(classify_plain("192.0.2.1"), Plain::Str);
+        assert_eq!(classify_plain("1.2.3"), Plain::Str);
+        assert_eq!(classify_plain("1.2."), Plain::Str);
         assert_eq!(classify_plain("1.5e+3"), Plain::NotString);
         assert_eq!(classify_plain(".inf"), Plain::NotString);
         assert_eq!(classify_plain("2001-12-14"), Plain::NotString);

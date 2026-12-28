@@ -11,10 +11,10 @@
 pub const PROGRAM: &str = "/bin/sh";
 
 /// The script text (a constant of the binary).
-pub const SCRIPT: &str = include_str!("fsdedup.sh");
+pub const SCRIPT: &str = concat!(include_str!("ondisk.sh"), include_str!("fsdedup.sh"));
 
 /// SHA-256 of [`SCRIPT`], pinned by a test: the script is reviewed as a whole.
-pub const SCRIPT_SHA256: &str = "d9d7d9c2c71fd781e67da97acf23d68ca158a1adf0db03f927422a7b584de482";
+pub const SCRIPT_SHA256: &str = "124cb660430af0ebb26ab07f1df35aef6364b5138ac1c7929d4076778a3189c6";
 
 /// The command line of one operation.
 pub fn argv(op: &str, host_dir: &str, rest: &[&str]) -> Vec<String> {

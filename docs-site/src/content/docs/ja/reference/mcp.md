@@ -186,12 +186,12 @@ drift次元として報告します。
 
 | type | validate / inspect / plan / plan_host / audit_host | ホストでの観測、または拒否の理由 |
 | --- | --- | --- |
-| `file`、`template` | 受け付ける | `stat`、ファイルの読み取り、ハッシュ。`source:`と`content: { secret: … }`は拒否。host planのテキスト差分は伏せる |
-| `directory`、`link` | 受け付ける | `stat`、`readlink` |
+| `file`、`template` | 受け付ける | `stat`、ファイルの読み取り、ハッシュ。`source:`、`url:`、`content: { secret: … }`は拒否。host planのテキスト差分は伏せる |
+| `directory`、`link` | 受け付ける | `stat`、`readlink`。`archive:`は拒否 |
 | `package` | 受け付ける | `dpkg-query` / `rpm -q` |
 | `service` | 受け付ける | `systemctl show` |
 | `command` | 受け付ける | 実行しない。auditは`NOT_AUDITABLE` |
-| `user`、`group` | 受け付ける | `getent`（`shadow`は読まない）。`password_hash: { secret: … }`は拒否 |
+| `user`、`group` | 受け付ける | `getent`（`shadow`は読まないため、`password_locked`、`password_aging`、`expires`は拒否）。`password_hash: { secret: … }`は拒否 |
 | `postgresql_role` | 受け付ける | `pg_authid`への固定の`SELECT`1つ。`password_verifier: { secret: … }`は拒否 |
 | `dnf_repository` | 受け付ける（v1.17.0） | `/etc/yum.repos.d/`直下の`.repo`ファイルと`/usr/bin/dnf`のリンクだけを読む。`dnf`は実行しない。認証情報を含むファイルはresourceをsensitiveにする（値は伏せる） |
 | `dnf_module` | 受け付ける（v1.17.0） | `/etc/dnf/modules.d/<name>.module`だけを読む。`dnf`は実行しない（メタデータの更新なし） |
@@ -207,6 +207,7 @@ drift次元として報告します。
 | `kernel_module` | 拒否 | `modprobe -n`が何も変更しないことが、すべての対応OSで証明されていない |
 | `tuned` | 拒否 | `tuned-adm`はTuneDデーモンと通信し、`tuned-adm verify`（audit）に副作用がないことが未測定 |
 | `selinux_boolean` | 拒否（v1.22.0 で追加） | MCP 向けのレビューが未了。観測で SELinux のポリシーストアを読み、すべての対応ターゲットでは未測定 |
+| `selinux_fcontext`、`selinux_port` | 拒否（v1.25.0 で追加） | MCP 向けのレビューが未了。root で SELinux のポリシーストアを読み、`selinux_fcontext` はファイルのツリーをたどることがある |
 | Resource Pluginのtype | 拒否 | `plugins:`は拒否。MCPにはplugin rootがない |
 
 受け付けるtypeのMCP経由での実ホスト測定はまだ行っていません。根拠は
@@ -256,6 +257,18 @@ scripted targetに対するboundary testです。
 - **redaction。** プロファイル内部情報とstagingパスはツール向け
   diagnosticから除去され、host planのfile/template content diffは
   manifestのsensitiveフラグに関係なく常にredactされます。
+- **印のない平文の秘密は見分けられません。** Sinterは、`sensitive`の印、
+  `{ secret: … }`、または秘密を入れる項目であることで秘密と判断し、文字列の
+  中身からは判断しません。印を付けずに平文で書いたパスワードは、Sinterには
+  普通の値です。`sinter_get_recipe`は公開したファイルと一緒にそれを返し、ほかの
+  応答にも含まれることがあります（期待値を示すauditなど）。公開するレシピと変数ファイル、クライアント
+  から送るmanifestには、そのような値を書かないでください。
+- **応答のない呼び出しは何もしません。** `id`のない`tools/call`は、
+  ツールを呼び出しません。
+- **承認モードは使いません。** `approval.mode`（プロジェクトファイル、
+  自分の設定、`--mode`）はローカルのコマンド（`sinter apply`、
+  `sinter approve`、`sinter backup restore`）のものです。MCPサーバーは
+  読みません。
 
 ## MCPが意図的に行わないこと
 
