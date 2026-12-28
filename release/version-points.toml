@@ -369,6 +369,29 @@ owner = "known"
 extract = "none"
 note = "the path of the design documents of the host lock and the owed handlers"
 
+# Registered before the release: examples, comments, data and tests that name v1.25.0 as the release a feature came
+# with, or the path of its design documents (docs/design/v1.25.0).
+[[point]]
+id = "K-v1250"
+paths = [
+  "examples/from-ansible/README.ja.md", "examples/from-ansible/README.md", "examples/recipes/app-from-archive.yaml",
+  "examples/recipes/contractor-account.yaml", "examples/recipes/selinux-web-content.yaml",
+  "gateway/tests/assembly.rs", "release/ansible-cases.json", "release/third-party/gen_api_feature.py",
+  "src/api_cli.rs", "src/convert/ansible/download.rs", "src/convert/ansible/firewalld.rs",
+  "src/convert/ansible/selinux.rs", "src/fetch.rs", "src/fslabel.rs", "src/fslabel.sh", "src/fsunpack.sh",
+  "src/ondisk.rs", "src/ondisk.sh", "src/plugin/api/net.rs", "src/plugin/api/profile.rs", "src/plugin/api/run.rs",
+  "src/plugin/api/testdata/aws_s3_read-0.1.0.catalog.toml",
+  "src/plugin/api/testdata/cloudflare_dns_read-0.1.0.catalog.toml", "src/plugin/api/tests.rs",
+  "src/plugin/api/write.rs", "src/selinux_cover.rs", "src/selinux_rules.rs", "src/unpack.rs",
+  "tests/directory_archive.rs", "tests/fetch_script_real.rs", "tests/file_url.rs",
+  "tests/fixtures/ansible/17-task-forms.yml", "tests/fixtures/ansible/19-expiry-selinux-download.yml",
+  "tests/fixtures/ansible/20-password-age.yml", "tests/mcp_tunnel_sessions.rs", "tests/ondisk_script.rs",
+  "tests/selinux_new_files.rs", "tests/selinux_rules.rs", "tests/unpack_script_real.rs", "tests/user_expires.rs"
+]
+owner = "known"
+extract = "none"
+note = "v1.25.0 development sources, tests, examples and data: version mentions are stable facts, reviewed at step 3"
+
 # ---- known: v1.24.0 development files naming a release as data ----
 # Registered before the version bump: comments and tests that name the release a layout or a field came with.
 [[point]]
