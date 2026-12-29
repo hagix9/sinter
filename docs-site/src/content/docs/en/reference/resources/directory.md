@@ -122,6 +122,7 @@ resources:
   copied, checked, listed and unpacked in a private directory beside `path`, and
   the finished tree gets its name in one step. After any failure, a failed write
   to the disk included, nothing is at `path`. For another version, use another directory and change the link.
+  Every unpacked file is confirmed on the disk, so the time grows with the number of files.
 - **A second run compares.** Sinter writes the file `.sinter-unpacked` into the
   directory: the SHA-256 of the archive and a digest over every name, content,
   owner, mode and link. `plan`, `apply` and `audit` compute it again. A file that

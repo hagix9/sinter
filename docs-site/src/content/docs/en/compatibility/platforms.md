@@ -16,7 +16,7 @@ description: Platform, architecture, and package-backend support matrix.
 | AlmaLinux 9 | x86_64 | dnf | Supported; last release acceptance: AlmaLinux 9.9 x86_64 in v1.22.0 |
 | AlmaLinux 10 | x86_64 | dnf | Supported; last release acceptance: AlmaLinux 10.3 x86_64 in v1.22.0 |
 | Oracle Linux | x86_64 | dnf | Expected compatible — not acceptance-tested |
-| Rocky Linux / RHEL / AlmaLinux 8 | x86_64 | dnf | SSH target only (from v1.5.1); verified on Rocky Linux 8.10 for v1.5.1, not in the eight-target acceptance matrix. From v1.21.1, encrypted collection and the expiry fence were measured on Rocky Linux 8.10 and AlmaLinux 8.10 (not on RHEL 8). In v1.24.0 the release artifact passed a separate group of 16 checks on Rocky Linux 8.10 and on AlmaLinux 8.10 over SSH; **RHEL 8 is not verified** |
+| Rocky Linux / RHEL / AlmaLinux 8 | x86_64 | dnf | SSH target only (from v1.5.1); verified on Rocky Linux 8.10 for v1.5.1, not in the eight-target acceptance matrix. From v1.21.1, encrypted collection and the expiry fence were measured on Rocky Linux 8.10 and AlmaLinux 8.10 (not on RHEL 8). In v1.25.0 the release artifact passed a separate group of 16 checks on Rocky Linux 8.10 and on AlmaLinux 8.10 over SSH; **RHEL 8 is not verified** |
 
 RHEL 9.9 and RHEL 10.3 x86_64 passed the v1.22.0 full-scope release
 acceptance; other RHEL 9/10 minor releases were not individually tested.
@@ -30,7 +30,7 @@ real-host acceptance matrix.
 depths. The v1.22.0 release acceptance removed one package (`sl` on Ubuntu,
 `tree` on the Red Hat family) on all eight targets — Ubuntu 24.04/26.04,
 Rocky Linux 9/10, RHEL 9/10 and AlmaLinux 9/10 — and confirmed it with the
-native package tool; v1.23.0 and v1.24.0 repeated this on Ubuntu and Rocky Linux. The wider cases (dependency refusal, lock contention,
+native package tool; v1.23.0, v1.24.0 and v1.25.0 repeated this on Ubuntu and Rocky Linux. The wider cases (dependency refusal, lock contention,
 script failure, cancellation) were exercised on real hosts only on Ubuntu
 24.04, Rocky Linux 9.8 and Rocky Linux 10.2. Ubuntu 26.04, RHEL and AlmaLinux
 use the same tools but those cases are not verified on them. Oracle Linux and
@@ -45,7 +45,7 @@ is required.
 
 ## Unified Linux x86_64 distribution
 
-Sinter v1.24.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
+Sinter v1.25.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
 supported x86_64 version lines. The executable is unified; runtime platform
 detection still selects APT on Ubuntu and DNF on RHEL-family targets. This
 is not a claim of support for arbitrary Linux systems or architectures.
@@ -62,9 +62,9 @@ From v1.23.0 the full scope runs every check on Rocky Linux 9/10 and Ubuntu
 a change, a defect or a compatibility concern needs them, and are otherwise
 reported as NOT-RUN. No check was removed or relaxed.
 
-The v1.24.0 release passed the Linux x86_64 validation gate and was then
+The v1.25.0 release passed the Linux x86_64 validation gate and was then
 acceptance-tested as its exact release artifact
-(`sinter-v1.24.0-linux-x86_64.tar.gz`) with the **full scope**: 158 checks on
+(`sinter-v1.25.0-linux-x86_64.tar.gz`) with the **full scope**: 158 checks on
 each of Rocky Linux 9/10 and Ubuntu 24.04/26.04, each on a fresh local x86_64 virtual machine (Hyper-V; native
 hardware virtualization, not emulation).
 The artifact and executable SHA-256 were re-verified on every target. Totals:
@@ -74,7 +74,7 @@ Not applicable is never counted as passed**; each not-applicable check is listed
 in the acceptance manifest with its pinned applicability reason and proof
 line. Every one of the 158 checks passed on at least one target.
 
-| Target | v1.24.0 release acceptance | Not applicable (recorded reasons) |
+| Target | v1.25.0 release acceptance | Not applicable (recorded reasons) |
 |--------|----------------------------|-----------------------------------|
 | Ubuntu 24.04.5 LTS x86_64 | 136 of 158 passed | 22 (DNF hosts only: 16; NetworkManager not installed: 3; EL 10 crypto-policy case only: 1; Red Hat family only: 1; SELinux not installed: 1) |
 | Ubuntu 26.04.1 LTS x86_64 | 136 of 158 passed | 22 (DNF hosts only: 16; NetworkManager not installed: 3; EL 10 crypto-policy case only: 1; Red Hat family only: 1; SELinux not installed: 1) |
@@ -117,11 +117,12 @@ running system on a disposable unit (as declared, not as declared, not observabl
 the two levels of audit detail and the JUnit XML report, the finding that a service
 has not loaded a newer file, and a backup store that keeps each state once. The per-target results, the
 checks that were not applicable and why, and the release manifest are in the
-[v1.24.0 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.24.0)
-and its [manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.24.0/acceptance-manifest.json).
+[v1.25.0 acceptance evidence](https://github.com/hagix9/sinter/releases/tag/v1.25.0)
+and its [manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.25.0/acceptance-manifest.json).
 
-The backups, the restore and the approval modes of v1.24.0 were checked separately with
-the same artifact on the same four targets; those checks are not part of the 632.
+The host lock, the handlers that are made up for, downloads and archives, the end of accounts, the
+backups, the restore and the approval modes were checked separately with the same artifact on the
+same four targets, and the SELinux rules on Rocky Linux 9 and 10; those checks are not part of the 632.
 
 ### SSH performance in v1.21.0
 
@@ -152,7 +153,7 @@ of remote commands. The figures in the
 48–57 % shorter) were measured earlier, during development, on aarch64 virtual
 machines against Enterprise Linux 9 and Ubuntu 24.04, not with the release artifact.
 
-**Known limitations of v1.24.0:**
+**Known limitations of v1.25.0:**
 
 - **Platform:** the released artifact is Linux x86_64 only. aarch64 is not
   released and was not tested with the release artifact.
@@ -161,8 +162,8 @@ machines against Enterprise Linux 9 and Ubuntu 24.04, not with the release artif
   This does not cover building or running Sinter on a Windows controller.
 - **EL 8** is an SSH target only; RHEL 8 is not verified.
 - **Plugin format 2** (external HTTPS APIs) can be checked, signed, installed and
-  removed, but it **cannot run** in this release, and it may change until the first
-  release that can run it.
+  removed, but it **cannot run** in this release: the released program contacts no external API. It may
+  change until the first release that can run it.
 - **`package-trust`** judges the content that Sinter writes. It does not guarantee the
   packages of the whole system: removing a configuration file, commands and changes made
   outside Sinter are not judged.
@@ -206,9 +207,19 @@ machines against Enterprise Linux 9 and Ubuntu 24.04, not with the release artif
 - **`file_merge` `validate`:** the check command's output is never shown, because it
   may quote lines the resource does not manage. Through the tunnel `validate` is
   refused, as for `file`.
+- **Speed:** over SSH, v1.25.0 took longer than v1.24.0 in every measured case: about 2–14 % on Rocky Linux 9 and
+  about 4–27 % on Ubuntu 26.04 (1 and 10 files; other systems were not measured). See
+  [Ubuntu](/en/guides/ubuntu/#speed-of-small-changes-on-ubuntu-2604).
+- **Disks:** a failed write is found reliably only with a working GNU `sync` on the host (Ubuntu 26.04: `gnusync`; part
+  of every supported system). Without it Sinter can miss the failure and report data as stored that is not on the disk.
+  A disk that confirms a write and loses it afterwards cannot be found out. See
+  [Handlers of an apply that stopped](/en/concepts/execution-model/#handlers-of-an-apply-that-stopped).
+- **Last administrator:** only the end of the account (`expires`, `expire_date`) is refused. Locking it, another
+  shell, and removing the account, its membership or its group are not stopped.
 - **SELinux:** up to v1.24.0 a new file or directory keeps the SELinux type of its parent
   directory, so a confined service may be refused (nginx answered 403 below `/srv/www`);
-  from v1.25.0 it gets the type of the policy.
+  from v1.25.0 it gets the type of the policy. Where another type is needed, for example for a
+  container, declare `selinux_fcontext`. Hosts in permissive mode were not tested.
 - **Timeout message:** when a remote command reaches its timeout, the error reads
   `remote command timed out after <N>s after dispatch`. v1.20.0 and v1.21.0 could
   also print `SSH operation deadline exceeded` for the same timeout. Every version
@@ -232,9 +243,10 @@ machines against Enterprise Linux 9 and Ubuntu 24.04, not with the release artif
 - **Certificates and public keys:** from v1.21.1 Sinter decides from the content whether
   a `*.pem` or `*.der` file is public (certificates, chains, CRLs, public keys) or secret.
   It does not check trust, expiry or signatures.
-- **ChatGPT through Secure MCP Tunnel** did not complete its formal acceptance
-  test (HOLD / NOT-RUN; not a PASS) and is not verified end to end. Treat it as
-  a preview in an isolated, single-owner setup.
+- **ChatGPT through Secure MCP Tunnel** is a preview for an isolated, single-owner setup. On 2026-12-29
+  ChatGPT Plus called one read-only tool, `sinter_get_version`, of the v1.25.0 release artifact on Rocky Linux 9
+  through `tunnel-client` v0.0.23, also after a restart. In v1.25.0, `plan`, `audit` and `apply` from ChatGPT, long
+  connections, automatic reconnection, other ChatGPT plans and a tunnel with a restricted client network were not tested.
 - **Host lock of Tunnel apply:** the lock that keeps the runners of two stores from
   changing one host at the same time belongs to the pinned host key. If one machine is
   written under two names (its host name and its IP address, say) **and** a different host
@@ -266,8 +278,12 @@ firewalld 0.2.0 plugin without applying its rules, and it does not exercise
 directory name, the recipe search below `recipe_paths`, the `inventory.*`
 names) or in v1.10.0 (selectors, inventory detection, the project file,
 several variables files, the backup store, partial runs); see the
-[v1.24.0 release notes](https://github.com/hagix9/sinter/releases/tag/v1.24.0).
+[v1.25.0 release notes](https://github.com/hagix9/sinter/releases/tag/v1.25.0).
 
+Sinter v1.24.0 passed the full-scope acceptance of 158 checks on Rocky Linux 9/10 and
+Ubuntu 24.04/26.04 (571 of 632 checks passed, 0 failed, 61 not applicable;
+[v1.24.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.24.0) and its
+[manifest](https://github.com/hagix9/sinter/blob/main/release/evidence/v1.24.0/acceptance-manifest.json)).
 Sinter v1.23.0 passed the full-scope acceptance of 158 checks on Rocky Linux 9/10 and
 Ubuntu 24.04/26.04 (571 of 632 checks passed, 0 failed, 61 not applicable;
 [v1.23.0 evidence](https://github.com/hagix9/sinter/releases/tag/v1.23.0) and its

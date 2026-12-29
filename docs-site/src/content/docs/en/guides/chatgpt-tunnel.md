@@ -170,6 +170,11 @@ itself restarts a `sinter mcp` child that dies (not verified on a real host).
 
 ## Verified and not verified
 
+With v1.25.0 (2026-12-29): one connection test with ChatGPT Plus, the release artifact on a Rocky Linux 9 x86_64
+controller and `tunnel-client` v0.0.23. ChatGPT called `sinter_get_version`, the only tool that was offered, also
+after a restart of `sinter serve`. Not tested with v1.25.0: `plan`, `audit` and `apply` from ChatGPT, long
+connections, automatic reconnection, other ChatGPT plans, and a tunnel that restricts the client network.
+
 From the v1.14.0 entry of `CHANGELOG.md`:
 
 - Verified once, with a development build before the v1.14.0 release, on one

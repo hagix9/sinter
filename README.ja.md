@@ -132,9 +132,9 @@ sudoを使わず `$HOME/.local/bin` に配置します。必要なら自分でPA
   プラットフォームでも拒否します。
 - **nginx plugin:** 0.1.1 を x86_64 で実測したのは Rocky Linux 10 だけで、ほかの x86_64 の OS では
   拒否します。
-- **Secure MCP Tunnel 経由の ChatGPT 接続**は、正式な受入試験を完了しておらず（HOLD / NOT-RUN で
-  あり、PASS ではありません）、端から端までの動作は未確認です。隔離した、所有者 1 人の環境での
-  プレビューとして扱ってください。
+- **Secure MCP Tunnel 経由の ChatGPT 接続**は、隔離した、所有者 1 人の環境でのプレビューです。限定した
+  接続試験で、ChatGPT Plus から読み取り専用のツール `sinter_get_version` を 1 種類だけ呼び出し、再起動後も呼び出せました。
+  ChatGPT からの `plan`・`audit`・`apply`、長時間の接続、ほかのプランは、この試験に含みません。
 - **第三者の plugin** は、信頼した公開者に依存します。有効な署名が示すのは公開者だけで、安全性では
   ありません。`observe` は OS サンドボックスではありません。NFSv4、MDM 管理、Windows の ACL は
   未検証です。

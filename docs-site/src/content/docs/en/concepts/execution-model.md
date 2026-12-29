@@ -99,7 +99,18 @@ one without running its handler, remove its file on the host while no apply runs
 
 Each entry waits until the disk has confirmed it. If the disk reports a failed write, the resource is not
 changed and the apply says so. On Ubuntu 26.04 Sinter uses the GNU program that the release installs as `gnusync`,
-because its own `sync` does not report such a failure; nothing is installed or configured.
+because its own `sync` does not report such a failure; nothing is installed or configured. A disk that
+confirms a write and loses it afterwards cannot be found out.
+
+:::caution[A working GNU `sync` is required to find failed writes]
+Finding a failed write is supported only on hosts where the `sync` of GNU coreutils works. Every supported system has it
+in its normal installation: as `sync`, on Ubuntu 26.04 as `gnusync` from the required package `gnu-coreutils`. Do not
+remove it. Without it Sinter does not stop. It uses other calls, and these can miss a failed write: Sinter may then
+report a backup, or another file it waits for, as stored although it is not on the disk. In a test on Ubuntu 26.04 with
+a failing disk, 4 of 120 failures were missed without the GNU program and none of 120 with it. On Rocky Linux 9 with
+ext4, 2 of 5 were missed in a test that kept Sinter from using it. To check a host, run
+`gnusync --version` on Ubuntu 26.04 or `sync --version` elsewhere; the answer must contain `(GNU coreutils)`.
+:::
 
 :::caution[What is not made up for]
 - An apply by Sinter before v1.25.0, or one with `--allow-no-host-lock`: neither leaves a record.

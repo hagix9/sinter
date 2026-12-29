@@ -5,9 +5,9 @@ description: リリース tarball から Sinter をインストールするか�
 
 ## インストール
 
-Sinter **v1.24.0** は、対応するすべての Linux x86_64 プラットフォーム
+Sinter **v1.25.0** は、対応するすべての Linux x86_64 プラットフォーム
 ライン — Ubuntu 24.04 / 26.04 LTS、Rocky Linux 9 / 10、RHEL 9 / 10、
-AlmaLinux 9 / 10 — を1つの `sinter-v1.24.0-linux-x86_64.tar.gz`
+AlmaLinux 9 / 10 — を1つの `sinter-v1.25.0-linux-x86_64.tar.gz`
 アーティファクトで配布します。
 
 ```sh
@@ -31,7 +31,7 @@ sh install.sh
 ### バージョンと配置先
 
 ```sh
-SINTER_VERSION=v1.24.0 sh install.sh
+SINTER_VERSION=v1.25.0 sh install.sh
 SINTER_INSTALL_DIR="$HOME/bin" sh install.sh
 ```
 
@@ -46,9 +46,9 @@ checksumは破損・配布整合性を確認し、GitHub侵害への完全な防
 ### リリースから手動インストール
 
 ```sh
-ASSET=sinter-v1.24.0-linux-x86_64.tar.gz
-curl -fLO "https://github.com/hagix9/sinter/releases/download/v1.24.0/$ASSET"
-curl -fLO https://github.com/hagix9/sinter/releases/download/v1.24.0/SHA256SUMS
+ASSET=sinter-v1.25.0-linux-x86_64.tar.gz
+curl -fLO "https://github.com/hagix9/sinter/releases/download/v1.25.0/$ASSET"
+curl -fLO https://github.com/hagix9/sinter/releases/download/v1.25.0/SHA256SUMS
 grep -F "  $ASSET" SHA256SUMS | sha256sum -c -
 tar -xzf "$ASSET"
 sudo install -m 0755 "${ASSET%.tar.gz}/sinter" /usr/local/bin/sinter
@@ -57,6 +57,20 @@ sudo install -m 0755 "${ASSET%.tar.gz}/sinter" /usr/local/bin/sinter
 
 環境変数はインストールにだけ適用し、永続的なホスト設定にはしません。
 過去のv0.2.1アセットは従来のディストリビューション別名称を維持します。
+
+### アンインストール
+
+Sinter は 1 つのファイルです。インストールした場所から削除します（例: `sudo rm /usr/local/bin/sinter`、
+`rm ~/.local/bin/sinter`）。管理対象ホストに常駐するサービスはありません。次のものは残ります。apply が動いて
+いないときに、必要に応じて削除してください。
+
+- **管理対象ホスト:** バックアップ（`/var/lib/sinter/backups/`、または接続アカウントの `~/.sinter/backups/`）、
+  [実行されなかったハンドラの記録](/ja/concepts/execution-model/#途中で止まった-apply-のハンドラ)（`/var/lib/sinter/owed/`、
+  `~/.sinter-owed/`）、ロックのファイル（`/run/sinter-apply/`、`~/.sinter-apply/`）。バックアップを削除すると、
+  Sinter で元に戻せなくなります。
+- **手元のマシン:** `~/.config/sinter/` の設定、導入したプラグイン、レシピ。
+
+Sinter が設定したリソースは、そのまま残ります。
 
 ## macOS（または他の環境）のコントローラ
 

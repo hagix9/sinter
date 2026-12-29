@@ -165,6 +165,11 @@ ChatGPT からこの tunnel を使える人は全員、同じ targets file に�
 
 ## 確認済みのことと未確認のこと
 
+v1.25.0（2026-12-29）では、ChatGPT Plus、Rocky Linux 9 x86_64 の controller 上のリリース成果物、`tunnel-client` v0.0.23 で
+接続を 1 回試験しました。公開したツールは `sinter_get_version` だけで、ChatGPT から呼び出し、`sinter serve` の再起動後も
+呼び出せました。v1.25.0 で試験していないもの: ChatGPT からの `plan`・`audit`・`apply`、長時間の接続、自動の再接続、
+ほかのプラン、接続元のネットワークを制限した Tunnel。
+
 `CHANGELOG.md` の v1.14.0 の項より:
 
 - v1.14.0 の公開前に開発ビルドで 1 回確認しました。一時的な Ubuntu 24.04

@@ -134,9 +134,9 @@ Limits of a single release, and what was not run for it, are in its
   `discover` are refused on every platform.
 - **nginx plugin:** 0.1.1 is measured on x86_64 on Rocky Linux 10 only and
   refuses every other x86_64 system.
-- **ChatGPT through Secure MCP Tunnel** has not completed its formal acceptance
-  test (HOLD / NOT-RUN; not a PASS) and is not verified end to end. Treat it as
-  a preview in an isolated, single-owner setup.
+- **ChatGPT through Secure MCP Tunnel** is a preview for an isolated, single-owner setup. In a limited
+  connection test ChatGPT Plus called one read-only tool, `sinter_get_version`, also after a restart. `plan`,
+  `audit` and `apply` from ChatGPT, long connections and other ChatGPT plans were not part of that test.
 - **Third-party plugins** rely on trusted publishers: a valid signature shows
   who published the files, not that they are safe, and `observe` is not an OS
   sandbox. NFSv4, MDM-managed and Windows ACLs are not verified.

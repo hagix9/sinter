@@ -9,12 +9,12 @@ support policy covers both version lines; both are acceptance-tested.
 
 ## Unified Linux x86_64 distribution
 
-Sinter v1.24.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
+Sinter v1.25.0 uses one `sinter-v<VERSION>-linux-x86_64.tar.gz` for all
 supported x86_64 version lines. The executable is unified; runtime platform
 detection still selects APT on Ubuntu and DNF on RHEL-family targets. This
 is not a claim of support for arbitrary Linux systems or architectures.
 
-The Sinter v1.24.0 release artifact passed the **full-scope** acceptance
+The Sinter v1.25.0 release artifact passed the **full-scope** acceptance
 (158 checks per target) on Rocky Linux 9/10 and Ubuntu 24.04/26.04, all x86_64, each on
 a fresh local x86_64 virtual machine (Hyper-V; native
 hardware virtualization, not emulation).
@@ -57,6 +57,17 @@ resources:
       name: nginx
       state: present
 ```
+
+## Speed of small changes on Ubuntu 26.04
+
+From v1.25.0 every record of a handler and every backup waits until the disk has confirmed it. The standard
+`sync` of Ubuntu 26.04 does not report a failed write, so Sinter calls the GNU program `gnusync` that is installed
+beside it (package `gnu-coreutils`). Keep it installed: without it Sinter can
+[miss a failed write](/en/concepts/execution-model/#handlers-of-an-apply-that-stopped).
+
+Over SSH, v1.25.0 took about 4–27 % longer than v1.24.0 (1 and 10 files, with and without a handler; one virtual
+machine as controller and managed host). Replacing one file with a handler took 0.78 s instead of 0.62 s. The figures
+depend on the machine, the disk and the recipe.
 
 ## Platform detection
 
